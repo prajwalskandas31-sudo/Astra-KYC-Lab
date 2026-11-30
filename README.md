@@ -18,6 +18,8 @@ No API keys and no `.env` file are needed. Port 3000 busy? `PORT=3001 docker com
 
 **Optional settings** (voice provider, real phone calls, SMS, security keys, CRM, costs) are environment variables, all listed in [`.env.example`](.env.example). A feature without its key stays off and says so; the app still runs.
 
+**Submission assets:** [3-minute demo video](docs/submission/Astra-Voice-Demo.mp4) · [pitch deck (PDF)](docs/submission/Astra-Voice-Pitch-Deck.pdf)
+
 [![CI](https://github.com/prajwalskandas31-sudo/Astra-KYC-Lab/actions/workflows/ci.yml/badge.svg)](https://github.com/prajwalskandas31-sudo/Astra-KYC-Lab/actions/workflows/ci.yml)
 
 **Team Astra · Scaler × Wispr Flow "India Runs on Voice" · Theme: Livelihoods and small business**
