@@ -1,46 +1,110 @@
-"""Astra Voice — FastAPI app serving the API (/api/*) and the web UI (/)."""
+"""Astra Voice: FastAPI app serving the API (/api/*) and the web UI (/)."""
 
+import asyncio
 import csv
 import io
 import json
 import logging
 import os
 import re
+import secrets
+import threading
 from contextlib import asynccontextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from fastapi import Depends, FastAPI, File, Form, HTTPException, UploadFile
+from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Request, Response, UploadFile
 from fastapi.responses import JSONResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
-from . import dialogue, providers
-from .db import Call, Customer, SessionLocal, Turn, init_db, reset
-from .prompts import LANG_NAMES, LANGS, SPEECH_LOCALES
+from . import anchors, audit, dialogue, jobs, metrics, nlu, providers, review, security, sms, telephony
+from .db import _id as _new_id
+from .db import Call, Callback, Customer, SessionLocal, SmsLog, StaffEvent, Turn, User, init_db, log_event, reset
+from .prompts import LANG_NAMES, LANGS, REVIEW, SPEECH_LOCALES, review_sheet
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("astra")
 
 BUSINESS_NAME = os.getenv("BUSINESS_NAME", "Astra Finance")
+BUSINESS = {
+    "name": BUSINESS_NAME,
+    "retention_days": jobs.RETENTION_DAYS,
+    "grievance": os.getenv("GRIEVANCE_CONTACT", "the number in our SMS"),
+    "otp": os.getenv("SMS_CALL_CODE", "on").lower() not in ("off", "0", "false", "no"),
+    "helper_check": os.getenv("HELPER_CHECK", "on").lower() not in ("off", "0", "false", "no"),
+}
+DEMO_MODE = os.getenv("DEMO_MODE", "true").lower() in ("1", "true", "yes", "on")
 WEB_DIR = Path(__file__).resolve().parent.parent / "web"
+COOKIE = "astra_session"
+SECURE_COOKIE = os.getenv("COOKIE_SECURE", "auto")   # auto = Secure when PUBLIC_BASE_URL is https
+STATUS_OK_FOR_CALLBACK = {dialogue.STATUS_NO_ANSWER: "no_answer", dialogue.STATUS_CALLBACK: "customer_request"}
+
+COSTS = {k: float(os.getenv(env, "0") or 0) for k, env in {
+    "human_call": "COST_PER_HUMAN_CALL", "telephony_per_min": "COST_TELEPHONY_PER_MIN",
+    "stt_per_min": "COST_STT_PER_MIN", "tts_per_min": "COST_TTS_PER_MIN", "sms": "COST_PER_SMS",
+}.items()}
 
 MAX_CSV_BYTES = 1024 * 1024
 MAX_CSV_ROWS = 1000
+FORBIDDEN_CSV = {"aadhaar", "aadhar", "aadhaar_number", "uid", "uidai", "full_pan", "pan", "pan_number"}
+
+
+def bootstrap_admin(db: Session) -> None:
+    """First start: create an admin. Password from ADMIN_PASSWORD, else a random one written to a file."""
+    username = os.getenv("ADMIN_USERNAME", "").strip() or "admin"
+    password = os.getenv("ADMIN_PASSWORD", "")
+    if db.query(User).count():
+        # ADMIN_PASSWORD in .env always works for ADMIN_USERNAME: (re)set it, re-enable and unlock that admin.
+        if password:
+            u = db.query(User).filter(User.username == username).first()
+            if u is None:
+                db.add(User(username=username, password_hash=security.hash_password(password), role="admin"))
+                log_event(db, "system", "user.bootstrap", username)
+            elif not security.verify_password(password, u.password_hash) or not u.active or u.role != "admin":
+                u.password_hash = security.hash_password(password)
+                u.role, u.active, u.failed_logins, u.locked_until = "admin", True, 0, None
+                u.session_version += 1
+                log_event(db, "system", "user.admin_password_from_env", username)
+            db.commit()
+        return
+    note = ""
+    if not password:
+        password = secrets.token_urlsafe(12)
+        path = security._data_dir() / "FIRST_ADMIN_PASSWORD.txt"
+        path.write_text(f"username: {username}\npassword: {password}\n"
+                        "Log in, create your own admin user, then delete this file.\n")
+        note = f" Password written to {path}"
+    db.add(User(username=username, password_hash=security.hash_password(password), role="admin"))
+    log_event(db, "system", "user.bootstrap", username)
+    db.commit()
+    log.warning("Created first admin user '%s'.%s", username, note)
+
+
+def system_warnings() -> list[str]:
+    return (providers.status()["warnings"] + security.key_warnings() + anchors.warnings()
+            + sms.status()["warnings"] + telephony.status()["warnings"])
 
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     init_db()
+    with SessionLocal() as db:
+        bootstrap_admin(db)
     st = providers.status()
-    log.info("Astra Voice ready on port 3000. Voice provider: %s (requested %s)", st["active"], st["requested"])
-    for w in st["warnings"]:
+    log.info("Astra Voice ready. Voice: %s | SMS: %s | Telephony: %s", st["active"], sms.provider(), telephony.provider())
+    for w in system_warnings():
         log.warning(w)
+    task = None
+    if os.getenv("BACKGROUND_JOBS", "on").lower() not in ("off", "0", "false"):
+        task = asyncio.create_task(jobs.run_forever(new_call))
     yield
+    if task:
+        task.cancel()
 
 
-app = FastAPI(title="Astra Voice", version="1.0.0", lifespan=lifespan)
+app = FastAPI(title="Astra Voice", version="2.0.0", lifespan=lifespan)
 
 
 def get_db():
@@ -51,12 +115,171 @@ def get_db():
         db.close()
 
 
+# ------------------------------------------------------------------ auth
+class Staff:
+    def __init__(self, user: User):
+        self.id, self.username, self.role = user.id, user.username, user.role
+
+
+def current_staff(request: Request, db: Session = Depends(get_db)) -> Staff:
+    token = request.cookies.get(COOKIE, "")
+    body = security.read_session(token) if token else None
+    if not body:
+        raise HTTPException(401, "Please log in")
+    user = db.get(User, body["u"])
+    if not user or not user.active or user.session_version != body.get("v"):
+        raise HTTPException(401, "Session expired, please log in again")
+    # Cookies are SameSite=Strict; state-changing requests must also carry a custom header,
+    # which a cross-site form or image cannot send (CSRF defence in depth).
+    if request.method not in ("GET", "HEAD", "OPTIONS") and request.headers.get("x-astra") != "1":
+        raise HTTPException(403, "Missing X-Astra header")
+    return Staff(user)
+
+
+def require(perm: str):
+    def dep(staff: Staff = Depends(current_staff)) -> Staff:
+        if not security.can(staff.role, perm):
+            raise HTTPException(403, f"Your role ({staff.role}) cannot do this")
+        return staff
+    return dep
+
+
+def _secure_cookie(request: Request) -> bool:
+    if SECURE_COOKIE == "auto":
+        return request.url.scheme == "https" or os.getenv("PUBLIC_BASE_URL", "").startswith("https")
+    return SECURE_COOKIE.lower() in ("1", "true", "yes", "on")
+
+
 def _iso(dt: datetime | None) -> str | None:
     if dt is None:
         return None
     if dt.tzinfo is None:
         dt = dt.replace(tzinfo=timezone.utc)
     return dt.isoformat(timespec="seconds")
+
+
+class LoginIn(BaseModel):
+    username: str
+    password: str
+
+
+@app.post("/api/auth/login")
+def login(body: LoginIn, request: Request, response: Response, db: Session = Depends(get_db)):
+    user = db.query(User).filter(User.username == body.username.strip()).first()
+    now = datetime.now(timezone.utc)
+    if user and user.locked_until and user.locked_until.replace(tzinfo=timezone.utc) > now:
+        raise HTTPException(429, "Too many failed attempts. Try again in 15 minutes.")
+    if not user or not user.active or not security.verify_password(body.password, user.password_hash):
+        if user:
+            user.failed_logins += 1
+            if user.failed_logins >= 5:
+                user.locked_until = now + timedelta(minutes=15)
+                user.failed_logins = 0
+            log_event(db, user.username, "auth.failed")
+            db.commit()
+        raise HTTPException(401, "Wrong username or password")
+    user.failed_logins, user.locked_until, user.last_login = 0, None, now
+    log_event(db, user.username, "auth.login")
+    db.commit()
+    token = security.make_session(user.id, user.role, user.session_version)
+    response.set_cookie(COOKIE, token, httponly=True, samesite="strict", secure=_secure_cookie(request),
+                        max_age=security.SESSION_TTL, path="/")
+    return {"username": user.username, "role": user.role}
+
+
+@app.post("/api/auth/logout")
+def logout(response: Response):
+    response.delete_cookie(COOKIE, path="/")
+    return {"ok": True}
+
+
+@app.get("/api/auth/me")
+def me(staff: Staff = Depends(current_staff)):
+    return {"username": staff.username, "role": staff.role,
+            "permissions": sorted(security.PERMS[staff.role]), "demo_mode": DEMO_MODE}
+
+
+class PasswordIn(BaseModel):
+    current: str
+    new: str
+
+
+@app.post("/api/auth/password")
+def change_password(body: PasswordIn, staff: Staff = Depends(current_staff), db: Session = Depends(get_db)):
+    user = db.get(User, staff.id)
+    if not security.verify_password(body.current, user.password_hash):
+        raise HTTPException(400, "Current password is wrong")
+    if (p := security.password_problems(body.new)):
+        raise HTTPException(400, p)
+    user.password_hash = security.hash_password(body.new)
+    user.session_version += 1
+    log_event(db, staff.username, "auth.password_changed")
+    db.commit()
+    return {"ok": True, "relogin": True}
+
+
+# ------------------------------------------------------------------ users (admin)
+class UserIn(BaseModel):
+    username: str
+    password: str
+    role: str = "agent"
+
+
+class UserPatch(BaseModel):
+    role: str | None = None
+    active: bool | None = None
+    password: str | None = None
+
+
+def _user_out(u: User) -> dict:
+    return {"id": u.id, "username": u.username, "role": u.role, "active": u.active,
+            "created_at": _iso(u.created_at), "last_login": _iso(u.last_login)}
+
+
+@app.get("/api/users")
+def list_users(staff: Staff = Depends(require("users")), db: Session = Depends(get_db)):
+    return [_user_out(u) for u in db.query(User).order_by(User.created_at).all()]
+
+
+@app.post("/api/users")
+def create_user(body: UserIn, staff: Staff = Depends(require("users")), db: Session = Depends(get_db)):
+    if body.role not in security.ROLES:
+        raise HTTPException(400, f"role must be one of {', '.join(security.ROLES)}")
+    if not re.fullmatch(r"[A-Za-z0-9._-]{3,40}", body.username):
+        raise HTTPException(400, "username: 3-40 letters, digits, dot, dash or underscore")
+    if db.query(User).filter(User.username == body.username).first():
+        raise HTTPException(409, "username already exists")
+    if (p := security.password_problems(body.password)):
+        raise HTTPException(400, p)
+    u = User(username=body.username, password_hash=security.hash_password(body.password), role=body.role)
+    db.add(u)
+    log_event(db, staff.username, "user.create", body.username, body.role)
+    db.commit()
+    return _user_out(u)
+
+
+@app.patch("/api/users/{user_id}")
+def update_user(user_id: str, body: UserPatch, staff: Staff = Depends(require("users")), db: Session = Depends(get_db)):
+    u = db.get(User, user_id)
+    if not u:
+        raise HTTPException(404, "User not found")
+    if u.id == staff.id and (body.active is False or (body.role and body.role != "admin")):
+        raise HTTPException(400, "You cannot deactivate or demote yourself")
+    if body.role:
+        if body.role not in security.ROLES:
+            raise HTTPException(400, "unknown role")
+        u.role = body.role
+    if body.active is not None:
+        u.active = body.active
+    if body.password:
+        if (p := security.password_problems(body.password)):
+            raise HTTPException(400, p)
+        u.password_hash = security.hash_password(body.password)
+    u.session_version += 1   # any change logs the user out everywhere
+    log_event(db, staff.username, "user.update", u.username,
+              json.dumps({k: v for k, v in body.model_dump().items() if v is not None and k != "password"}))
+    db.commit()
+    return _user_out(u)
 
 
 # ------------------------------------------------------------------ system
@@ -69,39 +292,66 @@ def health():
 def config():
     return {
         "business_name": BUSINESS_NAME,
+        "demo_mode": DEMO_MODE,
         "provider": providers.status(),
-        "languages": [{"code": c, "name": LANG_NAMES[c], "locale": SPEECH_LOCALES[c]} for c in LANGS],
+        "sms": sms.status(),
+        "telephony": telephony.status(),
+        "retention_days": jobs.RETENTION_DAYS,
+        "languages": [{"code": c, "name": LANG_NAMES[c], "locale": SPEECH_LOCALES[c], "review": REVIEW[c]} for c in LANGS],
     }
+
+
+@app.get("/api/system/warnings")
+def warnings(staff: Staff = Depends(current_staff)):
+    return {"warnings": system_warnings()}
 
 
 # ------------------------------------------------------------------ customers
 def _customer_out(c: Customer) -> dict:
     last = c.calls[0] if c.calls else None
     corrections = len(last.state.get("corrections", [])) if last else 0
+    pending_cb = next((cb for cb in c.callbacks if cb.status == "scheduled"), None)
+    sensitive = DEMO_MODE  # outside demo mode, staff screens never show DOB / PAN / full phone
     return {
-        "id": c.id, "name": c.name, "phone": c.phone, "language": c.language,
-        "date_of_birth": c.date_of_birth, "pan_last4": c.pan_last4, "address": c.address,
-        "purpose": c.purpose, "status": c.status,
+        "id": c.id, "name": c.name, "phone": c.phone if sensitive else security.mask_phone(c.phone),
+        "language": c.language,
+        "date_of_birth": c.date_of_birth if sensitive else "hidden",
+        "pan_last4": c.pan_last4 if sensitive else "hidden",
+        "address": c.address, "purpose": c.purpose, "status": c.status,
         "last_call": {"id": last.id, "status": last.status, "started_at": _iso(last.started_at),
                       "corrections": corrections} if last else None,
+        "callback_due": _iso(pending_cb.due_at) if pending_cb else None,
         "call_count": len(c.calls),
     }
 
 
 @app.get("/api/customers")
-def list_customers(db: Session = Depends(get_db)):
-    return [_customer_out(c) for c in db.query(Customer).order_by(Customer.created_at, Customer.name).all()]
+def list_customers(staff: Staff = Depends(require("customers")), db: Session = Depends(get_db)):
+    return [_customer_out(c) for c in db.query(Customer).order_by(Customer.created_at).all()]
 
 
 @app.get("/api/customers/{customer_id}")
-def get_customer(customer_id: str, db: Session = Depends(get_db)):
+def get_customer(customer_id: str, staff: Staff = Depends(require("customers")), db: Session = Depends(get_db)):
     cust = db.get(Customer, customer_id)
     if not cust:
         raise HTTPException(404, "Customer not found")
     return _customer_out(cust)
 
 
-_LANG_ALIASES = {"kannada": "kn", "hindi": "hi", "english": "en", **{c: c for c in LANGS}}
+@app.delete("/api/customers/{customer_id}")
+def erase_customer(customer_id: str, staff: Staff = Depends(require("admin")), db: Session = Depends(get_db)):
+    """DPDP right to erasure: delete the customer, their calls, transcripts and callbacks."""
+    cust = db.get(Customer, customer_id)
+    if not cust:
+        raise HTTPException(404, "Customer not found")
+    n = len(cust.calls)
+    db.delete(cust)
+    log_event(db, staff.username, "customer.erased", customer_id, f"{n} call(s) deleted")
+    db.commit()
+    return {"ok": True, "calls_deleted": n}
+
+
+_LANG_ALIASES = {"kannada": "kn", "hindi": "hi", "english": "en", "tamil": "ta", "telugu": "te", **{c: c for c in LANGS}}
 
 
 def _parse_dob(value: str) -> str | None:
@@ -119,7 +369,8 @@ def _parse_dob(value: str) -> str | None:
 
 
 @app.post("/api/customers/upload")
-async def upload_customers(file: UploadFile = File(...), db: Session = Depends(get_db)):
+async def upload_customers(file: UploadFile = File(...), staff: Staff = Depends(require("admin")),
+                           db: Session = Depends(get_db)):
     data = await file.read(MAX_CSV_BYTES + 1)
     if len(data) > MAX_CSV_BYTES:
         raise HTTPException(413, "CSV is larger than 1 MB")
@@ -127,6 +378,8 @@ async def upload_customers(file: UploadFile = File(...), db: Session = Depends(g
     reader = csv.DictReader(io.StringIO(raw))
     required = {"name", "phone", "language", "date_of_birth", "pan_last4", "address"}
     headers = {h.strip().lower() for h in (reader.fieldnames or [])}
+    if headers & FORBIDDEN_CSV:
+        raise HTTPException(400, "Remove the Aadhaar / full PAN column. Astra stores only PAN last 4 and never Aadhaar.")
     if not required <= headers:
         raise HTTPException(400, f"CSV must have columns: {', '.join(sorted(required))}")
     added, errors = 0, []
@@ -139,19 +392,28 @@ async def upload_customers(file: UploadFile = File(...), db: Session = Depends(g
         dob = _parse_dob(row["date_of_birth"])
         pan = re.sub(r"\D", "", row["pan_last4"])[-4:]
         if not row["name"] or not lang or not dob or len(pan) != 4 or not row["address"]:
-            errors.append(f"Row {i}: check name, language (kn/hi/en), date_of_birth (YYYY-MM-DD) and 4-digit pan_last4")
+            errors.append(f"Row {i}: check name, language (kn/hi/en/ta/te), date_of_birth (YYYY-MM-DD) and 4-digit pan_last4")
             continue
-        db.add(Customer(name=row["name"], phone=row["phone"], language=lang, date_of_birth=dob,
-                        pan_last4=pan, address=row["address"],
-                        purpose=row.get("purpose") or "KYC confirmation"))
+        address, red = nlu.redact(row["address"])
+        if red:
+            errors.append(f"Row {i}: an Aadhaar/PAN number in the address was masked")
+        c = Customer(name=row["name"], language=lang, date_of_birth=dob, pan_last4=pan, address=address,
+                     purpose=row.get("purpose") or "KYC confirmation")
+        c.set_phone(row["phone"])
+        db.add(c)
         added += 1
+    log_event(db, staff.username, "customers.upload", None, f"{added} added")
     db.commit()
     return {"added": added, "errors": errors[:20]}
 
 
 @app.post("/api/demo/reset")
-def demo_reset(db: Session = Depends(get_db)):
+def demo_reset(staff: Staff = Depends(require("admin")), db: Session = Depends(get_db)):
+    if not DEMO_MODE:
+        raise HTTPException(403, "Reset is only available in DEMO_MODE")
     reset(db)
+    log_event(db, staff.username, "demo.reset")
+    db.commit()
     return {"ok": True}
 
 
@@ -159,6 +421,7 @@ def demo_reset(db: Session = Depends(get_db)):
 class StartCall(BaseModel):
     customer_id: str
     language: str | None = None
+    channel: str = "browser"   # browser | phone
 
 
 class TurnIn(BaseModel):
@@ -178,22 +441,55 @@ def _reply(call: Call, utt: dict, note: str | None = None) -> dict:
         "step": s["step"],
         "ended": s["ended"],
         "status": s["status"],
+        "slow": bool(s.get("slow")),
+        "assisted": bool(s.get("assisted")),
     }
 
 
-def _add_turn(db: Session, call: Call, speaker: str, text: str, text_en: str | None,
+def _add_turn(call: Call, speaker: str, text: str, text_en: str | None,
               lang: str, step: str | None, confidence: float | None = None) -> None:
     seq = len(call.turns) + 1
+    prev = call.turns[-1].hash if call.turns and call.turns[-1].hash else audit.GENESIS
+    at = datetime.now(timezone.utc).isoformat(timespec="microseconds")
+    h = audit.turn_hash(prev, call.id, seq, speaker, text, at)
     call.turns.append(Turn(seq=seq, speaker=speaker, text=text, text_en=text_en, lang=lang, step=step,
-                           confidence=None if confidence is None else f"{confidence:.2f}"))
+                           confidence=None if confidence is None else f"{confidence:.2f}",
+                           at_iso=at, prev_hash=prev, hash=h))
 
 
-def _finish(call: Call) -> None:
+def _chain(call: Call) -> dict:
+    turns = [{"seq": t.seq, "speaker": t.speaker, "text": t.text, "at": t.at_iso,
+              "prev_hash": t.prev_hash, "hash": t.hash} for t in call.turns]
+    if any(t["hash"] is None for t in turns):
+        return {"valid": None, "reason": "record predates audit chain"}
+    return audit.verify_chain(call.id, turns)
+
+
+def _on_ended(db: Session, call: Call) -> None:
+    """Call just ended: anchor the audit head, schedule a callback, notify the CRM."""
+    chain = _chain(call)
+    if chain.get("valid") and not call.anchored:
+        try:
+            anchors.anchor(call.id, chain["head"], chain["turns"])
+            call.anchored = True
+        except Exception as e:
+            log.error("Could not anchor call %s: %s", call.id, e)
+    source = STATUS_OK_FOR_CALLBACK.get(call.status)
+    if source:
+        jobs.schedule_callback(db, call.customer, source)
+    payload = jobs.crm_payload(call, f"{os.getenv('PUBLIC_BASE_URL', '')}/record.html?id={call.id}")
+    if os.getenv("CRM_WEBHOOK_URL"):
+        threading.Thread(target=jobs.send_crm, args=(payload,), daemon=True).start()
+
+
+def _finish(db: Session, call: Call) -> None:
     s = call.state
     call.status = s["status"]
-    if s["ended"]:
+    if s["ended"] and not call.ended_at:
         call.ended_at = datetime.now(timezone.utc)
         call.customer.status = s["status"]
+        db.flush()
+        _on_ended(db, call)
 
 
 def _get_call(db: Session, call_id: str) -> Call:
@@ -203,52 +499,124 @@ def _get_call(db: Session, call_id: str) -> Call:
     return call
 
 
+def new_call(db: Session, cust: Customer, channel: str, by: str, language: str | None = None) -> Call:
+    return _start(db, cust, channel, by, language)[0]
+
+
+def _start(db: Session, cust: Customer, channel: str, by: str, language: str | None = None) -> tuple[Call, dict]:
+    info = cust.as_engine_dict()
+    if language in LANGS:
+        info["language"] = language
+    state, utt = dialogue.start(info, BUSINESS)
+    # id must exist before the first turn is hashed (the default is only applied on flush)
+    call = Call(id=_new_id(), customer=cust, provider=providers.status()["active"], channel=channel, started_by=by)
+    call.state = state
+    db.add(call)
+    _add_turn(call, "agent", utt["text"], utt["en"], state["lang"], state["step"])
+    db.flush()
+    return call, utt
+
+
+def _otp_sender(db: Session, call: Call):
+    """Generate a one-time code, keep only its hash in the call state, and SMS it."""
+    def send(state: dict) -> bool:
+        if not sms.status()["ready"]:
+            return False
+        code = f"{secrets.randbelow(10000):04d}"
+        salt = secrets.token_hex(8)
+        state.update(otp_salt=salt, otp_hash=dialogue.otp_hash(salt, code), otp_expires=dialogue.otp_expiry())
+        text = sms.body(code, BUSINESS_NAME)
+        ok, info = sms.send(call.customer.phone, text)
+        stored = text if sms.provider() == "demo" else text.replace(code, "****")
+        db.add(SmsLog(call_id=call.id, to_masked=security.mask_phone(call.customer.phone), body=stored,
+                      provider=info, status="sent" if ok else "failed"))
+        return ok
+    return send
+
+
 @app.post("/api/calls")
-def start_call(body: StartCall, db: Session = Depends(get_db)):
+def start_call(body: StartCall, staff: Staff = Depends(require("calls")), db: Session = Depends(get_db)):
     cust = db.get(Customer, body.customer_id)
     if not cust:
         raise HTTPException(404, "Customer not found")
-    info = cust.as_engine_dict()
-    if body.language in LANGS:
-        info["language"] = body.language
-    state, utt = dialogue.start(info, BUSINESS_NAME)
-    call = Call(customer=cust, provider=providers.status()["active"])
-    call.state = state
-    db.add(call)
-    _add_turn(db, call, "agent", utt["text"], utt["en"], state["lang"], state["step"])
+    if body.channel == "phone":
+        tst = telephony.status()
+        if not tst["ready"]:
+            raise HTTPException(400, "Phone calls are not configured (TELEPHONY_PROVIDER). Use the browser call.")
+        call = new_call(db, cust, tst["provider"], staff.username, body.language)
+        ok, ref = telephony.place_call(cust.phone, call.id)
+        if not ok:
+            st = call.state
+            st.update(ended=True, status=dialogue.STATUS_NO_ANSWER, step="ended", ended_reason=f"Dial failed: {ref}")
+            call.state = st
+            _finish(db, call)
+            db.commit()
+            raise HTTPException(502, f"Could not place the call: {ref}")
+        call.channel_ref = ref
+        log_event(db, staff.username, "call.phone_started", call.id)
+        db.commit()
+        return {"call_id": call.id, "channel": call.channel, "status": call.status}
+    call, first = _start(db, cust, "browser", staff.username, body.language)
+    log_event(db, staff.username, "call.started", call.id)
     db.commit()
-    return _reply(call, utt)
+    return _reply(call, first)
 
 
-@app.post("/api/calls/{call_id}/turn")
-def call_turn(call_id: str, body: TurnIn, db: Session = Depends(get_db)):
-    call = _get_call(db, call_id)
+def _process_turn(db: Session, call: Call, text: str, confidence: float | None, silence: bool) -> tuple[dict, str]:
     state = call.state
     if state.get("ended"):
         raise HTTPException(409, "Call has already ended")
     lang_before, step_before = state["lang"], state["step"]
-    state, utt, note = dialogue.handle(state, call.customer.as_engine_dict(), BUSINESS_NAME,
-                                       body.text, body.confidence, body.silence)
-    heard = "(silence)" if body.silence or not body.text.strip() else body.text.strip()
-    _add_turn(db, call, "customer", heard, note, lang_before, step_before, body.confidence)
-    _add_turn(db, call, "agent", utt["text"], utt["en"], state["lang"], state["step"])
+    raw = (text or "").strip()
+    state, utt, note = dialogue.handle(state, call.customer.as_engine_dict(), BUSINESS, raw, confidence, silence,
+                                       otp_sender=_otp_sender(db, call))
+    if silence or not raw:
+        heard = "(silence)"
+    elif step_before == "otp":
+        heard = "[call code spoken: 4 digits, not stored]" if len(nlu.digit_string(raw)) == 4 else "[call code attempt, not stored]"
+    else:
+        heard, red = nlu.redact(raw)
+        if red:
+            state.setdefault("redactions", []).extend(red)
+            note = f"{note} (redacted {', '.join(sorted(set(red)))})"
+    _add_turn(call, "customer", heard, note, lang_before, step_before, confidence)
+    _add_turn(call, "agent", utt["text"], utt["en"], state["lang"], state["step"])
     call.state = state
-    _finish(call)
+    _finish(db, call)
+    return utt, note
+
+
+@app.post("/api/calls/{call_id}/turn")
+def call_turn(call_id: str, body: TurnIn, staff: Staff = Depends(require("calls")), db: Session = Depends(get_db)):
+    call = _get_call(db, call_id)
+    utt, note = _process_turn(db, call, body.text, body.confidence, body.silence)
     db.commit()
     return _reply(call, utt, note)
 
 
-@app.post("/api/calls/{call_id}/hangup")
-def hangup(call_id: str, db: Session = Depends(get_db)):
-    call = _get_call(db, call_id)
+def _hangup(db: Session, call: Call, reason: str = "Call ended before completion; retry later") -> None:
     state = call.state
     if not state.get("ended"):
-        state.update(ended=True, status=dialogue.STATUS_NO_ANSWER, step="ended",
-                     ended_reason="Call ended before completion; retry later")
+        state.update(ended=True, status=dialogue.STATUS_NO_ANSWER, step="ended", ended_reason=reason)
         call.state = state
-        _finish(call)
-        db.commit()
+        _finish(db, call)
+
+
+@app.post("/api/calls/{call_id}/hangup")
+def hangup(call_id: str, staff: Staff = Depends(require("calls")), db: Session = Depends(get_db)):
+    call = _get_call(db, call_id)
+    _hangup(db, call)
+    db.commit()
     return {"status": call.status}
+
+
+@app.get("/api/calls/{call_id}/sms")
+def call_sms(call_id: str, staff: Staff = Depends(require("calls")), db: Session = Depends(get_db)):
+    """Demo only: the SMS 'received' by the customer's phone, shown in the call simulator."""
+    if sms.provider() != "demo":
+        return []
+    return [{"to": m.to_masked, "body": m.body, "at": _iso(m.at), "status": m.status}
+            for m in db.query(SmsLog).filter(SmsLog.call_id == call_id).order_by(SmsLog.id).all()]
 
 
 def _record(call: Call) -> dict:
@@ -262,48 +630,76 @@ def _record(call: Call) -> dict:
         return {"on_record": getattr(c, name), "result": s.get("fields", {}).get(name),
                 "corrected_to": corr["new"] if corr else None}
 
+    chain = _chain(call)
+    anchor = anchors.check(call.id, chain.get("head")) if chain.get("valid") else {"anchored": False, "matches": None}
+    if chain.get("valid") is False:
+        integrity = "tampered"
+    elif chain.get("valid") is None:
+        integrity = "legacy (no hash chain)"
+    elif anchor["anchored"] and anchor["matches"]:
+        integrity = "intact and anchored"
+    elif anchor["anchored"]:
+        integrity = "head does not match anchor"
+    elif call.ended_at:
+        integrity = "intact, not anchored"
+    else:
+        integrity = "in progress"
+
     return {
         "call_id": call.id,
         "business": BUSINESS_NAME,
-        "customer": {"id": c.id, "name": c.name, "phone": c.phone, "language": c.language, "purpose": c.purpose},
+        "customer": {"id": c.id, "name": c.name, "phone": security.mask_phone(c.phone), "language": c.language,
+                     "purpose": c.purpose},
         "status": call.status,
         "ended_reason": s.get("ended_reason"),
         "started_at": _iso(call.started_at),
         "ended_at": _iso(call.ended_at),
         "duration_seconds": dur,
         "voice_provider": call.provider,
+        "channel": call.channel,
+        "started_by": call.started_by,
         "final_language": s.get("lang"),
-        "consent": {"given": bool(s.get("consent_at")), "at": s.get("consent_at")},
+        "consent": {"given": bool(s.get("consent_at")), "at": s.get("consent_at"),
+                    "notice": "purpose, retention, grievance contact and right to stop were read out"},
         "verification": {"result": s.get("verification"), "dob_heard": s.get("dob_heard"),
-                         "pan_heard": s.get("pan_heard")},
+                         "pan_heard": s.get("pan_heard"), "sms_code": (s.get("otp") or {}).get("status")},
+        "assisted": s.get("assisted"),
+        "accessibility": {"slow_speech": bool(s.get("slow")), "callback_requested": bool(s.get("callback"))},
+        "redactions": s.get("redactions", []),
         "fields": {"name": field("name"), "address": field("address")},
         "corrections": s.get("corrections", []),
         "transcript": [{"seq": t.seq, "at": _iso(t.at), "speaker": t.speaker, "lang": t.lang, "step": t.step,
                         "text": t.text, "english": t.text_en, "confidence": t.confidence} for t in call.turns],
+        "audit": {**chain, "anchor": anchor, "integrity": integrity},
         "disclaimer": "Recorded confirmation and follow-up layer. Does not replace SEBI in-person verification (IPV) or official KYC.",
     }
 
 
 @app.get("/api/calls/{call_id}")
-def get_call(call_id: str, db: Session = Depends(get_db)):
+def get_call(call_id: str, staff: Staff = Depends(require("records")), db: Session = Depends(get_db)):
     return _record(_get_call(db, call_id))
 
 
 @app.get("/api/calls/{call_id}/download")
-def download_call(call_id: str, format: str = "json", db: Session = Depends(get_db)):
+def download_call(call_id: str, format: str = "json", staff: Staff = Depends(require("records")),
+                  db: Session = Depends(get_db)):
     rec = _record(_get_call(db, call_id))
+    log_event(db, staff.username, "record.download", call_id, format)
+    db.commit()
     name = f"astra-call-{call_id}"
     if format == "txt":
         lines = [
             f"Astra Voice call record: {rec['business']}",
-            f"Call ID: {rec['call_id']}",
+            f"Call ID: {rec['call_id']}  Channel: {rec['channel']}  Started by: {rec['started_by']}",
             f"Customer: {rec['customer']['name']} ({rec['customer']['phone']}), language {rec['customer']['language']}",
             f"Started: {rec['started_at']}   Ended: {rec['ended_at']}   Duration: {rec['duration_seconds']} s",
             f"Final status: {rec['status']} ({rec['ended_reason']})",
             f"Consent: {'given at ' + rec['consent']['at'] if rec['consent']['given'] else 'not given'}",
-            f"Verification: {rec['verification']['result']}",
+            f"Verification: {rec['verification']['result']}  SMS code: {rec['verification']['sms_code']}",
+            f"Assisted call: {rec['assisted']['helper'] if rec['assisted'] else 'no'}",
             f"Name: {rec['fields']['name']['result']}" + (f" -> {rec['fields']['name']['corrected_to']}" if rec['fields']['name']['corrected_to'] else ""),
             f"Address: {rec['fields']['address']['result']}" + (f" -> {rec['fields']['address']['corrected_to']}" if rec['fields']['address']['corrected_to'] else ""),
+            f"Audit: {rec['audit']['integrity']} (head {rec['audit'].get('head')})",
             "", "Transcript:",
         ]
         for t in rec["transcript"]:
@@ -317,7 +713,136 @@ def download_call(call_id: str, format: str = "json", db: Session = Depends(get_
                         headers={"Content-Disposition": f'attachment; filename="{name}.json"'})
 
 
-# ------------------------------------------------------------------ provider proxy (optional, key-gated)
+# ------------------------------------------------------------------ staff: review queue + metrics
+@app.get("/api/reviews")
+def review_queue(staff: Staff = Depends(require("review")), db: Session = Depends(get_db)):
+    out = []
+    for call in db.query(Call).order_by(Call.started_at.desc()).all():
+        s = call.state
+        for i, c in enumerate(s.get("corrections", [])):
+            if c.get("status") == review.PENDING:
+                out.append({"kind": "correction", "call_id": call.id, "index": i, "customer": call.customer.name,
+                            "language": s.get("lang"), "at": c.get("at"), **c})
+        flags = []
+        if s.get("assisted"):
+            flags.append(f"Assisted call (helper: {s['assisted'].get('helper')})")
+        if "not sent" in str((s.get("otp") or {}).get("status")):
+            flags.append("SMS call code could not be sent")
+        if s.get("redactions"):
+            flags.append("Customer said an Aadhaar / full PAN number (masked)")
+        if flags and call.status == dialogue.STATUS_COMPLETED and not s.get("flags_reviewed"):
+            out.append({"kind": "flag", "call_id": call.id, "customer": call.customer.name, "flags": flags,
+                        "at": _iso(call.ended_at), "status": "Needs a second look"})
+    return out
+
+
+class Decision(BaseModel):
+    decision: str
+
+
+@app.post("/api/calls/{call_id}/corrections/{index}")
+def decide_correction(call_id: str, index: int, body: Decision, staff: Staff = Depends(require("review")),
+                      db: Session = Depends(get_db)):
+    call = _get_call(db, call_id)
+    state = call.state
+    try:
+        c = review.decide(state, index, body.decision, staff.username, datetime.now(timezone.utc).isoformat(timespec="seconds"))
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    if c["status"] == review.APPROVED:
+        setattr(call.customer, c["field"], c["new"])
+    call.state = state
+    log_event(db, staff.username, f"review.{body.decision}", call_id, c["field"])
+    db.commit()
+    return c
+
+
+@app.post("/api/calls/{call_id}/flags/ack")
+def ack_flags(call_id: str, staff: Staff = Depends(require("review")), db: Session = Depends(get_db)):
+    call = _get_call(db, call_id)
+    s = call.state
+    s["flags_reviewed"] = {"by": staff.username, "at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
+    call.state = s
+    log_event(db, staff.username, "review.flags_ack", call_id)
+    db.commit()
+    return {"ok": True}
+
+
+def _cost_per_call(minutes: float, sms_count: int) -> float:
+    return round(minutes * (COSTS["telephony_per_min"] + COSTS["stt_per_min"] + COSTS["tts_per_min"])
+                 + sms_count * COSTS["sms"], 2)
+
+
+@app.get("/api/metrics")
+def get_metrics(staff: Staff = Depends(require("metrics")), db: Session = Depends(get_db)):
+    rows = []
+    sms_by_call: dict[str, int] = {}
+    for m in db.query(SmsLog).all():
+        sms_by_call[m.call_id] = sms_by_call.get(m.call_id, 0) + 1
+    costs = []
+    for call in db.query(Call).all():
+        cust_turns = [t for t in call.turns if t.speaker == "customer"]
+        dur = None
+        if call.ended_at and call.started_at:
+            dur = round((call.ended_at.replace(tzinfo=None) - call.started_at.replace(tzinfo=None)).total_seconds())
+            costs.append(_cost_per_call(dur / 60, sms_by_call.get(call.id, 0)))
+        s = call.state
+        rows.append({"status": call.status, "duration_seconds": dur, "language": s.get("lang", "en"),
+                     "corrections": len(s.get("corrections", [])), "customer_turns": len(cust_turns),
+                     "unclear_turns": sum(1 for t in cust_turns if t.text_en and ("nclear" in t.text_en or "Low recognition" in t.text_en)),
+                     "assisted": bool(s.get("assisted")), "slow": bool(s.get("slow")), "channel": call.channel})
+    avg_cost = round(sum(costs) / len(costs), 2) if costs else None
+    out = metrics.summarise(rows, COSTS["human_call"], avg_cost or 0.0)
+    out["cost"] = {"assumptions": COSTS, "avg_cost_per_call": avg_cost,
+                   "configured": any(v for k, v in COSTS.items() if k != "human_call")}
+    out["callbacks"] = {s: db.query(Callback).filter(Callback.status == s).count()
+                        for s in ("scheduled", "done", "failed", "cancelled")}
+    out["anchors"] = anchors.verify_log()
+    return out
+
+
+# ------------------------------------------------------------------ admin: callbacks, retention, audit
+@app.get("/api/callbacks")
+def list_callbacks(staff: Staff = Depends(require("customers")), db: Session = Depends(get_db)):
+    return [{"id": cb.id, "customer_id": cb.customer_id, "customer": cb.customer.name, "language": cb.customer.language,
+             "due_at": _iso(cb.due_at), "source": cb.source, "status": cb.status, "attempts": cb.attempts,
+             "last_error": cb.last_error, "call_id": cb.call_id}
+            for cb in db.query(Callback).order_by(Callback.due_at).all()]
+
+
+@app.post("/api/callbacks/{cb_id}/cancel")
+def cancel_callback(cb_id: str, staff: Staff = Depends(require("calls")), db: Session = Depends(get_db)):
+    cb = db.get(Callback, cb_id)
+    if not cb:
+        raise HTTPException(404, "Callback not found")
+    cb.status = "cancelled"
+    log_event(db, staff.username, "callback.cancel", cb_id)
+    db.commit()
+    return {"ok": True}
+
+
+@app.post("/api/admin/retention/run")
+def run_retention(staff: Staff = Depends(require("admin")), db: Session = Depends(get_db)):
+    return jobs.purge(db, by=staff.username)
+
+
+@app.get("/api/admin/events")
+def staff_events(staff: Staff = Depends(require("audit")), db: Session = Depends(get_db)):
+    return [{"at": _iso(e.at), "user": e.username, "action": e.action, "target": e.target, "detail": e.detail}
+            for e in db.query(StaffEvent).order_by(StaffEvent.id.desc()).limit(300).all()]
+
+
+@app.get("/api/admin/anchors")
+def anchor_status(staff: Staff = Depends(require("audit"))):
+    return {**anchors.verify_log(), "warnings": anchors.warnings()}
+
+
+@app.get("/api/language-review")
+def language_review(staff: Staff = Depends(current_staff)):
+    return {"status": REVIEW, "lines": review_sheet()}
+
+
+# ------------------------------------------------------------------ voice provider proxy (optional, key-gated)
 MAX_STT_BYTES = 5 * 1024 * 1024
 
 
@@ -325,6 +850,7 @@ class TTSIn(BaseModel):
     text: str
     lang: str = "en"
     call_id: str
+    slow: bool = False
 
 
 def _require_call(db: Session, call_id: str) -> None:
@@ -334,12 +860,12 @@ def _require_call(db: Session, call_id: str) -> None:
 
 
 @app.post("/api/tts")
-async def tts(body: TTSIn, db: Session = Depends(get_db)):
+async def tts(body: TTSIn, staff: Staff = Depends(require("calls")), db: Session = Depends(get_db)):
     if providers.status()["active"] != "sarvam":
         raise HTTPException(503, "Sarvam key not set; the browser voice is used instead.")
     _require_call(db, body.call_id)
     try:
-        return await providers.sarvam_tts(body.text[:600], body.lang)
+        return await providers.sarvam_tts(body.text[:600], body.lang, 0.8 if body.slow else 1.0)
     except Exception as e:  # never crash the call on provider failure
         log.warning("TTS provider error: %s", e)
         raise HTTPException(502, "Voice provider unavailable")
@@ -347,7 +873,7 @@ async def tts(body: TTSIn, db: Session = Depends(get_db)):
 
 @app.post("/api/stt")
 async def stt(audio: UploadFile = File(...), lang: str = Form(""), call_id: str = Form(""),
-              db: Session = Depends(get_db)):
+              staff: Staff = Depends(require("calls")), db: Session = Depends(get_db)):
     if providers.status()["active"] != "sarvam":
         raise HTTPException(503, "Sarvam key not set; the browser speech recognition is used instead.")
     _require_call(db, call_id)
@@ -361,6 +887,80 @@ async def stt(audio: UploadFile = File(...), lang: str = Form(""), call_id: str 
     except Exception as e:
         log.warning("STT provider error: %s", e)
         raise HTTPException(502, "Speech provider unavailable")
+
+
+# ------------------------------------------------------------------ telephony webhooks (no staff login: token-checked)
+async def _form(request: Request) -> dict:
+    try:
+        return {k: str(v) for k, v in (await request.form()).items()}
+    except Exception:
+        return {}
+
+
+@app.post("/api/telephony/{kind}/answer")
+async def tel_answer(kind: str, request: Request, call_id: str, t: str = "", db: Session = Depends(get_db)):
+    form = await _form(request)
+    _check_webhook(kind, call_id, t, request, form)
+    call = _get_call(db, call_id)
+    first = call.turns[0]
+    return Response(telephony.response_xml(kind, first.text, call.state["lang"], call.id, False),
+                    media_type="application/xml")
+
+
+@app.post("/api/telephony/{kind}/turn")
+async def tel_turn(kind: str, request: Request, call_id: str, t: str = "", db: Session = Depends(get_db)):
+    form = await _form(request)
+    _check_webhook(kind, call_id, t, request, form)
+    call = _get_call(db, call_id)
+    if call.state.get("ended"):
+        return Response(telephony.response_xml(kind, "", call.state["lang"], call.id, True), media_type="application/xml")
+    text, conf = telephony.parse_speech(kind, form)
+    utt, _ = _process_turn(db, call, text, conf, not text)
+    db.commit()
+    s = call.state
+    return Response(telephony.response_xml(kind, utt["text"], s["lang"], call.id, s["ended"], bool(s.get("slow"))),
+                    media_type="application/xml")
+
+
+@app.post("/api/telephony/{kind}/status")
+async def tel_status(kind: str, request: Request, call_id: str, t: str = "", db: Session = Depends(get_db)):
+    form = await _form(request)
+    _check_webhook(kind, call_id, t, request, form)
+    call = _get_call(db, call_id)
+    reason = form.get("CallStatus") or form.get("HangupCause") or form.get("Status") or "hangup"
+    _hangup(db, call, f"Phone call ended by network/customer ({reason}); retry later")
+    db.commit()
+    return {"ok": True}
+
+
+def _check_webhook(kind: str, call_id: str, token: str, request: Request, form: dict) -> None:
+    if kind not in ("twilio", "plivo", "exotel"):
+        raise HTTPException(404, "Unknown provider")
+    if not telephony.check_token(call_id, token):
+        raise HTTPException(403, "Bad webhook token")
+    if kind == "twilio" and os.getenv("TWILIO_AUTH_TOKEN"):
+        url = f"{telephony.base_url()}{request.url.path}?{request.url.query}"
+        if not telephony.twilio_signature_ok(url, form, request.headers.get("x-twilio-signature", "")):
+            raise HTTPException(403, "Bad Twilio signature")
+
+
+@app.api_route("/api/telephony/missed-call", methods=["GET", "POST"])
+async def missed_call(request: Request, key: str = "", db: Session = Depends(get_db)):
+    secret = os.getenv("WEBHOOK_SECRET", "")
+    if not secret or not secrets.compare_digest(key, secret):
+        raise HTTPException(403, "Bad webhook key")
+    params = dict(request.query_params) | await _form(request)
+    caller = params.get("From") or params.get("CallFrom") or params.get("from") or ""
+    kind = telephony.provider()
+    cust = db.query(Customer).filter(Customer.phone_hash == security.phone_index(caller)).first() if caller else None
+    if cust:
+        cb = jobs.schedule_callback(db, cust, "missed_call")
+        log_event(db, "telephony", "missed_call.matched", cust.id, f"callback {cb.id if cb else 'limit reached'}")
+    else:
+        log_event(db, "telephony", "missed_call.unknown_number", None, security.mask_phone(caller))
+    db.commit()
+    body = telephony.reject_xml(kind)
+    return Response(body, media_type="application/xml" if body else "text/plain")
 
 
 # ------------------------------------------------------------------ web UI

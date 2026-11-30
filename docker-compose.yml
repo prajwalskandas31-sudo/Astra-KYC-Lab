@@ -1,14 +1,16 @@
-# Run:  docker compose up --build   then open http://localhost:3000 in Chrome (allow the microphone).
-# Works with no .env file and no keys (demo mode = browser speech). See .env.example for options.
+# Run:  docker compose up --build   then open http://localhost:3000 in Chrome or Edge (allow the microphone).
+# Works with no .env file and no keys (demo mode). See .env.example for every option.
+# First login: docker compose exec astra-voice cat /data/FIRST_ADMIN_PASSWORD.txt  (or set ADMIN_PASSWORD)
 services:
   astra-voice:
     build: ./astra-voice
     ports:
       - "${PORT:-3000}:3000"   # if 3000 is busy: PORT=3001 docker compose up
+    env_file:
+      - path: .env
+        required: false
     environment:
-      VOICE_PROVIDER: ${VOICE_PROVIDER:-demo}
-      SARVAM_API_KEY: ${SARVAM_API_KEY:-}
-      BUSINESS_NAME: ${BUSINESS_NAME:-Astra Finance}
+      DATABASE_PATH: /data/astra.db
     volumes:
       - astra-data:/data
     restart: unless-stopped

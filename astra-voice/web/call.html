@@ -35,9 +35,12 @@
           <select id="lang">
             <option value="kn">ಕನ್ನಡ Kannada</option>
             <option value="hi">हिंदी Hindi</option>
+            <option value="ta">தமிழ் Tamil</option>
+            <option value="te">తెలుగు Telugu</option>
             <option value="en">English</option>
           </select>
           <button class="btn primary" id="start">📞 Start call</button>
+          <button class="btn" id="phone" hidden title="Place a real phone call through the configured provider">📱 Call their phone</button>
         </div>
         <div class="controls" id="during" hidden>
           <button class="btn" id="skip" title="Stop the agent talking and listen now">Skip prompt</button>
@@ -47,12 +50,12 @@
           <a class="btn primary" id="recordLink" href="#">View call record</a>
           <a class="btn" href="/">Dashboard</a>
         </div>
-        <p class="hint">The customer only speaks. Astra listens after each question. Stay quiet for about 6 seconds to test the silence handling.</p>
+        <p class="hint">The customer only speaks. Astra listens after each question. They can say “stop”, “call me later” or “slowly” at any time.</p>
       </section>
 
       <section>
         <div class="steps" id="steps">
-          <span data-s="consent">1 · Consent</span>
+          <span data-s="consent">1 · Notice &amp; consent</span>
           <span data-s="identity">2 · Identity</span>
           <span data-s="name">3 · Name</span>
           <span data-s="address">4 · Address</span>
@@ -65,6 +68,10 @@
             <button class="btn" id="send" disabled>Send</button>
           </form>
         </div>
+        <section class="card sms-card" id="smsCard" hidden style="margin-top:14px">
+          <h2 style="margin:0 0 8px">📱 Customer's phone (SMS)</h2>
+          <div id="smsBody"></div>
+        </section>
         <details class="cheat card" id="cheat" style="margin-top:14px">
           <summary>Demo cheat sheet: record on file and things to try</summary>
           <div id="cheatBody" style="margin-top:10px"></div>

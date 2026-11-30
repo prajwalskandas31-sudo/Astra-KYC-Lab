@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Astra Staff Login</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='8' fill='%234f46e5'/><path d='M10 22V12m6 13V7m6 15V12' stroke='white' stroke-width='3' stroke-linecap='round'/></svg>">
+  <link rel="stylesheet" href="/css/app.css">
+</head>
+<body>
+  <header class="top">
+    <a class="logo" href="/"><span class="logo-mark" aria-hidden="true">
+      <svg width="18" height="18" viewBox="0 0 32 32"><path d="M8 22V12m8 13V7m8 15V12" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" fill="none"/></svg>
+    </span>Astra Voice</a>
+    <span class="sub">Staff login</span>
+    <span class="spacer"></span>
+  </header>
+  <main class="narrow">
+    <section class="card">
+      <h1>Log in</h1>
+      <p class="lede">Staff only. Every login and every action on customer data is recorded.</p>
+      <div id="msg"></div>
+      <form id="form" class="stack">
+        <label>Username <input id="username" autocomplete="username" required></label>
+        <label>Password <input id="password" type="password" autocomplete="current-password" required></label>
+        <button class="btn primary" type="submit">Log in</button>
+      </form>
+      <p class="foot">First start: the admin password is in <code>astra-voice/data/FIRST_ADMIN_PASSWORD.txt</code> (or the <code>ADMIN_PASSWORD</code> you set). Create named accounts for each staff member on the Admin page.</p>
+    </section>
+  </main>
+  <script type="module">
+    import { api, esc, param } from "/js/common.js";
+    const next = param("next");
+    const safeNext = next && next.startsWith("/") && !next.startsWith("//") ? next : "/";
+    document.getElementById("form").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      try {
+        await api("/auth/login", { method: "POST", noRedirect: true,
+          body: { username: document.getElementById("username").value, password: document.getElementById("password").value } });
+        location.href = safeNext;
+      } catch (err) {
+        document.getElementById("msg").innerHTML = `<div class="banner bad">${esc(err.message)}</div>`;
+      }
+    });
+  </script>
+</body>
+</html>

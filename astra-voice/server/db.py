@@ -1,4 +1,13 @@
-"""SQLite storage: customers, calls and call turns. Seeds demo customers on first start."""
+"""SQLite storage. Personal data is encrypted at rest (see security.py).
+
+Encrypted columns: customer name / phone / date of birth / PAN last 4 / address,
+call state (holds what was heard and corrections), every transcript line and
+SMS bodies. `customers.phone_hash` is a keyed blind index so an inbound missed
+call can be matched to a customer without decrypting every row.
+
+Full Aadhaar numbers are never stored: CSV import refuses an Aadhaar column and
+transcript lines are redacted before they are written (nlu.redact).
+"""
 
 import json
 import os
@@ -6,8 +15,11 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
-from sqlalchemy import Column, DateTime, ForeignKey, Integer, String, Text, create_engine
+from sqlalchemy import (Boolean, Column, DateTime, ForeignKey, Integer, String, Text, TypeDecorator,
+                        create_engine, inspect, text)
 from sqlalchemy.orm import DeclarativeBase, Session, relationship, sessionmaker
+
+from . import security
 
 DB_PATH = os.getenv("DATABASE_PATH", str(Path(__file__).resolve().parent.parent / "data" / "astra.db"))
 Path(DB_PATH).parent.mkdir(parents=True, exist_ok=True)
@@ -24,6 +36,18 @@ def _id() -> str:
     return uuid.uuid4().hex[:12]
 
 
+class Encrypted(TypeDecorator):
+    """Text column stored as AES-256-GCM ciphertext; reads plaintext rows from older databases too."""
+    impl = Text
+    cache_ok = True
+
+    def process_bind_param(self, value, dialect):
+        return security.encrypt(value) if value is not None else None
+
+    def process_result_value(self, value, dialect):
+        return security.decrypt(value) if value is not None else None
+
+
 class Base(DeclarativeBase):
     pass
 
@@ -31,17 +55,23 @@ class Base(DeclarativeBase):
 class Customer(Base):
     __tablename__ = "customers"
     id = Column(String, primary_key=True, default=_id)
-    name = Column(String, nullable=False)
-    phone = Column(String, nullable=False)
+    name = Column(Encrypted, nullable=False)
+    phone = Column(Encrypted, nullable=False)
+    phone_hash = Column(String, index=True, nullable=True)
     language = Column(String, nullable=False, default="en")
-    date_of_birth = Column(String, nullable=False)  # YYYY-MM-DD
-    pan_last4 = Column(String, nullable=False)
-    address = Column(String, nullable=False)
+    date_of_birth = Column(Encrypted, nullable=False)  # YYYY-MM-DD
+    pan_last4 = Column(Encrypted, nullable=False)
+    address = Column(Encrypted, nullable=False)
     purpose = Column(String, nullable=False, default="KYC confirmation")
     status = Column(String, nullable=False, default="Pending")
     created_at = Column(DateTime(timezone=True), default=_now)
     calls = relationship("Call", back_populates="customer", order_by="Call.started_at.desc()",
                          cascade="all, delete-orphan")
+    callbacks = relationship("Callback", back_populates="customer", cascade="all, delete-orphan")
+
+    def set_phone(self, phone: str) -> None:
+        self.phone = phone
+        self.phone_hash = security.phone_index(phone)
 
     def as_engine_dict(self) -> dict:
         return {"name": self.name, "language": self.language, "date_of_birth": self.date_of_birth,
@@ -55,8 +85,12 @@ class Call(Base):
     started_at = Column(DateTime(timezone=True), default=_now)
     ended_at = Column(DateTime(timezone=True), nullable=True)
     status = Column(String, nullable=False, default="In progress")
-    provider = Column(String, nullable=False, default="demo")
-    state_json = Column(Text, nullable=False, default="{}")
+    provider = Column(String, nullable=False, default="demo")       # voice (STT/TTS) provider
+    channel = Column(String, nullable=False, default="browser")     # browser | twilio | plivo | exotel
+    channel_ref = Column(String, nullable=True)                     # provider call SID
+    started_by = Column(String, nullable=True)                      # staff username
+    anchored = Column(Boolean, nullable=False, default=False)
+    state_json = Column(Encrypted, nullable=False, default="{}")
     customer = relationship("Customer", back_populates="calls")
     turns = relationship("Turn", back_populates="call", order_by="Turn.seq", cascade="all, delete-orphan")
 
@@ -75,13 +109,67 @@ class Turn(Base):
     call_id = Column(String, ForeignKey("calls.id"), nullable=False)
     seq = Column(Integer, nullable=False)
     speaker = Column(String, nullable=False)  # agent | customer
-    text = Column(Text, nullable=False)       # original language
-    text_en = Column(Text, nullable=True)     # English (agent lines) / interpretation (customer)
+    text = Column(Encrypted, nullable=False)       # original language
+    text_en = Column(Encrypted, nullable=True)     # English (agent lines) / interpretation (customer)
     lang = Column(String, nullable=False)
     step = Column(String, nullable=True)
     confidence = Column(String, nullable=True)
     at = Column(DateTime(timezone=True), default=_now)
+    at_iso = Column(String, nullable=True)      # exact timestamp string that was hashed
+    prev_hash = Column(String, nullable=True)   # tamper-evident chain (see audit.py)
+    hash = Column(String, nullable=True)
     call = relationship("Call", back_populates="turns")
+
+
+class User(Base):
+    __tablename__ = "users"
+    id = Column(String, primary_key=True, default=_id)
+    username = Column(String, unique=True, nullable=False)
+    password_hash = Column(String, nullable=False)
+    role = Column(String, nullable=False, default="agent")
+    active = Column(Boolean, nullable=False, default=True)
+    session_version = Column(Integer, nullable=False, default=1)   # bump to log out everywhere
+    failed_logins = Column(Integer, nullable=False, default=0)
+    locked_until = Column(DateTime(timezone=True), nullable=True)
+    created_at = Column(DateTime(timezone=True), default=_now)
+    last_login = Column(DateTime(timezone=True), nullable=True)
+
+
+class Callback(Base):
+    """A call to place later: missed call from the customer, 'call me later', or no answer."""
+    __tablename__ = "callbacks"
+    id = Column(String, primary_key=True, default=_id)
+    customer_id = Column(String, ForeignKey("customers.id"), nullable=False)
+    due_at = Column(DateTime(timezone=True), nullable=False)
+    source = Column(String, nullable=False)     # missed_call | customer_request | no_answer | staff
+    status = Column(String, nullable=False, default="scheduled")  # scheduled | dialing | done | failed | cancelled
+    attempts = Column(Integer, nullable=False, default=0)
+    last_error = Column(String, nullable=True)
+    call_id = Column(String, nullable=True)
+    created_at = Column(DateTime(timezone=True), default=_now)
+    customer = relationship("Customer", back_populates="callbacks")
+
+
+class SmsLog(Base):
+    __tablename__ = "sms_log"
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    call_id = Column(String, nullable=True)
+    to_masked = Column(String, nullable=False)
+    body = Column(Encrypted, nullable=False)   # demo outbox keeps the text; real providers store it redacted
+    provider = Column(String, nullable=False)
+    status = Column(String, nullable=False)
+    at = Column(DateTime(timezone=True), default=_now)
+
+
+class StaffEvent(Base):
+    """Who did what: logins, reviews, erasures, retention runs. Never holds customer PII."""
+    __tablename__ = "staff_events"
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    at = Column(DateTime(timezone=True), default=_now)
+    username = Column(String, nullable=False)
+    action = Column(String, nullable=False)
+    target = Column(String, nullable=True)
+    detail = Column(Text, nullable=True)
 
 
 SEED = [
@@ -92,11 +180,48 @@ SEED = [
     ("Rajesh Verma", "+91 97110 99001", "hi", "1975-03-30", "6198", "Ward 7, Kankarbagh, Patna, Bihar"),
     ("Priya Nair", "+91 98860 12121", "en", "1992-12-02", "3047", "Flat 3B, Indiranagar, Bengaluru, Karnataka"),
     ("Arjun Mehta", "+91 98200 34343", "en", "1988-04-18", "9155", "12 Linking Road, Bandra, Mumbai, Maharashtra"),
+    ("Kavitha Subramanian", "+91 94440 56565", "ta", "1980-09-07", "1386", "17 Gandhi Street, Mylapore, Chennai, Tamil Nadu"),
+    ("Srinivas Reddy", "+91 98480 78787", "te", "1973-02-14", "8452", "Plot 22, Kukatpally, Hyderabad, Telangana"),
 ]
+
+
+def _migrate() -> None:
+    """Bring databases from earlier versions up to date and encrypt any plaintext rows."""
+    insp = inspect(engine)
+    add = {
+        "turns": [("at_iso", "VARCHAR"), ("prev_hash", "VARCHAR"), ("hash", "VARCHAR")],
+        "customers": [("phone_hash", "VARCHAR")],
+        "calls": [("channel", "VARCHAR NOT NULL DEFAULT 'browser'"), ("channel_ref", "VARCHAR"),
+                  ("started_by", "VARCHAR"), ("anchored", "BOOLEAN NOT NULL DEFAULT 0")],
+    }
+    with engine.begin() as conn:
+        for table, cols in add.items():
+            have = {c["name"] for c in insp.get_columns(table)}
+            for name, ddl in cols:
+                if name not in have:
+                    conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {name} {ddl}"))
+    # Encrypt plaintext rows written by the pre-encryption version (runs once; cheap afterwards).
+    enc_cols = {"customers": ["name", "phone", "date_of_birth", "pan_last4", "address"],
+                "calls": ["state_json"], "turns": ["text", "text_en"]}
+    with engine.begin() as conn:
+        for table, cols in enc_cols.items():
+            key = "id"
+            for col in cols:
+                rows = conn.execute(text(
+                    f"SELECT {key}, {col} FROM {table} WHERE {col} IS NOT NULL AND {col} NOT LIKE :p"),
+                    {"p": security.ENC_PREFIX + "%"}).fetchall()
+                for rid, val in rows:
+                    conn.execute(text(f"UPDATE {table} SET {col} = :v WHERE {key} = :i"),
+                                 {"v": security.encrypt(val), "i": rid})
+        rows = conn.execute(text("SELECT id, phone FROM customers WHERE phone_hash IS NULL")).fetchall()
+        for rid, phone in rows:
+            conn.execute(text("UPDATE customers SET phone_hash = :h WHERE id = :i"),
+                         {"h": security.phone_index(security.decrypt(phone)), "i": rid})
 
 
 def init_db() -> None:
     Base.metadata.create_all(engine)
+    _migrate()
     with SessionLocal() as db:
         if db.query(Customer).count() == 0:
             seed(db)
@@ -104,13 +229,21 @@ def init_db() -> None:
 
 def seed(db: Session) -> None:
     for name, phone, lang, dob, pan, addr in SEED:
-        db.add(Customer(name=name, phone=phone, language=lang, date_of_birth=dob, pan_last4=pan, address=addr))
+        c = Customer(name=name, language=lang, date_of_birth=dob, pan_last4=pan, address=addr)
+        c.set_phone(phone)
+        db.add(c)
     db.commit()
 
 
 def reset(db: Session) -> None:
     db.query(Turn).delete()
     db.query(Call).delete()
+    db.query(Callback).delete()
+    db.query(SmsLog).delete()
     db.query(Customer).delete()
     db.commit()
     seed(db)
+
+
+def log_event(db: Session, username: str, action: str, target: str | None = None, detail: str | None = None) -> None:
+    db.add(StaffEvent(username=username, action=action, target=target, detail=detail))

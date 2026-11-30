@@ -1,6 +1,7 @@
-import { api, esc, pill, loadConfig, providerBanner, LANG_LABEL } from "./common.js";
+import { api, esc, pill, loadConfig, providerBanner, LANG_LABEL, staffNav, fmtTime } from "./common.js";
 
-const STATUSES = ["Pending", "Completed", "Needs human", "No answer", "Refused"];
+const STATUSES = ["Pending", "Completed", "Needs human", "No answer", "Callback requested", "Refused"];
+let me = { role: "agent", permissions: [] };
 const $ = (id) => document.getElementById(id);
 
 function showMsg(html, kind = "info") {
@@ -25,7 +26,9 @@ function renderRows(customers) {
   }
   $("rows").innerHTML = customers.map((c) => {
     const rec = c.last_call;
-    const corr = rec && rec.corrections ? `<span class="tag">${rec.corrections} correction${rec.corrections > 1 ? "s" : ""}</span>` : "";
+    const corr = (rec && rec.corrections ? `<span class="tag">${rec.corrections} correction${rec.corrections > 1 ? "s" : ""}</span>` : "")
+      + (c.callback_due ? `<span class="tag" title="Callback scheduled">📞 ${esc(fmtTime(c.callback_due))}</span>` : "");
+    const canCall = me.permissions.includes("calls");
     return `<tr class="${rec ? "clickable" : ""}" data-call="${rec ? esc(rec.id) : ""}">
       <td><strong>${esc(c.name)}</strong></td>
       <td class="num">${esc(c.phone)}</td>
@@ -36,8 +39,9 @@ function renderRows(customers) {
       <td>${esc(c.purpose)}</td>
       <td>${pill(c.status)}${corr}</td>
       <td style="text-align:right">
-        <a class="btn small primary" href="/call.html?customer=${encodeURIComponent(c.id)}">${rec ? "Call again" : "Start call"}</a>
+        ${canCall ? `<a class="btn small primary" href="/call.html?customer=${encodeURIComponent(c.id)}">${rec ? "Call again" : "Start call"}</a>` : ""}
         ${rec ? `<a class="btn small" href="/record.html?id=${encodeURIComponent(rec.id)}">Record</a>` : ""}
+        ${me.role === "admin" ? `<button class="btn small danger" data-erase="${esc(c.id)}" data-name="${esc(c.name)}" title="Delete this customer and all their call records (right to erasure)">Erase</button>` : ""}
       </td>
     </tr>`;
   }).join("");
@@ -53,7 +57,14 @@ async function refresh() {
   }
 }
 
-$("rows").addEventListener("click", (e) => {
+$("rows").addEventListener("click", async (e) => {
+  const er = e.target.closest("button[data-erase]");
+  if (er) {
+    if (!confirm(`Erase ${er.dataset.name} and all their call records? This cannot be undone.`)) return;
+    try { const r = await api(`/customers/${encodeURIComponent(er.dataset.erase)}`, { method: "DELETE" }); showMsg(`Erased. ${r.calls_deleted} call record(s) deleted.`); }
+    catch (err) { showMsg(`Erase failed: ${esc(err.message)}`, "bad"); }
+    return refresh();
+  }
   if (e.target.closest("a, button")) return;
   const tr = e.target.closest("tr[data-call]");
   if (tr && tr.dataset.call) location.href = `/record.html?id=${encodeURIComponent(tr.dataset.call)}`;
@@ -98,8 +109,13 @@ $("reset").addEventListener("click", async () => {
 // Coming back from a call with the Back button restores a cached page; reload the data.
 window.addEventListener("pageshow", (e) => { if (e.persisted) refresh(); });
 
-loadConfig().then((cfg) => {
+(async () => {
+  me = await staffNav();
+  const cfg = await loadConfig();
   providerBanner(cfg, $("banners"));
   $("biz").textContent = `${cfg.business_name} · KYC confirmation calls`;
-});
-refresh();
+  const isAdmin = me.role === "admin";
+  $("reset").hidden = !isAdmin || !cfg.demo_mode;
+  document.querySelector('label[for="csv"]').hidden = !isAdmin;
+  refresh();
+})();

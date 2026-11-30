@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Astra Metrics</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='8' fill='%234f46e5'/><path d='M10 22V12m6 13V7m6 15V12' stroke='white' stroke-width='3' stroke-linecap='round'/></svg>">
+  <link rel="stylesheet" href="/css/app.css">
+</head>
+<body>
+  <header class="top">
+    <a class="logo" href="/"><span class="logo-mark" aria-hidden="true">
+      <svg width="18" height="18" viewBox="0 0 32 32"><path d="M8 22V12m8 13V7m8 15V12" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" fill="none"/></svg>
+    </span>Astra Voice</a>
+    <span class="spacer"></span>
+  </header>
+  <main>
+    <h1>Metrics</h1>
+    <p class="lede">How calls are going, per language, and what they cost. Costs use the rates in <code>.env</code> (COST_*); set them from your provider quotes.</p>
+    <div id="msg"></div>
+    <section class="grid-stats" id="kpis"></section>
+    <div class="rec-grid">
+      <section class="card"><h2>Outcomes</h2><div id="status"></div></section>
+      <section class="card"><h2>Cost</h2><div id="cost"></div></section>
+    </div>
+    <section class="card" style="margin-top:16px">
+      <h2>Per language</h2>
+      <div class="table-wrap"><table>
+        <thead><tr><th>Language</th><th class="num">Calls</th><th class="num">Completed</th><th class="num">Handed to staff</th><th class="num">Completion rate</th><th class="num">Unclear answers</th></tr></thead>
+        <tbody id="langs"></tbody>
+      </table></div>
+      <p class="foot">"Unclear answers" is the share of customer turns Astra could not understand. Track it per language to spot speech-recognition problems on phone audio.</p>
+    </section>
+    <section class="card" style="margin-top:16px"><h2>Audit anchor log</h2><div id="anchors"></div></section>
+  </main>
+  <script type="module" src="/js/metrics.js"></script>
+</body>
+</html>

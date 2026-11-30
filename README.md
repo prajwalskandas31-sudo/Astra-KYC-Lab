@@ -6,7 +6,7 @@
 
 Small brokers, NBFCs and microfinance firms spend whole days phoning customers to confirm KYC details, take consent and chase corrections. Many of those customers have already submitted documents but can't finish app or video KYC: they use keypad phones, have no data, or aren't comfortable in English.
 
-**Astra Voice "calls" the customer in Kannada, Hindi or English.** It takes recorded consent, checks identity, reads their KYC details back one at a time, and captures spoken corrections. The business gets an audit-ready call record. The customer only speaks, with no app, typing or English needed.
+**Astra Voice calls the customer in Kannada, Hindi, Tamil, Telugu or English.** It reads a privacy notice and takes recorded consent, checks identity (date of birth or PAN last 4, then an SMS code read-back), reads the KYC details back one at a time and captures spoken corrections for staff to approve. The business gets a tamper-evident, externally anchored call record. The customer only speaks: no app, typing or English needed.
 
 > Astra Voice is a recorded confirmation and follow-up layer. It **supports** verification and does **not** replace SEBI in-person verification (IPV) or official KYC.
 
@@ -14,124 +14,104 @@ Small brokers, NBFCs and microfinance firms spend whole days phoning customers t
 
 ## Run it
 
+**One command** starts the backend, which also serves the frontend:
+
 ```bash
-git clone https://github.com/prajwalskandas31-sudo/Astra-KYC-Lab.git
-cd Astra-KYC-Lab
-docker compose up --build
+npm run dev          # or: start.bat (Windows) / ./start.sh (macOS, Linux)
 ```
 
-Open **http://localhost:3000** in **Chrome or Edge** and allow the microphone when asked.
+It creates `.venv`, installs the Python packages on first run, starts the server with auto-reload and opens **http://localhost:3000**. Needs Python 3.10+ and Node 18+. If port 3000 is taken by another program (for example the old `kyc-voice-lab` Next.js app), it picks the next free port and tells you.
 
-- No `.env` file and no API keys needed. The default demo mode uses the browser's built-in speech recognition and voices.
+**First login:** user `admin`, password in `astra-voice/data/FIRST_ADMIN_PASSWORD.txt` (or set `ADMIN_PASSWORD` in `.env`). Create a named account for each staff member on **Admin**, then delete that file.
+
+Other commands: `npm test` (126 tests) · `npm run benchmark` (language-understanding benchmark) · `npm start` (no auto-reload).
+
+**Docker:** `docker compose up --build`, then `docker compose exec astra-voice cat /data/FIRST_ADMIN_PASSWORD.txt`.
+
+- Use **Chrome or Edge** and allow the microphone. Edge has natural Kannada, Hindi, Tamil and Telugu voices. No mic? Type the answers on the call screen.
 - Use `localhost`, not an IP address: browsers only allow the microphone on localhost or HTTPS.
-- Port 3000 busy? Run `PORT=3001 docker compose up` (PowerShell: `$env:PORT=3001; docker compose up`) and open that port.
-- **Voices:** Microsoft Edge ships natural Kannada and Hindi voices. Chrome on Windows/macOS usually has Hindi but not Kannada; then Astra speaks romanised Kannada with an Indian-English voice and shows native-script captions.
-- Browser speech recognition needs an internet connection; the app itself does not.
-- No microphone, or using Firefox? The call screen has a typed fallback, so the full flow still works.
+- Opened an HTML file directly, or through VS Code Live Server? The page redirects to the running app on :3000.
 
-## Try the demo (2 minutes)
+## Try the demo (3 minutes)
 
-1. On the dashboard, click **Start call** for **Ramesh Kumar** (Kannada).
-2. Astra greets him in Kannada and asks for recorded consent. Say **"ಹೌದು"** (houdu) or **"haan"**.
-3. It asks for the date of birth. Say **"12 June 1978"**. Any order and any language works, e.g. "ಜೂನ್ 12 1978" or "twelve June nineteen seventy eight".
-   - Say a wrong date to see the **PAN fallback**, then say **"4 8 2 1"**.
-4. It reads back the name. Say **"ಹೌದು"**.
-5. It reads back the address. Say **"ಇಲ್ಲ, 21 MG Road, Hubli"**. Astra repeats it back; say **"ಹೌದು"** to confirm.
-6. The call closes with a summary. Open **View call record** to see the transcript (original + English), consent timestamp, verification result and the flagged correction, and download it as JSON or TXT.
+1. Log in, then click **Start call** for **Ramesh Kumar** (Kannada).
+2. Astra greets him, gives the safety line and the privacy notice (purpose, retention, grievance contact, "you can say stop at any time") and asks for consent. Say **"ಹೌದು"** (houdu).
+3. "Is anyone helping you on this call?" Say **"ಇಲ್ಲ"**, or **"ಹೌದು, ನನ್ನ ಮಗ"** to record an assisted call.
+4. Date of birth: **"12 June 1978"**, in any order or language (e.g. "ಹನ್ನೆರಡು ಜೂನ್ ಸಾವಿರದ ಒಂಬೈನೂರ ಎಪ್ಪತ್ತೆಂಟು", "बारह जून उन्नीस सौ अठहत्तर"). A wrong date gets the PAN fallback (**"4 8 2 1"**).
+5. Astra sends an SMS code. In demo mode it appears in the **Customer's phone** panel; read the 4 digits back.
+6. It reads back the name (**"ಹೌದು"**) and the address (**"ಇಲ್ಲ, 21 MG Road, Hubli"**, then **"ಹೌದು"**).
+7. Open **View call record**: transcript, consent, verification, helper, **audit validity**. Approve the correction in **Review queue**; see totals in **Metrics**.
 
-The call screen has a cheat sheet with each customer's record and phrases to try.
+At any point try **"ನಿಲ್ಲಿಸಿ" / "stop"**, **"ಆಮೇಲೆ ಕರೆ ಮಾಡಿ" / "call me later"** or **"ನಿಧಾನವಾಗಿ" / "slowly"**.
 
 ## What the call handles
 
 | Situation | What Astra does |
 |---|---|
-| Consent "no / ಬೇಡ / नहीं" | Polite close, status **Refused** |
-| Date of birth mismatch | Repeats what it heard, asks last 4 PAN digits |
-| PAN mismatch too | Ends politely, status **Needs human** |
-| Unclear or irrelevant answer | 1st: rephrases more simply · 2nd: offers yes/no or an example · 3rd: hands off (**Needs human**) |
-| ~6 s silence | "Sorry, I couldn't hear you…" · twice in a row: ends, status **No answer** (retry later) |
-| "Talk to a person / ಮನುಷ್ಯರ ಜೊತೆ / किसी इंसान से" | Immediate handoff, **Needs human** |
-| Reply in another language, or "speak in Hindi" | Switches language and continues |
-| Low recognition confidence | Re-asks instead of guessing |
-| "What? / Repeat that / ಏನಂದ್ರಿ / क्या?" | Repeats the question without counting it as a failure |
-| Customer repeats the value on record instead of "yes" | Treated as confirmation |
-| Many numbers in one answer (guessing) | Treated as unclear; only one unambiguous date / exactly 4 PAN digits can match |
-| Pauses mid-answer ("12 June… 1978") | Keeps listening until ~1.4 s after the last word |
-| Numbers, dates, digits, corrections | Always repeated back before saving |
-| Code-mixed speech (Kanglish, Hinglish) | Native script, romanised and mixed words all understood |
-| Customer hangs up, or the tab is closed mid-call | Call saved, status **No answer** |
+| Consent "no / ಬೇಡ / नहीं / வேண்டாம் / వద్దు" | Polite close, status **Refused** |
+| "Stop" in any language, at any time | Ends immediately, status **Refused** (customer stopped) |
+| "Call me later / I'm busy" | Ends politely, status **Callback requested**, callback scheduled in the calling window |
+| "Slowly please" | Speaks slower for the rest of the call (browser, Sarvam and phone voices) |
+| Someone helping (son, daughter…) | Recorded as an assisted call; answers must come from the customer; SMS code still required; flagged for review |
+| Date of birth mismatch | Repeats what it heard, asks last 4 PAN digits; PAN mismatch too → **Needs human** |
+| DOB/PAN correct | SMS code to the registered mobile must be read back (proves the phone is with the customer); 2 wrong codes → **Needs human**; SMS outage → continues and flags for staff |
+| Unclear answer | Rephrases, then offers yes/no or an example, then hands off |
+| Silence twice | Ends as **No answer**, retry scheduled |
+| "Talk to a person" | Immediate handoff, **Needs human** |
+| Other language, or "speak in Tamil" | Switches language and continues |
+| Customer says an Aadhaar or full PAN number | Masked before it is stored (`XXXX XXXX 1234`), flagged |
+| Missed call to the business number | Matched to the customer, callback scheduled |
 
-Statuses on the dashboard: `Pending`, `Completed`, `Needs human`, `No answer`, `Refused`. Corrections are flagged for staff review and never auto-applied.
+Statuses: `Pending`, `Completed`, `Needs human`, `No answer`, `Callback requested`, `Refused`.
+
+## Real-world readiness
+
+| # | Item | Status in code | Still needs people / accounts |
+|---|---|---|---|
+| 1 | Real phone calls (Twilio, Plivo; Exotel outbound + SMS + missed call) and missed-call callback | Done: outbound calls, speech dialogue webhooks (TwiML / Plivo XML), per-call webhook tokens, Twilio signature check, missed-call webhook → callback worker, calling window | Provider account, number, `PUBLIC_BASE_URL`; a live test call. Exotel speech needs its Voicebot WebSocket bridge (not built) |
+| 2 | Accuracy on phone audio | Tooling done: `tools/phone_eval.py` (8 kHz μ-law phone channel, WER/CER, intent accuracy per language), 40-clip recording script per language | **Record 30–50 real clips per language** and run it (`astra-voice/eval/README.md`). No real accuracy numbers exist yet |
+| 3 | Hindi spoken-year bug ("unnis sau athattar") | Fixed: full Hindi 1–99 + hundred/thousand words, fuzzy romanisation; Kannada/Tamil/Telugu compound numbers | — |
+| 4 | Stronger confirmation | Done: SMS code read-back (hashed, 5-min, single use, never stored in the transcript) + helper question | DLT-registered SMS template |
+| 5 | DPDP | Done: spoken notice (purpose, retention, grievance contact, right to stop), daily retention purge, right-to-erasure, Aadhaar/full-PAN masking and CSV refusal | Lawyer review of the notice text; set `GRIEVANCE_CONTACT`, `RETENTION_DAYS` |
+| 6 | Staff login, roles, encryption at rest | Done: PBKDF2 passwords, signed HttpOnly SameSite=Strict sessions, lockout, roles (admin / reviewer / agent / auditor), CSRF header, AES-256-GCM on all personal fields, staff activity log | Set `ASTRA_DATA_KEY` from a secrets manager; HTTPS in front |
+| 7 | Staff screens | Done: `review.html`, `metrics.html`, `admin.html`, audit validity on the record page | — |
+| 8 | Audit anchor the DB admin can't edit | Done: signed, chained anchor log at `ANCHOR_LOG_PATH` + optional `ANCHOR_WEBHOOK_URL` witness; record page detects a rewritten chain | Point `ANCHOR_LOG_PATH` at WORM / another server; give `ANCHOR_SIGNING_KEY` to compliance |
+| 9 | Accessibility | Done: slower speech, "call me later", "you can stop anytime" line + stop intent | User testing with older customers |
+| 10 | Business case | `docs/BUSINESS_CASE.md`: cost formula (live on Metrics), CRM webhook spec, interview guide | **Real quotes from 3–5 users** and real vendor prices (none invented) |
+| 11 | Tamil, Telugu; native check of Hindi/Kannada safety lines | Tamil and Telugu added everywhere | **Native-speaker sign-off** for all four languages: `docs/LANGUAGE_REVIEW.md` |
 
 ## Configuration
 
-Everything is optional. See [`.env.example`](.env.example).
-
-| Variable | Default | Purpose |
-|---|---|---|
-| `VOICE_PROVIDER` | `demo` | `demo` = browser speech (no key) · `sarvam` = Sarvam AI STT/TTS · `local` = reserved for self-hosted models |
-| `SARVAM_API_KEY` | *(empty)* | Needed only for `sarvam`. If missing, the app shows a **"Key not set"** banner and falls back to demo mode; it never crashes. |
-| `SARVAM_TTS_MODEL` / `SARVAM_TTS_SPEAKER` / `SARVAM_STT_MODEL` / `SARVAM_BASE_URL` | `bulbul:v2` / `anushka` / `saarika:v2.5` / `https://api.sarvam.ai` | Sarvam overrides |
-| `BUSINESS_NAME` | `Astra Finance` | Name the agent introduces itself with |
-| `PORT` | `3000` | Host port for the web app |
-| `DATABASE_PATH` | `/data/astra.db` | SQLite file (on a named Docker volume) |
+Everything is optional for the demo. See [`.env.example`](.env.example) for every setting (security keys, anchoring, SMS, telephony, CRM, costs). Before real customers: `DEMO_MODE=false`, `ASTRA_DATA_KEY`, `ADMIN_PASSWORD`, `ANCHOR_LOG_PATH` + `ANCHOR_SIGNING_KEY`, `GRIEVANCE_CONTACT`, HTTPS.
 
 ## Architecture
 
 ```
-Browser (Chrome)                                Docker container :3000 (FastAPI)
-┌──────────────────────────────┐   text    ┌────────────────────────────────────────────┐
-│ Mic → SpeechRecognition       │ ───────▶ │ /api/calls/{id}/turn                         │
-│   (kn-IN / hi-IN / en-IN)     │          │   nlu.py      yes/no, numbers, dates,        │
-│ speechSynthesis ← reply       │ ◀─────── │                 language, handoff (kn/hi/en) │
-│ (romanised fallback if no     │  reply   │   dialogue.py state machine + error handling │
-│  Kannada/Hindi voice)         │          │   prompts.py  kn / hi / en lines             │
-└──────────────────────────────┘           │   db.py       SQLite: customers, calls, turns│
-   optional: /api/tts, /api/stt ─────────▶ │   providers.py Sarvam proxy (key-gated)      │
-                                           │   web/        dashboard, call, record pages  │
-                                           └────────────────────────────────────────────┘
+Browser (staff)                    FastAPI :3000 (one process: API + UI)                 Outside
+┌─────────────────────────┐  text  ┌──────────────────────────────────────────────┐
+│ call.html  mic → STT     │──────▶│ main.py     auth, roles, API, webhooks         │◀── Twilio / Plivo (speech webhooks)
+│ review / metrics / admin │◀──────│ dialogue.py state machine (consent…SMS code…)  │◀── missed-call webhook
+└─────────────────────────┘        │ nlu.py + numbers_indic.py  kn/hi/ta/te/en      │──▶ SMS (demo/Twilio/Exotel/Plivo)
+                                   │ prompts.py  5 languages, review status         │──▶ CRM webhook (signed)
+                                   │ db.py       SQLite, AES-GCM encrypted fields   │──▶ anchor log / witness webhook
+                                   │ audit.py + anchors.py  hash chain + anchors    │
+                                   │ jobs.py     callbacks, retention, CRM          │
+                                   └──────────────────────────────────────────────┘
 ```
-
-- **Voice-first:** in demo mode speech recognition and synthesis run in the browser. The server receives only text, so the image is small (~240 MB) with no model downloads.
-- **Swappable providers:** STT/TTS sit behind `VOICE_PROVIDER`. Sarvam AI (Indian, strong Indic languages) is the first real provider; AI4Bharat IndicConformer / Indic TTS (self-hostable) is the planned fallback.
-- **Deterministic dialogue:** the rule-based engine needs no LLM and no key, and it is fully unit-tested. An LLM can later be added for free-form understanding behind the same interface.
 
 ```
 astra-voice/
-  server/   main.py (API + static UI) · dialogue.py · nlu.py · prompts.py · db.py · providers.py
-  web/      index.html (dashboard) · call.html · record.html · js/ · css/
-  tests/    test_engine.py (NLU + call flows) · test_api.py (API end to end)
+  server/  main · dialogue · nlu · numbers_indic · prompts · db · security · anchors · audit
+           telephony · sms · jobs · metrics · review · providers
+  web/     index (customers) · call · record · review · metrics · admin · login
+  tools/   benchmark_nlu.py (text) · phone_eval.py (phone audio)
+  eval/    recording protocol + 200-clip manifest template
+  tests/   126 tests
+scripts/dev.mjs   one-command launcher (npm run dev)
+docs/             BUSINESS_CASE.md · LANGUAGE_REVIEW.md · AUDIT_AND_PROGRESS.md
 ```
-
-### Run without Docker / run tests
-
-```bash
-cd astra-voice
-python -m venv .venv && .venv/bin/pip install -r requirements-dev.txt   # Windows: .venv\Scripts\pip
-.venv/bin/python -m pytest -q
-.venv/bin/uvicorn server.main:app --port 3000
-```
-
-## Dependencies and what happens if they fail
-
-| Dependency | Used for | If it gets costly or stops working |
-|---|---|---|
-| Browser Web Speech API (Chrome/Edge) | Demo STT + TTS | Typed fallback in the UI; switch to Sarvam or self-hosted models |
-| Sarvam AI (optional) | Production Indic STT/TTS | Automatic fallback to browser voice; AI4Bharat open models (self-hosted) as the next provider |
-| SQLite | Storage | Local file; no external service |
-
-## Roadmap (after Round 2)
-
-- Real phone calls via Exotel / Plivo (Twilio as backup), with call-audio recording
-- Staff login and role-based access before any real customer data is stored (the demo intentionally has none)
-- More flows: re-KYC, EMI reminders, missing-document follow-ups, insurance renewals
-- More languages incl. low-resource ones (Tulu, Santali, Bodo) via AI4Bharat models
-- Businesses describe new call flows by voice (flow builder)
-- Per-language misheard-rate tracking to tune prompts
 
 ## Repository notes
 
-- `astra-voice/` is the Round 2 prototype, written during the hackathon.
-- CI ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) runs the tests and a fresh `docker compose up` with no `.env`, then completes a call through the API.
-- [`docs/AUDIT_AND_PROGRESS.md`](docs/AUDIT_AND_PROGRESS.md) has the audit of the earlier prototype and build notes.
-- `kyc-voice-lab/` is an earlier experiment (English-only, local Whisper) kept for reference. It is **not** used by `docker compose`. The tag `antigravity-prototype` marks its last state.
+- `kyc-voice-lab/` is an earlier English-only experiment kept for reference. Its `npm run dev` now starts Astra; the old Next.js app is `npm run dev:legacy` (port 3005).
+- CI runs the tests and a fresh `docker compose up` with no `.env`, logs in and completes a call through the API, including the SMS code and the anchor check.

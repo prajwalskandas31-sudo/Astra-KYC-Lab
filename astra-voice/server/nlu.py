@@ -1,4 +1,4 @@
-"""Rule-based understanding for Kannada, Hindi, English and code-mixed speech.
+"""Rule-based understanding for Kannada, Hindi, Tamil, Telugu, English and code-mixed speech.
 
 No model and no key needed. Everything works on the text the speech recogniser
 gives back, which may be native script (ಹೌದು, हाँ), romanised (houdu, haan) or a
@@ -7,9 +7,14 @@ mix ("haan, 21 MG Road").
 
 import re
 
+from . import numbers_indic as _ni
+
 KN_RANGE = ("ಀ", "೿")
 DEVA_RANGE = ("ऀ", "ॿ")
-_INDIC_DIGITS = str.maketrans("೦೧೨೩೪೫೬೭೮೯०१२३४५६७८९", "01234567890123456789")
+TA_RANGE = ("஀", "௿")
+TE_RANGE = ("ఀ", "౿")
+_INDIC_DIGITS = str.maketrans("೦೧೨೩೪೫೬೭೮೯०१२३४५६७८९௦௧௨௩௪௫௬௭௮௯౦౧౨౩౪౫౬౭౮౯",
+                              "0123456789012345678901234567890123456789")
 _SPLIT = re.compile(r"[\s,.;:!?।|\"'()\[\]/\\\-–—]+")
 
 
@@ -23,8 +28,16 @@ def tokens(text: str) -> list[str]:
     return [w.strip("'") for w in _SPLIT.split(t) if w.strip("'")]
 
 
+def _in(tok: str, rng: tuple[str, str]) -> bool:
+    return any(rng[0] <= c <= rng[1] for c in tok)
+
+
 def _is_kn(tok: str) -> bool:
-    return any(KN_RANGE[0] <= c <= KN_RANGE[1] for c in tok)
+    return _in(tok, KN_RANGE)
+
+
+def _is_indic(tok: str) -> bool:
+    return any(_in(tok, r) for r in (KN_RANGE, DEVA_RANGE, TA_RANGE, TE_RANGE))
 
 
 # ---------------------------------------------------------------- yes / no
@@ -39,12 +52,18 @@ YES = {
     # Kannada
     "ಹೌದು", "ಹೌದ್", "ಹೌದೌದು", "ಹೂಂ", "ಹೂ", "ಹುಂ", "ಹಾ", "ಹಾಂ", "ಹಾಂಜಿ", "ಸರಿ", "ಸರಿಯಿದೆ", "ಸರಿಯಾಗಿದೆ", "ಓಕೆ", "ಖಂಡಿತ", "ಮುಂದುವರಿಸಿ",
     "houdu", "haudu", "howdu", "hodu", "hoon", "hu", "sari", "sariyide", "sariyagide", "khanditha", "munduvarisi",
+    # Tamil
+    "ஆமா", "ஆமாம்", "ஆம்", "சரி", "சரிதான்", "ஓகே", "தொடருங்கள்", "aama", "aamaa", "aamaam", "aamam", "saridhaan", "sarithaan",
+    # Telugu
+    "అవును", "అవునండి", "సరే", "సరైనది", "ఓకే", "కొనసాగించండి", "avunu", "avunandi", "aunu", "sare", "sarainadi",
 }
 NO = {
     "no", "nope", "nah", "not", "wrong", "incorrect", "never", "don't", "dont", "stop", "cancel",
     "नहीं", "नही", "ना", "न", "गलत", "ग़लत", "मत", "nahi", "nahin", "nai", "na", "galat", "mat",
     "ಇಲ್ಲ", "ಇಲ್ಲಾ", "ಇಲ್ಲಪ್ಪ", "ಇಲ್ಲರೀ", "ಇಲ್ರಿ", "ಬೇಡ", "ಬೇಡಾ", "ತಪ್ಪು", "ಸರಿಯಿಲ್ಲ",
     "illa", "illaa", "illappa", "ilri", "beda", "bedaa", "thappu", "tappu", "sariyilla",
+    "இல்லை", "இல்ல", "வேண்டாம்", "தப்பு", "தவறு", "illai", "vendaam", "vendam", "thavaru",
+    "కాదు", "లేదు", "వద్దు", "తప్పు", "kaadu", "kadu", "ledu", "vaddu",
 }
 _KN_ALL = {"ಎಲ್ಲ", "ಎಲ್ಲಾ", "ಎಲ್ಲವೂ"}  # "all", which also ends in ಲ್ಲ
 
@@ -52,8 +71,10 @@ _KN_ALL = {"ಎಲ್ಲ", "ಎಲ್ಲಾ", "ಎಲ್ಲವೂ"}  # "all", wh
 def _is_no(tok: str) -> bool:
     if tok in NO:
         return True
-    # Kannada negation is usually a suffix: ಸರಿಯಿಲ್ಲ, ಗೊತ್ತಿಲ್ಲ, ಹೊಂದುತ್ತಿಲ್ಲ
-    return _is_kn(tok) and tok not in _KN_ALL and tok.endswith("ಿಲ್ಲ")
+    # Kannada / Tamil negation is usually a suffix: ಸರಿಯಿಲ್ಲ, ಗೊತ್ತಿಲ್ಲ, சரியில்லை
+    if _is_kn(tok) and tok not in _KN_ALL and tok.endswith("ಿಲ್ಲ"):
+        return True
+    return _in(tok, TA_RANGE) and tok.endswith(("ில்லை", "ில்ல"))
 
 
 def yes_no(text: str) -> str | None:
@@ -70,9 +91,10 @@ def yes_no(text: str) -> str | None:
 HUMAN = {
     "agent", "human", "manager", "officer", "executive", "representative", "operator",
     "इंसान", "व्यक्ति", "आदमी", "एजेंट", "अधिकारी", "मैनेजर", "insaan", "insan", "vyakti", "aadmi",
-    "manushya", "manushyaru", "sibbandi", "adhikari",
+    "manushya", "manushyaru", "sibbandi", "adhikari", "manithar", "manishi", "oozhiyar",
 }
-_HUMAN_KN_PREFIX = ("ಮನುಷ್ಯ", "ಸಿಬ್ಬಂದಿ", "ಅಧಿಕಾರಿ", "ಏಜೆಂಟ್", "ಮ್ಯಾನೇಜರ್")
+_HUMAN_KN_PREFIX = ("ಮನುಷ್ಯ", "ಸಿಬ್ಬಂದಿ", "ಅಧಿಕಾರಿ", "ಏಜೆಂಟ್", "ಮ್ಯಾನೇಜರ್",
+                    "மனித", "அதிகாரி", "ஊழியர்", "மேனேஜர்", "మనిషి", "మనుష", "అధికారి", "సిబ్బంది", "మేనేజర్")
 
 
 _HUMAN_WEAK = {"person", "someone", "somebody", "staff", "people"}
@@ -94,6 +116,8 @@ _REPEAT = {
     "repeat", "again", "pardon", "what", "sorry", "hello", "hallo", "hey", "huh", "come",
     "क्या", "दोबारा", "फिर", "हैलो", "हेलो", "हलो", "kya", "dobara", "phir", "fir",
     "ಏನು", "ಏನಂದ್ರಿ", "ಏನ್", "ಮತ್ತೊಮ್ಮೆ", "ಮತ್ತೆ", "ಹಲೋ", "enu", "enandri", "matte", "mattomme",
+    "என்ன", "மறுபடியும்", "மறுபடி", "ஹலோ", "enna", "marubadiyum", "marupadiyum",
+    "ఏమిటి", "ఏంటి", "మళ్ళీ", "మళ్లీ", "హలో", "emiti", "enti", "malli",
 }
 
 
@@ -116,12 +140,17 @@ def same_as_record(text: str, value: str) -> bool:
 _LANG_WORDS = {
     "en": {"english", "इंग्लिश", "अंग्रेज़ी", "अंग्रेजी", "ಇಂಗ್ಲಿಷ್", "ಇಂಗ್ಲೀಷ್", "angrezi"},
     "hi": {"hindi", "हिंदी", "हिन्दी", "ಹಿಂದಿ", "ಹಿಂದಿಯಲ್ಲಿ"},
-    "kn": {"kannada", "kannadalli", "कन्नड़", "कन्नड", "ಕನ್ನಡ", "ಕನ್ನಡದಲ್ಲಿ"},
+    "kn": {"kannada", "kannadalli", "कन्नड़", "कन्नड", "ಕನ್ನಡ", "ಕನ್ನಡದಲ್ಲಿ", "கன்னடம்", "కన్నడ", "కన్నడలో"},
+    "ta": {"tamil", "tamizh", "thamizh", "தமிழ்", "தமிழில்", "तमिल", "ತಮಿಳು", "ತಮಿಳಿನಲ್ಲಿ", "తమిళం", "తమిళంలో"},
+    "te": {"telugu", "telugulo", "తెలుగు", "తెలుగులో", "तेलुगु", "ತೆಲುಗು", "ತೆಲುಗಿನಲ್ಲಿ", "தெலுங்கு", "தெலுங்கில்"},
 }
+_LANG_PREFIX = {"kn": "ಕನ್ನಡ", "ta": "தமிழ", "te": "తెలుగ"}
 _HI_HINTS = {"haan", "nahi", "nahin", "sahi", "theek", "thik", "mera", "meri", "hai", "hain",
              "bilkul", "galat", "kya", "aap", "mujhe", "naam", "pata", "haanji"}
 _KN_HINTS = {"houdu", "haudu", "howdu", "illa", "beda", "sari", "nanna", "namma", "hesaru",
              "vilasa", "heli", "gottilla", "tappu", "thappu", "sariyide", "sariyilla"}
+_TA_HINTS = {"aama", "aamaam", "illai", "vendaam", "enna", "peyar", "mugavari", "saridhaan"}
+_TE_HINTS = {"avunu", "avunandi", "ledu", "kaadu", "vaddu", "peru", "chirunama", "sare", "emiti"}
 _EN_COMMON = {"yes", "my", "is", "the", "name", "address", "correct", "it", "i", "am", "that's",
               "that", "this", "please", "right", "wrong", "date", "birth", "you", "speak", "can",
               "okay", "sure", "what", "of", "and"}
@@ -133,7 +162,7 @@ def requested_lang(text: str) -> str | None:
     if not toks or len(toks) > 7:
         return None
     for lang, words in _LANG_WORDS.items():
-        if any(t in words or t.startswith("ಕನ್ನಡ") and lang == "kn" for t in toks):
+        if any(t in words or (lang in _LANG_PREFIX and t.startswith(_LANG_PREFIX[lang])) for t in toks):
             return lang
     return None
 
@@ -141,19 +170,21 @@ def requested_lang(text: str) -> str | None:
 def detect_lang(text: str) -> str | None:
     """Best guess of the language a reply is in, or None if unsure."""
     t = normalise(text)
-    kn = sum(KN_RANGE[0] <= c <= KN_RANGE[1] for c in t)
-    hi = sum(DEVA_RANGE[0] <= c <= DEVA_RANGE[1] for c in t)
-    if kn >= 2 and kn >= hi:
-        return "kn"
-    if hi >= 2:
-        return "hi"
+    counts = {
+        "kn": sum(KN_RANGE[0] <= c <= KN_RANGE[1] for c in t),
+        "hi": sum(DEVA_RANGE[0] <= c <= DEVA_RANGE[1] for c in t),
+        "ta": sum(TA_RANGE[0] <= c <= TA_RANGE[1] for c in t),
+        "te": sum(TE_RANGE[0] <= c <= TE_RANGE[1] for c in t),
+    }
+    best = max(counts, key=counts.get)
+    if counts[best] >= 2:
+        return best
     toks = tokens(t)
-    kn_h = sum(tok in _KN_HINTS for tok in toks)
-    hi_h = sum(tok in _HI_HINTS for tok in toks)
-    if kn_h > hi_h:
-        return "kn"
-    if hi_h > kn_h:
-        return "hi"
+    hints = {"kn": _KN_HINTS, "hi": _HI_HINTS, "ta": _TA_HINTS, "te": _TE_HINTS}
+    scores = {lang: sum(tok in words for tok in toks) for lang, words in hints.items()}
+    top = max(scores, key=scores.get)
+    if scores[top] and list(scores.values()).count(scores[top]) == 1:
+        return top
     words = [tok for tok in toks if tok.isalpha()]
     if len(words) >= 3 and sum(w in _EN_COMMON for w in words) >= 2:
         return "en"
@@ -166,95 +197,116 @@ _UNITS = {
     "seven": 7, "eight": 8, "nine": 9,
     "first": 1, "second": 2, "third": 3, "fourth": 4, "fifth": 5, "sixth": 6, "seventh": 7,
     "eighth": 8, "ninth": 9,
-    # Hindi
-    "शून्य": 0, "एक": 1, "दो": 2, "तीन": 3, "चार": 4, "पांच": 5, "पाँच": 5, "छह": 6, "छः": 6, "छे": 6,
-    "सात": 7, "आठ": 8, "नौ": 9, "shunya": 0, "ek": 1, "teen": 3, "char": 4, "chaar": 4,
-    "paanch": 5, "panch": 5, "chhe": 6, "chhah": 6, "saat": 7, "aath": 8, "nau": 9,
-    # Kannada
-    "ಸೊನ್ನೆ": 0, "ಒಂದು": 1, "ಎರಡು": 2, "ಮೂರು": 3, "ನಾಲ್ಕು": 4, "ಐದು": 5, "ಆರು": 6, "ಏಳು": 7,
-    "ಎಂಟು": 8, "ಒಂಬತ್ತು": 9, "sonne": 0, "ondu": 1, "eradu": 2, "mooru": 3, "muru": 3,
-    "naalku": 4, "nalku": 4, "aidu": 5, "aaru": 6, "elu": 7, "yelu": 7, "entu": 8, "yentu": 8,
-    "ombattu": 9, "ombathu": 9,
 }
 _TEENS = {
     "ten": 10, "eleven": 11, "twelve": 12, "thirteen": 13, "fourteen": 14, "fifteen": 15,
     "sixteen": 16, "seventeen": 17, "eighteen": 18, "nineteen": 19,
     "tenth": 10, "eleventh": 11, "twelfth": 12, "thirteenth": 13, "fourteenth": 14,
     "fifteenth": 15, "sixteenth": 16, "seventeenth": 17, "eighteenth": 18, "nineteenth": 19,
-    "दस": 10, "उन्नीस": 19, "das": 10, "unnees": 19, "unnis": 19, "ಹತ್ತು": 10, "hattu": 10,
-    # Hindi 11-31 (irregular, so listed whole)
-    "ग्यारह": 11, "बारह": 12, "तेरह": 13, "चौदह": 14, "पंद्रह": 15, "पन्द्रह": 15, "सोलह": 16,
-    "सत्रह": 17, "अठारह": 18, "इक्कीस": 21, "बाईस": 22, "तेईस": 23, "चौबीस": 24, "पच्चीस": 25,
-    "छब्बीस": 26, "सत्ताईस": 27, "अट्ठाईस": 28, "उनतीस": 29, "इकतीस": 31,
-    "gyarah": 11, "barah": 12, "baarah": 12, "terah": 13, "chaudah": 14, "pandrah": 15,
-    "solah": 16, "satrah": 17, "atharah": 18, "ikkees": 21, "baees": 22, "teis": 23,
-    "chaubees": 24, "pachees": 25, "chhabbees": 26, "sattaees": 27, "atthaees": 28,
-    "untees": 29, "iktees": 31,
-    # Kannada 11-31
-    "ಹನ್ನೊಂದು": 11, "ಹನ್ನೆರಡು": 12, "ಹದಿಮೂರು": 13, "ಹದಿನಾಲ್ಕು": 14, "ಹದಿನೈದು": 15,
-    "ಹದಿನಾರು": 16, "ಹದಿನೇಳು": 17, "ಹದಿನೆಂಟು": 18, "ಹತ್ತೊಂಬತ್ತು": 19, "ಇಪ್ಪತ್ತೊಂದು": 21,
-    "ಇಪ್ಪತ್ತೆರಡು": 22, "ಇಪ್ಪತ್ಮೂರು": 23, "ಇಪ್ಪತ್ತಮೂರು": 23, "ಇಪ್ಪತ್ನಾಲ್ಕು": 24, "ಇಪ್ಪತ್ತೈದು": 25,
-    "ಇಪ್ಪತ್ತಾರು": 26, "ಇಪ್ಪತ್ತೇಳು": 27, "ಇಪ್ಪತ್ತೆಂಟು": 28, "ಇಪ್ಪತ್ತೊಂಬತ್ತು": 29, "ಮೂವತ್ತೊಂದು": 31,
-    "hannondu": 11, "hanneradu": 12, "hadimooru": 13, "hadinalku": 14, "hadinaalku": 14,
-    "hadinaidu": 15, "hadinaaru": 16, "hadinelu": 17, "hadinentu": 18, "hattombattu": 19,
-    "ippattondu": 21, "ippatteradu": 22, "ippattaidu": 25, "moovattondu": 31,
 }
 _TENS = {
     "twenty": 20, "thirty": 30, "forty": 40, "fifty": 50, "sixty": 60, "seventy": 70,
-    "eighty": 80, "ninety": 90, "twentieth": 20, "thirtieth": 30,
-    "बीस": 20, "तीस": 30, "चालीस": 40, "पचास": 50, "साठ": 60, "सत्तर": 70, "अस्सी": 80, "नब्बे": 90,
-    "bees": 20, "tees": 30, "pachaas": 50, "saath": 60, "sattar": 70, "assi": 80, "nabbe": 90,
-    "ಇಪ್ಪತ್ತು": 20, "ಮೂವತ್ತು": 30, "ippattu": 20, "moovattu": 30,
+    "eighty": 80, "ninety": 90, "twentieth": 20, "thirtieth": 30, **_ni.TENS_EXTRA,
 }
-_SCALES = {"hundred": 100, "thousand": 1000, "सौ": 100, "हज़ार": 1000, "हजार": 1000,
-           "sau": 100, "hazaar": 1000, "hazar": 1000}
 _ORD_SUFFIX = re.compile(r"^(\d+)(st|nd|rd|th)$")
+
+
+def _small(tok: str) -> int | None:
+    """0-99 from English, Hindi, Kannada, Tamil or Telugu number words."""
+    if tok in _UNITS:
+        return _UNITS[tok]
+    if tok in _TEENS:
+        return _TEENS[tok]
+    return _ni.lookup_small(tok)
 
 
 def parse_numbers(text: str) -> list[str]:
     """All numbers in the text, in order, as digit strings.
 
     Handles digits ('15', '0123', '15th'), English words incl. years ('nineteen ninety
-    five', 'two thousand five'), basic Hindi/Kannada number words, and digit-by-digit
-    speech ('one two three four' -> ['1','2','3','4']).
+    five', 'two thousand five'), Hindi 1-99 ('unnis sau athattar' = 1978), Kannada /
+    Tamil / Telugu numbers incl. fused forms (ಎಪ್ಪತ್ತೆಂಟು = 78) and hundred/thousand
+    words, and digit-by-digit speech ('one two three four' -> ['1','2','3','4']).
+
+    Each number is built as `total` (thousands) + `group` (0-999).
     """
     out: list[str] = []
-    cur: int | None = None
+    total = 0
+    group: int | None = None   # None = no number in progress
 
     def flush():
-        nonlocal cur
-        if cur is not None:
-            out.append(str(cur))
-            cur = None
+        nonlocal total, group
+        if group is not None:
+            out.append(str(total + group))
+        total, group = 0, None
 
-    for tok in tokens(text):
+    def start(v: int):
+        nonlocal group
+        flush()
+        group = v
+
+    toks = tokens(text)
+
+    def _numberish(t: str) -> bool:
+        return t.isdigit() or _small(t) is not None or t in _TENS
+
+    # Romanised Hindi "do" (= 2) is also an English word, so it only counts next to other numbers:
+    # "chaar aath do ek" -> 4 8 2 1, but "I do" stays a word.
+    toks = ["2" if t in ("do", "doh") and ((i > 0 and _numberish(toks[i - 1])) or
+                                          (i + 1 < len(toks) and _numberish(toks[i + 1]))) else t
+            for i, t in enumerate(toks)]
+
+    for tok in toks:
         m = _ORD_SUFFIX.match(tok)
         if m:
             tok = m.group(1)
         if tok.isdigit():
             flush()
             out.append(tok)
-        elif tok in _SCALES:
-            cur = (cur or 1) * _SCALES[tok]
-        elif tok in _TENS:
-            if cur is not None and cur >= 100 and cur % 100 == 0:
-                cur += _TENS[tok]
-            else:
-                flush()
-                cur = _TENS[tok]
-        elif tok in _UNITS or tok in _TEENS:
-            v = _UNITS[tok] if tok in _UNITS else _TEENS[tok]
-            if cur is not None and v < 10 and cur >= 20 and cur % 10 == 0 and cur % 100 != 0:
-                cur += v  # twenty + one
-            elif cur is not None and cur >= 100 and cur % 100 == 0:
-                cur += v  # nineteen hundred + five
-            else:
-                flush()
-                cur = v
-        elif tok == "and" and cur is not None and cur >= 100:
             continue
-        else:
-            flush()
+        if tok in _ni.SCALE_1000 or tok == "thousand":
+            if group is not None and group >= 1000:
+                flush()
+            total += (group or 1) * 1000
+            group = 0
+            continue
+        if tok in _ni.SCALE_100 or tok == "hundred":
+            if not group:
+                group = 100
+            elif group < 100:
+                group *= 100
+            else:
+                start(100)
+            continue
+        if tok in _ni.HUNDREDS:
+            v = _ni.HUNDREDS[tok]
+            if group == 0 and total:
+                group = v                      # ಸಾವಿರದ ಒಂಬೈನೂರ
+            elif group is not None and 0 < group < 10 and v == 100:
+                group *= 100                   # ಒಂಬತ್ತು ನೂರು
+            else:
+                start(v)
+            continue
+        if tok in _TENS:
+            t = _TENS[tok]
+            if group is not None and group % 100 == 0 and (group >= 100 or total):
+                group += t                     # nineteen hundred + seventy
+            else:
+                start(t)
+            continue
+        v = _small(tok)
+        if v is not None:
+            if group is not None and v > 0 and (
+                (group % 100 == 0 and (group >= 100 or total))          # unnis sau + athattar
+                or (v < 10 and group % 10 == 0 and group % 100 >= 20)   # twenty + one
+            ):
+                group += v
+            else:
+                start(v)
+            continue
+        if tok == "and" and group is not None and (group >= 100 or total):
+            continue
+        flush()
     flush()
 
     # "nineteen ninety" -> 1990, "twenty twenty" -> 2020
@@ -279,18 +331,18 @@ def digit_string(text: str) -> str:
 # ---------------------------------------------------------------- dates
 _MONTH_WORDS: dict[str, int] = {}
 for _i, _names in enumerate([
-    ["january", "jan", "जनवरी", "ಜನವರಿ"],
-    ["february", "feb", "फरवरी", "फ़रवरी", "ಫೆಬ್ರವರಿ", "ಫೆಬ್ರುವರಿ"],
-    ["march", "mar", "मार्च", "ಮಾರ್ಚ್", "ಮಾರ್ಚ"],
-    ["april", "apr", "अप्रैल", "ಏಪ್ರಿಲ್"],
-    ["may", "मई", "ಮೇ"],
-    ["june", "jun", "जून", "ಜೂನ್"],
-    ["july", "jul", "जुलाई", "ಜುಲೈ"],
-    ["august", "aug", "अगस्त", "ಆಗಸ್ಟ್", "ಆಗಸ್ಟ"],
-    ["september", "sep", "sept", "सितंबर", "सितम्बर", "ಸೆಪ್ಟೆಂಬರ್"],
-    ["october", "oct", "अक्टूबर", "अक्तूबर", "ಅಕ್ಟೋಬರ್"],
-    ["november", "nov", "नवंबर", "नवम्बर", "ನವೆಂಬರ್"],
-    ["december", "dec", "दिसंबर", "दिसम्बर", "ಡಿಸೆಂಬರ್"],
+    ["january", "jan", "जनवरी", "ಜನವರಿ", "ஜனவரி", "జనవరి"],
+    ["february", "feb", "फरवरी", "फ़रवरी", "ಫೆಬ್ರವರಿ", "ಫೆಬ್ರುವರಿ", "பிப்ரவரி", "ఫిబ్రవరి"],
+    ["march", "mar", "मार्च", "ಮಾರ್ಚ್", "ಮಾರ್ಚ", "மார்ச்", "మార్చి", "మార్చ్"],
+    ["april", "apr", "अप्रैल", "ಏಪ್ರಿಲ್", "ஏப்ரல்", "ఏప్రిల్"],
+    ["may", "मई", "ಮೇ", "மே", "మే"],
+    ["june", "jun", "जून", "ಜೂನ್", "ஜூன்", "జూన్"],
+    ["july", "jul", "जुलाई", "ಜುಲೈ", "ஜூலை", "జూలై"],
+    ["august", "aug", "अगस्त", "ಆಗಸ್ಟ್", "ಆಗಸ್ಟ", "ஆகஸ்ட்", "ఆగస్టు", "ఆగస్ట్"],
+    ["september", "sep", "sept", "सितंबर", "सितम्बर", "ಸೆಪ್ಟೆಂಬರ್", "செப்டம்பர்", "సెప్టెంబర్"],
+    ["october", "oct", "अक्टूबर", "अक्तूबर", "ಅಕ್ಟೋಬರ್", "அக்டோபர்", "అక్టోబర్"],
+    ["november", "nov", "नवंबर", "नवम्बर", "ನವೆಂಬರ್", "நவம்பர்", "నవంబర్"],
+    ["december", "dec", "दिसंबर", "दिसम्बर", "ಡಿಸೆಂಬರ್", "டிசம்பர்", "డిసెంబర్"],
 ], start=1):
     for _n in _names:
         _MONTH_WORDS[_n] = _i
@@ -300,8 +352,8 @@ def find_month(text: str) -> int | None:
     for tok in tokens(text):
         if tok in _MONTH_WORDS:
             return _MONTH_WORDS[tok]
-        if _is_kn(tok) or any(DEVA_RANGE[0] <= c <= DEVA_RANGE[1] for c in tok):
-            # Kannada/Hindi add case endings: ಮಾರ್ಚ್‌ನಲ್ಲಿ
+        if _is_indic(tok):
+            # Indic languages add case endings: ಮಾರ್ಚ್‌ನಲ್ಲಿ, ஜூன்ல
             for name, idx in _MONTH_WORDS.items():
                 if len(name) >= 3 and not name.isascii() and tok.startswith(name):
                     return idx
@@ -410,3 +462,113 @@ def correction_content(text: str) -> str:
     while words and normalise(words[-1]).strip(",.!?।") in _TRAIL_FILLERS:
         words.pop()
     return " ".join(words).strip(" ,.!?।")
+
+
+# ---------------------------------------------------------------- accessibility / control intents
+_STOP = {
+    "stop", "end", "hang", "quit", "बंद", "रोको", "रोकिए", "band", "roko", "rokiye", "bas",
+    "ನಿಲ್ಲಿಸಿ", "ನಿಲ್ಲಿಸು", "ಸಾಕು", "nillisi", "saaku", "saku",
+    "நிறுத்து", "நிறுத்துங்க", "நிறுத்துங்கள்", "போதும்", "niruthu", "nirutthunga", "podhum",
+    "ఆపండి", "ఆపు", "చాలు", "aapandi", "aapu", "chaalu",
+}
+_STOP_OK = _STOP | {
+    "call", "this", "it", "please", "now", "up", "the", "just", "i", "want", "to", "you", "can", "ji", "jee",
+    "karo", "kijiye", "kar", "do", "कीजिए", "करो", "करें", "कर", "दो", "यह", "ये", "कॉल", "yeh", "ye",
+    "ಕರೆ", "ಮಾಡಿ", "ಈ", "kare", "ee", "கால்", "இந்த", "inda", "ఈ", "కాల్", "చేయండి",
+}
+
+
+def wants_stop(text: str) -> bool:
+    """'Stop the call / band karo / ನಿಲ್ಲಿಸಿ': the customer can end the call at any time.
+
+    Every word must be a stop word or call-control filler, so an address like
+    'near the bus stop' or 'don't stop' is never treated as a stop request.
+    """
+    toks = tokens(text)
+    if not toks or len(toks) > 6 or not any(t in _STOP for t in toks):
+        return False
+    if toks[0] in ("end", "hang", "band") and len(toks) == 1:
+        return False  # a lone "end" or "band" is too ambiguous
+    return all(t in _STOP_OK for t in toks)
+
+
+_SLOW = {
+    "slow", "slowly", "slower", "धीरे", "धीरे-धीरे", "आराम", "dheere", "dhire", "aaram",
+    "ನಿಧಾನ", "ನಿಧಾನವಾಗಿ", "nidhaana", "nidhana", "nidhanavagi",
+    "மெதுவா", "மெதுவாக", "medhuva", "methuva", "medhuvaaga",
+    "నెమ్మదిగా", "నెమ్మది", "nemmadiga", "nemmadi",
+}
+
+
+def wants_slower(text: str) -> bool:
+    toks = tokens(text)
+    return 0 < len(toks) <= 8 and any(t in _SLOW or t.startswith(("ನಿಧಾನ", "మెల్ల", "నెమ్మ", "மெதுவ")) for t in toks)
+
+
+_LATER = {
+    "later", "busy", "tomorrow", "evening", "बाद", "baad", "व्यस्त", "busy", "kal", "कल", "shaam",
+    "ಆಮೇಲೆ", "ನಾಳೆ", "amele", "aamele", "naale", "bijiyagiddini",
+    "பிறகு", "அப்புறம்", "நாளை", "appuram", "piragu", "naalai",
+    "తర్వాత", "తరువాత", "రేపు", "tarvata", "taruvata", "repu",
+}
+_CALL_WORDS = {"call", "phone", "कॉल", "फोन", "ಕರೆ", "ಫೋನ್", "kare", "கால்", "போன்", "కాల్", "ఫోన్", "karo", "maadi", "pannunga", "cheyyandi"}
+
+
+def wants_callback(text: str) -> bool:
+    """'Call me later / I'm busy / baad mein call karo / ಆಮೇಲೆ ಕರೆ ಮಾಡಿ'."""
+    toks = tokens(text)
+    if not toks or len(toks) > 9:
+        return False
+    if "busy" in toks or "व्यस्त" in toks:
+        return True
+    later = any(t in _LATER for t in toks)
+    return later and (len(toks) <= 3 or any(t in _CALL_WORDS for t in toks))
+
+
+_HELPER = {
+    "son", "daughter", "wife", "husband", "brother", "sister", "father", "mother", "nephew", "niece", "friend", "neighbour", "neighbor",
+    "बेटा", "बेटी", "पत्नी", "पति", "भाई", "बहन", "beta", "beti", "patni", "pati", "bhai", "behen",
+    "ಮಗ", "ಮಗಳು", "ಹೆಂಡತಿ", "ಗಂಡ", "ಅಣ್ಣ", "ತಮ್ಮ", "ಅಕ್ಕ", "maga", "magalu", "hendati", "ganda", "anna", "akka",
+    "மகன்", "மகள்", "மனைவி", "கணவர்", "அண்ணன்", "தம்பி", "magan", "magal", "manaivi", "kanavar",
+    "కొడుకు", "కూతురు", "భార్య", "భర్త", "అన్న", "తమ్ముడు", "koduku", "kuthuru", "bharya", "bharta",
+}
+
+
+def helper_relation(text: str) -> str | None:
+    """'My son is helping' -> 'son'. Returns the relation word that was said, if any."""
+    for t in tokens(text):
+        if t in _HELPER:
+            return t
+    return None
+
+
+# ---------------------------------------------------------------- data minimisation (DPDP)
+_AADHAAR = re.compile(r"(?<!\d)(\d{4})[\s-]?(\d{4})[\s-]?(\d{4})(?!\d)")
+_FULL_PAN = re.compile(r"\b([A-Za-z]{5})(\d{4})([A-Za-z])\b")
+
+
+def redact(text: str) -> tuple[str, list[str]]:
+    """Mask Aadhaar numbers and full PANs before anything is stored.
+
+    Returns (safe_text, what_was_redacted). Spoken-word Aadhaar numbers (twelve
+    digits said one by one) are caught too.
+    """
+    found: list[str] = []
+    t = (text or "").translate(_INDIC_DIGITS)
+
+    def _a(m):
+        found.append("aadhaar")
+        return f"XXXX XXXX {m.group(3)}"
+
+    def _p(m):
+        found.append("pan")
+        return f"XXXXX{m.group(2)}X"
+
+    t = _AADHAAR.sub(_a, t)
+    t = _FULL_PAN.sub(_p, t)
+    if "aadhaar" not in found:
+        digits = digit_string(t)
+        if len(digits) >= 12 and len(re.sub(r"\D", "", t)) < 12:
+            found.append("aadhaar")
+            t = f"[number redacted: 12+ digits spoken, ends {digits[-4:]}]"
+    return (t if found else text), found

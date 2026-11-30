@@ -169,3 +169,39 @@ tr.clickable:hover td { background: var(--surface-2); }
   .bubble { max-width: 95%; }
   .kv { grid-template-columns: 110px 1fr; }
 }
+
+/* ---- staff navigation, login, admin, review, metrics, audit ---- */
+.nav { display: flex; gap: 4px; flex-wrap: wrap; }
+.nav a { padding: 6px 10px; border-radius: 8px; color: var(--muted); text-decoration: none; font-weight: 600; font-size: 14px; }
+.nav a:hover { background: var(--surface-2); color: var(--text); }
+.nav a.active { background: var(--brand-soft); color: var(--brand); }
+.who-am-i { white-space: nowrap; }
+main.narrow { max-width: 440px; }
+.stack { display: grid; gap: 12px; }
+.stack label { display: grid; gap: 4px; font-weight: 600; font-size: 14px; }
+.stack input, .inline-form input, .inline-form select, td select {
+  padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); color: var(--text);
+}
+.inline-form { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+.pill.Callback-requested { background: var(--info-soft); color: var(--info); }
+.bar-row { display: grid; grid-template-columns: 130px 1fr 40px; gap: 10px; align-items: center; margin: 6px 0; font-size: 14px; }
+.bar-track { height: 10px; background: var(--surface-2); border-radius: 99px; overflow: hidden; }
+.bar-fill { display: block; height: 100%; background: var(--brand); border-radius: 99px; }
+.bar-fill.pill-Completed { background: var(--ok); }
+.bar-fill.pill-Needs-human { background: var(--warn); }
+.bar-fill.pill-Refused { background: var(--bad); }
+.bar-fill.pill-No-answer, .bar-fill.pill-Callback-requested { background: var(--info); }
+.audit { border-left: 5px solid var(--idle); }
+.audit.ok { border-left-color: var(--ok); }
+.audit.warn { border-left-color: var(--warn); }
+.audit.bad { border-left-color: var(--bad); background: var(--bad-soft); }
+.audit.info { border-left-color: var(--info); }
+code.hash { font-size: 12px; word-break: break-all; }
+.sms-card .sms { background: var(--customer); border-radius: 12px; padding: 10px 12px; margin-top: 6px; }
+.sms-card .meta { font-size: 12px; color: var(--muted); }
+tr.safety td:first-child { font-weight: 600; }
+@media (max-width: 720px) {
+  .top { flex-wrap: wrap; padding: 12px 16px; }
+  .nav { order: 5; width: 100%; }
+  .bar-row { grid-template-columns: 100px 1fr 32px; }
+}

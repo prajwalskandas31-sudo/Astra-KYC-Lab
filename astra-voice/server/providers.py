@@ -51,12 +51,13 @@ def _headers() -> dict:
     return {"api-subscription-key": key}
 
 
-async def sarvam_tts(text: str, lang: str) -> dict:
+async def sarvam_tts(text: str, lang: str, pace: float = 1.0) -> dict:
     payload = {
         "text": text[:1500],
         "target_language_code": SPEECH_LOCALES.get(lang, "en-IN"),
         "speaker": SARVAM_TTS_SPEAKER,
         "model": SARVAM_TTS_MODEL,
+        "pace": pace,   # slower speech on request (accessibility)
     }
     async with httpx.AsyncClient(timeout=20) as client:
         r = await client.post(f"{SARVAM_BASE}/text-to-speech", json=payload, headers=_headers())

@@ -1,4 +1,27 @@
-import { api, esc, pill, param, fmtTime, LANG_LABEL } from "./common.js";
+import { api, esc, pill, param, fmtTime, LANG_LABEL, staffNav } from "./common.js";
+
+const INTEGRITY = {
+  "intact and anchored": ["ok", "✅ Intact and anchored", "Every turn's hash chain verifies, and the final hash matches the signed entry written outside the database when the call ended."],
+  "intact, not anchored": ["warn", "⚠ Intact, not anchored", "The hash chain verifies, but no external anchor was found for this call."],
+  "head does not match anchor": ["bad", "❌ Changed after the call", "The transcript was rewritten after the call ended: its hash no longer matches the anchored one."],
+  "tampered": ["bad", "❌ Tampered", "A stored turn was edited, deleted or re-ordered."],
+  "in progress": ["info", "⏳ Call in progress", "The record is anchored when the call ends."],
+  "legacy (no hash chain)": ["warn", "Legacy record", "Recorded before the audit chain existed."],
+};
+
+function auditCard(a) {
+  const [kind, title, text] = INTEGRITY[a.integrity] || ["warn", a.integrity, ""];
+  const anchor = a.anchor || {};
+  return `<section class="card audit ${kind}" style="margin-bottom:16px">
+    <h2>Audit validity</h2>
+    <div class="big">${esc(title)}</div>
+    <p class="sub">${esc(text)}</p>
+    <dl class="kv">
+      <dt>Hash chain</dt><dd>${a.valid === true ? `valid · ${a.turns} turns` : a.valid === false ? `broken at turn ${esc(a.broken_at_seq)} (${esc(a.reason)})` : "—"}</dd>
+      <dt>Head hash</dt><dd><code class="hash">${esc(a.head || "—")}</code></dd>
+      <dt>External anchor</dt><dd>${anchor.anchored ? `entry #${esc(anchor.anchor_seq)} at ${esc(fmtTime(anchor.anchored_at))}${anchor.matches ? " · matches" : " · <strong>does not match</strong>"}` : "not anchored"}</dd>
+    </dl></section>`;
+}
 
 const FIELD_RESULT = {
   confirmed: "✅ Confirmed by customer",
@@ -30,10 +53,13 @@ function render(r) {
       <div class="card"><div class="sub">Outcome</div><div class="big">${esc(r.status)}</div><div class="sub">${esc(r.ended_reason || "")}</div></div>
       <div class="card"><div class="sub">Consent</div><div class="big">${r.consent.given ? "Recorded" : "Not given"}</div><div class="sub">${r.consent.given ? esc(fmtTime(r.consent.at)) : ""}</div></div>
       <div class="card"><div class="sub">Identity verification</div><div class="big">${esc(r.verification.result)}</div>
-        <div class="sub">${r.verification.dob_heard ? `DOB heard: ${esc(r.verification.dob_heard)}` : ""}${r.verification.pan_heard ? ` · PAN heard: ${esc(r.verification.pan_heard)}` : ""}</div></div>
+        <div class="sub">${r.verification.dob_heard ? `DOB heard: ${esc(r.verification.dob_heard)}` : ""}${r.verification.pan_heard ? ` · PAN heard: ${esc(r.verification.pan_heard)}` : ""} · SMS code: ${esc(r.verification.sms_code)}</div></div>
+      <div class="card"><div class="sub">Who was on the call</div><div class="big">${r.assisted ? "Customer + helper" : "Customer"}</div>
+        <div class="sub">${r.assisted ? `Helper: ${esc(r.assisted.helper)} · answers must come from the customer` : "No helper reported"}${r.accessibility.slow_speech ? " · asked for slower speech" : ""}${r.redactions.length ? ` · ${esc(r.redactions.join(", "))} number masked` : ""}</div></div>
       <div class="card"><div class="sub">Timing</div><div class="big">${r.duration_seconds != null ? `${r.duration_seconds}s` : "—"}</div>
-        <div class="sub">${esc(fmtTime(r.started_at))} → ${esc(fmtTime(r.ended_at))} · voice: ${esc(r.voice_provider)}</div></div>
+        <div class="sub">${esc(fmtTime(r.started_at))} → ${esc(fmtTime(r.ended_at))} · ${esc(r.channel)} · voice: ${esc(r.voice_provider)} · by ${esc(r.started_by || "—")}</div></div>
     </div>
+    ${auditCard(r.audit)}
 
     <section class="card" style="margin-bottom:16px">
       <h2>KYC fields</h2>
@@ -61,6 +87,7 @@ function render(r) {
   const root = document.getElementById("root");
   const id = param("id");
   try {
+    await staffNav();
     const r = await api(`/calls/${encodeURIComponent(id)}`);
     document.title = `Call Record · ${r.customer.name}`;
     root.innerHTML = render(r);

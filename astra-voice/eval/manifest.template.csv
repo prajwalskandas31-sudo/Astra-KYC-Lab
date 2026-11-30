@@ -1,0 +1,201 @@
+file,lang,kind,reference,expected,value,speaker
+en/yn_0_0.wav,en,yn,yes,yes,,speaker id here
+en/yn_1_0.wav,en,yn,no,no,,speaker id here
+en/yn_2_0.wav,en,yn,yes that is correct,yes,,speaker id here
+en/yn_3_0.wav,en,yn,no that is wrong,no,,speaker id here
+en/yn_4_0.wav,en,yn,okay go ahead,yes,,speaker id here
+en/yn_0_1.wav,en,yn,yes,yes,,speaker id here
+en/yn_1_1.wav,en,yn,no,no,,speaker id here
+en/yn_2_1.wav,en,yn,yes that is correct,yes,,speaker id here
+en/yn_3_1.wav,en,yn,no that is wrong,no,,speaker id here
+en/yn_4_1.wav,en,yn,okay go ahead,yes,,speaker id here
+en/yn_0_2.wav,en,yn,yes,yes,,speaker id here
+en/yn_1_2.wav,en,yn,no,no,,speaker id here
+en/yn_2_2.wav,en,yn,yes that is correct,yes,,speaker id here
+en/yn_3_2.wav,en,yn,no that is wrong,no,,speaker id here
+en/yn_4_2.wav,en,yn,okay go ahead,yes,,speaker id here
+en/yn_0_3.wav,en,yn,yes,yes,,speaker id here
+en/yn_1_3.wav,en,yn,no,no,,speaker id here
+en/yn_2_3.wav,en,yn,yes that is correct,yes,,speaker id here
+en/yn_3_3.wav,en,yn,no that is wrong,no,,speaker id here
+en/yn_4_3.wav,en,yn,okay go ahead,yes,,speaker id here
+en/dob_0_0.wav,en,dob,12 June 1978,match,1978-06-12,speaker id here
+en/dob_1_0.wav,en,dob,twelve june nineteen seventy eight,match,1978-06-12,speaker id here
+en/dob_2_0.wav,en,dob,June 12 1978,match,1978-06-12,speaker id here
+en/dob_3_0.wav,en,dob,12 6 1978,match,1978-06-12,speaker id here
+en/dob_0_1.wav,en,dob,12 June 1978,match,1978-06-12,speaker id here
+en/dob_1_1.wav,en,dob,twelve june nineteen seventy eight,match,1978-06-12,speaker id here
+en/dob_2_1.wav,en,dob,June 12 1978,match,1978-06-12,speaker id here
+en/dob_3_1.wav,en,dob,12 6 1978,match,1978-06-12,speaker id here
+en/dob_0_2.wav,en,dob,12 June 1978,match,1978-06-12,speaker id here
+en/dob_1_2.wav,en,dob,twelve june nineteen seventy eight,match,1978-06-12,speaker id here
+en/dob_2_2.wav,en,dob,June 12 1978,match,1978-06-12,speaker id here
+en/dob_3_2.wav,en,dob,12 6 1978,match,1978-06-12,speaker id here
+en/pan_0_0.wav,en,pan,four eight two one,match,4821,speaker id here
+en/pan_1_0.wav,en,pan,4 8 2 1,match,4821,speaker id here
+en/pan_0_1.wav,en,pan,four eight two one,match,4821,speaker id here
+en/pan_1_1.wav,en,pan,4 8 2 1,match,4821,speaker id here
+en/pan_0_2.wav,en,pan,four eight two one,match,4821,speaker id here
+en/pan_1_2.wav,en,pan,4 8 2 1,match,4821,speaker id here
+en/pan_0_3.wav,en,pan,four eight two one,match,4821,speaker id here
+en/pan_1_3.wav,en,pan,4 8 2 1,match,4821,speaker id here
+hi/yn_0_0.wav,hi,yn,हाँ,yes,,speaker id here
+hi/yn_1_0.wav,hi,yn,नहीं,no,,speaker id here
+hi/yn_2_0.wav,hi,yn,हाँ जी सही है,yes,,speaker id here
+hi/yn_3_0.wav,hi,yn,नहीं गलत है,no,,speaker id here
+hi/yn_4_0.wav,hi,yn,ठीक है,yes,,speaker id here
+hi/yn_0_1.wav,hi,yn,हाँ,yes,,speaker id here
+hi/yn_1_1.wav,hi,yn,नहीं,no,,speaker id here
+hi/yn_2_1.wav,hi,yn,हाँ जी सही है,yes,,speaker id here
+hi/yn_3_1.wav,hi,yn,नहीं गलत है,no,,speaker id here
+hi/yn_4_1.wav,hi,yn,ठीक है,yes,,speaker id here
+hi/yn_0_2.wav,hi,yn,हाँ,yes,,speaker id here
+hi/yn_1_2.wav,hi,yn,नहीं,no,,speaker id here
+hi/yn_2_2.wav,hi,yn,हाँ जी सही है,yes,,speaker id here
+hi/yn_3_2.wav,hi,yn,नहीं गलत है,no,,speaker id here
+hi/yn_4_2.wav,hi,yn,ठीक है,yes,,speaker id here
+hi/yn_0_3.wav,hi,yn,हाँ,yes,,speaker id here
+hi/yn_1_3.wav,hi,yn,नहीं,no,,speaker id here
+hi/yn_2_3.wav,hi,yn,हाँ जी सही है,yes,,speaker id here
+hi/yn_3_3.wav,hi,yn,नहीं गलत है,no,,speaker id here
+hi/yn_4_3.wav,hi,yn,ठीक है,yes,,speaker id here
+hi/dob_0_0.wav,hi,dob,बारह जून उन्नीस सौ अठहत्तर,match,1978-06-12,speaker id here
+hi/dob_1_0.wav,hi,dob,12 जून 1978,match,1978-06-12,speaker id here
+hi/dob_2_0.wav,hi,dob,बारह जून सन अठहत्तर,match,1978-06-12,speaker id here
+hi/dob_3_0.wav,hi,dob,बारह छह उन्नीस सौ अठहत्तर,match,1978-06-12,speaker id here
+hi/dob_0_1.wav,hi,dob,बारह जून उन्नीस सौ अठहत्तर,match,1978-06-12,speaker id here
+hi/dob_1_1.wav,hi,dob,12 जून 1978,match,1978-06-12,speaker id here
+hi/dob_2_1.wav,hi,dob,बारह जून सन अठहत्तर,match,1978-06-12,speaker id here
+hi/dob_3_1.wav,hi,dob,बारह छह उन्नीस सौ अठहत्तर,match,1978-06-12,speaker id here
+hi/dob_0_2.wav,hi,dob,बारह जून उन्नीस सौ अठहत्तर,match,1978-06-12,speaker id here
+hi/dob_1_2.wav,hi,dob,12 जून 1978,match,1978-06-12,speaker id here
+hi/dob_2_2.wav,hi,dob,बारह जून सन अठहत्तर,match,1978-06-12,speaker id here
+hi/dob_3_2.wav,hi,dob,बारह छह उन्नीस सौ अठहत्तर,match,1978-06-12,speaker id here
+hi/pan_0_0.wav,hi,pan,चार आठ दो एक,match,4821,speaker id here
+hi/pan_1_0.wav,hi,pan,अड़तालीस इक्कीस,match,4821,speaker id here
+hi/pan_0_1.wav,hi,pan,चार आठ दो एक,match,4821,speaker id here
+hi/pan_1_1.wav,hi,pan,अड़तालीस इक्कीस,match,4821,speaker id here
+hi/pan_0_2.wav,hi,pan,चार आठ दो एक,match,4821,speaker id here
+hi/pan_1_2.wav,hi,pan,अड़तालीस इक्कीस,match,4821,speaker id here
+hi/pan_0_3.wav,hi,pan,चार आठ दो एक,match,4821,speaker id here
+hi/pan_1_3.wav,hi,pan,अड़तालीस इक्कीस,match,4821,speaker id here
+kn/yn_0_0.wav,kn,yn,ಹೌದು,yes,,speaker id here
+kn/yn_1_0.wav,kn,yn,ಇಲ್ಲ,no,,speaker id here
+kn/yn_2_0.wav,kn,yn,ಹೌದು ಸರಿ ಇದೆ,yes,,speaker id here
+kn/yn_3_0.wav,kn,yn,ಇಲ್ಲ ತಪ್ಪು,no,,speaker id here
+kn/yn_4_0.wav,kn,yn,ಸರಿ ಮುಂದುವರಿಸಿ,yes,,speaker id here
+kn/yn_0_1.wav,kn,yn,ಹೌದು,yes,,speaker id here
+kn/yn_1_1.wav,kn,yn,ಇಲ್ಲ,no,,speaker id here
+kn/yn_2_1.wav,kn,yn,ಹೌದು ಸರಿ ಇದೆ,yes,,speaker id here
+kn/yn_3_1.wav,kn,yn,ಇಲ್ಲ ತಪ್ಪು,no,,speaker id here
+kn/yn_4_1.wav,kn,yn,ಸರಿ ಮುಂದುವರಿಸಿ,yes,,speaker id here
+kn/yn_0_2.wav,kn,yn,ಹೌದು,yes,,speaker id here
+kn/yn_1_2.wav,kn,yn,ಇಲ್ಲ,no,,speaker id here
+kn/yn_2_2.wav,kn,yn,ಹೌದು ಸರಿ ಇದೆ,yes,,speaker id here
+kn/yn_3_2.wav,kn,yn,ಇಲ್ಲ ತಪ್ಪು,no,,speaker id here
+kn/yn_4_2.wav,kn,yn,ಸರಿ ಮುಂದುವರಿಸಿ,yes,,speaker id here
+kn/yn_0_3.wav,kn,yn,ಹೌದು,yes,,speaker id here
+kn/yn_1_3.wav,kn,yn,ಇಲ್ಲ,no,,speaker id here
+kn/yn_2_3.wav,kn,yn,ಹೌದು ಸರಿ ಇದೆ,yes,,speaker id here
+kn/yn_3_3.wav,kn,yn,ಇಲ್ಲ ತಪ್ಪು,no,,speaker id here
+kn/yn_4_3.wav,kn,yn,ಸರಿ ಮುಂದುವರಿಸಿ,yes,,speaker id here
+kn/dob_0_0.wav,kn,dob,ಹನ್ನೆರಡು ಜೂನ್ ಸಾವಿರದ ಒಂಬೈನೂರ ಎಪ್ಪತ್ತೆಂಟು,match,1978-06-12,speaker id here
+kn/dob_1_0.wav,kn,dob,12 ಜೂನ್ 1978,match,1978-06-12,speaker id here
+kn/dob_2_0.wav,kn,dob,ಜೂನ್ ಹನ್ನೆರಡು 1978,match,1978-06-12,speaker id here
+kn/dob_3_0.wav,kn,dob,ಹನ್ನೆರಡು ಆರು ಎಪ್ಪತ್ತೆಂಟು,match,1978-06-12,speaker id here
+kn/dob_0_1.wav,kn,dob,ಹನ್ನೆರಡು ಜೂನ್ ಸಾವಿರದ ಒಂಬೈನೂರ ಎಪ್ಪತ್ತೆಂಟು,match,1978-06-12,speaker id here
+kn/dob_1_1.wav,kn,dob,12 ಜೂನ್ 1978,match,1978-06-12,speaker id here
+kn/dob_2_1.wav,kn,dob,ಜೂನ್ ಹನ್ನೆರಡು 1978,match,1978-06-12,speaker id here
+kn/dob_3_1.wav,kn,dob,ಹನ್ನೆರಡು ಆರು ಎಪ್ಪತ್ತೆಂಟು,match,1978-06-12,speaker id here
+kn/dob_0_2.wav,kn,dob,ಹನ್ನೆರಡು ಜೂನ್ ಸಾವಿರದ ಒಂಬೈನೂರ ಎಪ್ಪತ್ತೆಂಟು,match,1978-06-12,speaker id here
+kn/dob_1_2.wav,kn,dob,12 ಜೂನ್ 1978,match,1978-06-12,speaker id here
+kn/dob_2_2.wav,kn,dob,ಜೂನ್ ಹನ್ನೆರಡು 1978,match,1978-06-12,speaker id here
+kn/dob_3_2.wav,kn,dob,ಹನ್ನೆರಡು ಆರು ಎಪ್ಪತ್ತೆಂಟು,match,1978-06-12,speaker id here
+kn/pan_0_0.wav,kn,pan,ನಾಲ್ಕು ಎಂಟು ಎರಡು ಒಂದು,match,4821,speaker id here
+kn/pan_1_0.wav,kn,pan,4 8 2 1,match,4821,speaker id here
+kn/pan_0_1.wav,kn,pan,ನಾಲ್ಕು ಎಂಟು ಎರಡು ಒಂದು,match,4821,speaker id here
+kn/pan_1_1.wav,kn,pan,4 8 2 1,match,4821,speaker id here
+kn/pan_0_2.wav,kn,pan,ನಾಲ್ಕು ಎಂಟು ಎರಡು ಒಂದು,match,4821,speaker id here
+kn/pan_1_2.wav,kn,pan,4 8 2 1,match,4821,speaker id here
+kn/pan_0_3.wav,kn,pan,ನಾಲ್ಕು ಎಂಟು ಎರಡು ಒಂದು,match,4821,speaker id here
+kn/pan_1_3.wav,kn,pan,4 8 2 1,match,4821,speaker id here
+ta/yn_0_0.wav,ta,yn,ஆமாம்,yes,,speaker id here
+ta/yn_1_0.wav,ta,yn,இல்லை,no,,speaker id here
+ta/yn_2_0.wav,ta,yn,ஆமாம் சரி,yes,,speaker id here
+ta/yn_3_0.wav,ta,yn,இல்லை தவறு,no,,speaker id here
+ta/yn_4_0.wav,ta,yn,சரி தொடருங்கள்,yes,,speaker id here
+ta/yn_0_1.wav,ta,yn,ஆமாம்,yes,,speaker id here
+ta/yn_1_1.wav,ta,yn,இல்லை,no,,speaker id here
+ta/yn_2_1.wav,ta,yn,ஆமாம் சரி,yes,,speaker id here
+ta/yn_3_1.wav,ta,yn,இல்லை தவறு,no,,speaker id here
+ta/yn_4_1.wav,ta,yn,சரி தொடருங்கள்,yes,,speaker id here
+ta/yn_0_2.wav,ta,yn,ஆமாம்,yes,,speaker id here
+ta/yn_1_2.wav,ta,yn,இல்லை,no,,speaker id here
+ta/yn_2_2.wav,ta,yn,ஆமாம் சரி,yes,,speaker id here
+ta/yn_3_2.wav,ta,yn,இல்லை தவறு,no,,speaker id here
+ta/yn_4_2.wav,ta,yn,சரி தொடருங்கள்,yes,,speaker id here
+ta/yn_0_3.wav,ta,yn,ஆமாம்,yes,,speaker id here
+ta/yn_1_3.wav,ta,yn,இல்லை,no,,speaker id here
+ta/yn_2_3.wav,ta,yn,ஆமாம் சரி,yes,,speaker id here
+ta/yn_3_3.wav,ta,yn,இல்லை தவறு,no,,speaker id here
+ta/yn_4_3.wav,ta,yn,சரி தொடருங்கள்,yes,,speaker id here
+ta/dob_0_0.wav,ta,dob,பன்னிரண்டு ஜூன் ஆயிரத்து தொள்ளாயிரத்து எழுபத்தெட்டு,match,1978-06-12,speaker id here
+ta/dob_1_0.wav,ta,dob,12 ஜூன் 1978,match,1978-06-12,speaker id here
+ta/dob_2_0.wav,ta,dob,ஜூன் 12 1978,match,1978-06-12,speaker id here
+ta/dob_3_0.wav,ta,dob,12 6 1978,match,1978-06-12,speaker id here
+ta/dob_0_1.wav,ta,dob,பன்னிரண்டு ஜூன் ஆயிரத்து தொள்ளாயிரத்து எழுபத்தெட்டு,match,1978-06-12,speaker id here
+ta/dob_1_1.wav,ta,dob,12 ஜூன் 1978,match,1978-06-12,speaker id here
+ta/dob_2_1.wav,ta,dob,ஜூன் 12 1978,match,1978-06-12,speaker id here
+ta/dob_3_1.wav,ta,dob,12 6 1978,match,1978-06-12,speaker id here
+ta/dob_0_2.wav,ta,dob,பன்னிரண்டு ஜூன் ஆயிரத்து தொள்ளாயிரத்து எழுபத்தெட்டு,match,1978-06-12,speaker id here
+ta/dob_1_2.wav,ta,dob,12 ஜூன் 1978,match,1978-06-12,speaker id here
+ta/dob_2_2.wav,ta,dob,ஜூன் 12 1978,match,1978-06-12,speaker id here
+ta/dob_3_2.wav,ta,dob,12 6 1978,match,1978-06-12,speaker id here
+ta/pan_0_0.wav,ta,pan,நான்கு எட்டு இரண்டு ஒன்று,match,4821,speaker id here
+ta/pan_1_0.wav,ta,pan,4 8 2 1,match,4821,speaker id here
+ta/pan_0_1.wav,ta,pan,நான்கு எட்டு இரண்டு ஒன்று,match,4821,speaker id here
+ta/pan_1_1.wav,ta,pan,4 8 2 1,match,4821,speaker id here
+ta/pan_0_2.wav,ta,pan,நான்கு எட்டு இரண்டு ஒன்று,match,4821,speaker id here
+ta/pan_1_2.wav,ta,pan,4 8 2 1,match,4821,speaker id here
+ta/pan_0_3.wav,ta,pan,நான்கு எட்டு இரண்டு ஒன்று,match,4821,speaker id here
+ta/pan_1_3.wav,ta,pan,4 8 2 1,match,4821,speaker id here
+te/yn_0_0.wav,te,yn,అవును,yes,,speaker id here
+te/yn_1_0.wav,te,yn,కాదు,no,,speaker id here
+te/yn_2_0.wav,te,yn,అవును సరైనది,yes,,speaker id here
+te/yn_3_0.wav,te,yn,కాదు తప్పు,no,,speaker id here
+te/yn_4_0.wav,te,yn,సరే కొనసాగించండి,yes,,speaker id here
+te/yn_0_1.wav,te,yn,అవును,yes,,speaker id here
+te/yn_1_1.wav,te,yn,కాదు,no,,speaker id here
+te/yn_2_1.wav,te,yn,అవును సరైనది,yes,,speaker id here
+te/yn_3_1.wav,te,yn,కాదు తప్పు,no,,speaker id here
+te/yn_4_1.wav,te,yn,సరే కొనసాగించండి,yes,,speaker id here
+te/yn_0_2.wav,te,yn,అవును,yes,,speaker id here
+te/yn_1_2.wav,te,yn,కాదు,no,,speaker id here
+te/yn_2_2.wav,te,yn,అవును సరైనది,yes,,speaker id here
+te/yn_3_2.wav,te,yn,కాదు తప్పు,no,,speaker id here
+te/yn_4_2.wav,te,yn,సరే కొనసాగించండి,yes,,speaker id here
+te/yn_0_3.wav,te,yn,అవును,yes,,speaker id here
+te/yn_1_3.wav,te,yn,కాదు,no,,speaker id here
+te/yn_2_3.wav,te,yn,అవును సరైనది,yes,,speaker id here
+te/yn_3_3.wav,te,yn,కాదు తప్పు,no,,speaker id here
+te/yn_4_3.wav,te,yn,సరే కొనసాగించండి,yes,,speaker id here
+te/dob_0_0.wav,te,dob,పన్నెండు జూన్ పందొమ్మిది వందల డెబ్బై ఎనిమిది,match,1978-06-12,speaker id here
+te/dob_1_0.wav,te,dob,12 జూన్ 1978,match,1978-06-12,speaker id here
+te/dob_2_0.wav,te,dob,జూన్ 12 1978,match,1978-06-12,speaker id here
+te/dob_3_0.wav,te,dob,12 6 1978,match,1978-06-12,speaker id here
+te/dob_0_1.wav,te,dob,పన్నెండు జూన్ పందొమ్మిది వందల డెబ్బై ఎనిమిది,match,1978-06-12,speaker id here
+te/dob_1_1.wav,te,dob,12 జూన్ 1978,match,1978-06-12,speaker id here
+te/dob_2_1.wav,te,dob,జూన్ 12 1978,match,1978-06-12,speaker id here
+te/dob_3_1.wav,te,dob,12 6 1978,match,1978-06-12,speaker id here
+te/dob_0_2.wav,te,dob,పన్నెండు జూన్ పందొమ్మిది వందల డెబ్బై ఎనిమిది,match,1978-06-12,speaker id here
+te/dob_1_2.wav,te,dob,12 జూన్ 1978,match,1978-06-12,speaker id here
+te/dob_2_2.wav,te,dob,జూన్ 12 1978,match,1978-06-12,speaker id here
+te/dob_3_2.wav,te,dob,12 6 1978,match,1978-06-12,speaker id here
+te/pan_0_0.wav,te,pan,నాలుగు ఎనిమిది రెండు ఒకటి,match,4821,speaker id here
+te/pan_1_0.wav,te,pan,4 8 2 1,match,4821,speaker id here
+te/pan_0_1.wav,te,pan,నాలుగు ఎనిమిది రెండు ఒకటి,match,4821,speaker id here
+te/pan_1_1.wav,te,pan,4 8 2 1,match,4821,speaker id here
+te/pan_0_2.wav,te,pan,నాలుగు ఎనిమిది రెండు ఒకటి,match,4821,speaker id here
+te/pan_1_2.wav,te,pan,4 8 2 1,match,4821,speaker id here
+te/pan_0_3.wav,te,pan,నాలుగు ఎనిమిది రెండు ఒకటి,match,4821,speaker id here
+te/pan_1_3.wav,te,pan,4 8 2 1,match,4821,speaker id here

@@ -1,0 +1,205 @@
+"""Real phone calls (PSTN) and missed-call callbacks.
+
+TELEPHONY_PROVIDER
+  none    (default) calls run in the browser simulator only.
+  twilio  Outbound calls + speech dialogue via TwiML <Gather input="speech">.
+          TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN, TELEPHONY_FROM (your Twilio number).
+  plivo   Outbound calls + speech dialogue via Plivo XML <GetInput inputType="speech">.
+          PLIVO_AUTH_ID, PLIVO_AUTH_TOKEN, TELEPHONY_FROM.
+  exotel  Outbound calls that connect to an Exotel flow (EXOTEL_FLOW_URL), SMS and
+          missed-call numbers. Exotel's speech bots stream audio over a WebSocket
+          ("Voicebot" applet); that streaming bridge is NOT implemented here, so
+          the Exotel flow must hand the conversation to its own bot or an agent.
+          EXOTEL_SID, EXOTEL_API_KEY, EXOTEL_API_TOKEN, EXOTEL_SUBDOMAIN, TELEPHONY_FROM.
+
+PUBLIC_BASE_URL  https URL the provider can reach (e.g. https://kyc.example.com or an ngrok URL).
+
+Every webhook URL carries a per-call HMAC token, so nobody can drive a call by
+guessing its ID. Twilio requests are additionally checked with X-Twilio-Signature
+when TWILIO_AUTH_TOKEN is set. The missed-call webhook needs ?key=WEBHOOK_SECRET.
+
+Missed call: the customer gives a missed call to TELEPHONY_FROM. The provider
+calls /api/telephony/missed-call; we reject the call (customer is not charged),
+match the number to a customer through the encrypted-phone blind index and
+schedule a callback. The callback worker dials them back.
+"""
+
+import base64
+import hashlib
+import hmac
+import logging
+import os
+from urllib.parse import urlencode
+from xml.sax.saxutils import escape
+
+import httpx
+
+from . import security
+from .prompts import SPEECH_LOCALES
+
+log = logging.getLogger("astra.telephony")
+
+# Voices are configurable because provider voice catalogues change.
+TWILIO_VOICES = {"en": "Polly.Aditi", "hi": "Polly.Aditi", "kn": "Google.kn-IN-Standard-A",
+                 "ta": "Google.ta-IN-Standard-A", "te": "Google.te-IN-Standard-A"}
+for _l in list(TWILIO_VOICES):
+    TWILIO_VOICES[_l] = os.getenv(f"TWILIO_VOICE_{_l.upper()}", TWILIO_VOICES[_l])
+
+GATHER_TIMEOUT = int(os.getenv("TELEPHONY_SILENCE_SECONDS") or "6")
+
+
+def provider() -> str:
+    return (os.getenv("TELEPHONY_PROVIDER", "none").strip().lower() or "none")
+
+
+def base_url() -> str:
+    return os.getenv("PUBLIC_BASE_URL", "").rstrip("/")
+
+
+def status() -> dict:
+    p = provider()
+    need = {
+        "twilio": ["TWILIO_ACCOUNT_SID", "TWILIO_AUTH_TOKEN", "TELEPHONY_FROM", "PUBLIC_BASE_URL"],
+        "plivo": ["PLIVO_AUTH_ID", "PLIVO_AUTH_TOKEN", "TELEPHONY_FROM", "PUBLIC_BASE_URL"],
+        "exotel": ["EXOTEL_SID", "EXOTEL_API_KEY", "EXOTEL_API_TOKEN", "TELEPHONY_FROM", "EXOTEL_FLOW_URL"],
+    }.get(p, [])
+    missing = [k for k in need if not os.getenv(k)]
+    warnings = []
+    if p not in ("none", "twilio", "plivo", "exotel"):
+        warnings.append(f"Unknown TELEPHONY_PROVIDER '{p}'. Phone calls are disabled.")
+    elif missing:
+        warnings.append(f"TELEPHONY_PROVIDER={p} but {', '.join(missing)} not set. Phone calls are disabled.")
+    if p != "none" and not os.getenv("WEBHOOK_SECRET"):
+        warnings.append("WEBHOOK_SECRET not set: the missed-call webhook is disabled.")
+    ready = p in ("twilio", "plivo", "exotel") and not missing
+    return {"provider": p, "ready": ready, "speech_dialogue": ready and p in ("twilio", "plivo"),
+            "missed_call": ready and bool(os.getenv("WEBHOOK_SECRET")), "warnings": warnings}
+
+
+# ------------------------------------------------------------------ per-call webhook tokens
+def call_token(call_id: str) -> str:
+    return hmac.new(security._derive(b"telephony-webhooks"), call_id.encode(), hashlib.sha256).hexdigest()[:32]
+
+
+def check_token(call_id: str, token: str) -> bool:
+    return bool(token) and hmac.compare_digest(call_token(call_id), token)
+
+
+def webhook_url(kind: str, call_id: str) -> str:
+    p = provider()
+    return f"{base_url()}/api/telephony/{p}/{kind}?{urlencode({'call_id': call_id, 't': call_token(call_id)})}"
+
+
+def twilio_signature_ok(url: str, params: dict, signature: str) -> bool:
+    """https://www.twilio.com/docs/usage/security#validating-requests"""
+    token = os.getenv("TWILIO_AUTH_TOKEN", "")
+    if not token:
+        return True
+    payload = url + "".join(k + params[k] for k in sorted(params))
+    want = base64.b64encode(hmac.new(token.encode(), payload.encode(), hashlib.sha1).digest()).decode()
+    return hmac.compare_digest(want, signature or "")
+
+
+# ------------------------------------------------------------------ outbound
+def _e164(phone: str) -> str:
+    d = "".join(ch for ch in phone if ch.isdigit())
+    return "+" + ("91" + d if len(d) == 10 else d)
+
+
+def place_call(to_phone: str, call_id: str) -> tuple[bool, str]:
+    """Start a real phone call. Returns (ok, provider call id or error)."""
+    st = status()
+    if not st["ready"]:
+        return False, "telephony not configured"
+    p = provider()
+    try:
+        if p == "twilio":
+            sid = os.environ["TWILIO_ACCOUNT_SID"]
+            r = httpx.post(f"https://api.twilio.com/2010-04-01/Accounts/{sid}/Calls.json",
+                           data={"To": _e164(to_phone), "From": os.environ["TELEPHONY_FROM"],
+                                 "Url": webhook_url("answer", call_id), "Method": "POST",
+                                 "StatusCallback": webhook_url("status", call_id),
+                                 "StatusCallbackEvent": "completed", "Timeout": "30"},
+                           auth=(sid, os.environ["TWILIO_AUTH_TOKEN"]), timeout=15)
+            ok = r.status_code < 300
+            return ok, (r.json().get("sid", "") if ok else f"twilio HTTP {r.status_code}")
+        if p == "plivo":
+            aid = os.environ["PLIVO_AUTH_ID"]
+            r = httpx.post(f"https://api.plivo.com/v1/Account/{aid}/Call/",
+                           json={"from": os.environ["TELEPHONY_FROM"].lstrip("+"), "to": _e164(to_phone).lstrip("+"),
+                                 "answer_url": webhook_url("answer", call_id), "answer_method": "POST",
+                                 "hangup_url": webhook_url("status", call_id), "ring_timeout": 30},
+                           auth=(aid, os.environ["PLIVO_AUTH_TOKEN"]), timeout=15)
+            ok = r.status_code < 300
+            return ok, (str(r.json().get("request_uuid", "")) if ok else f"plivo HTTP {r.status_code}")
+        # exotel: connect the customer to the configured flow (applet), passing our call id
+        sid, sub = os.environ["EXOTEL_SID"], os.getenv("EXOTEL_SUBDOMAIN", "api.exotel.com")
+        r = httpx.post(f"https://{sub}/v1/Accounts/{sid}/Calls/connect.json",
+                       data={"From": _e164(to_phone), "CallerId": os.environ["TELEPHONY_FROM"],
+                             "Url": os.environ["EXOTEL_FLOW_URL"], "CustomField": call_id,
+                             "StatusCallback": f"{base_url()}/api/telephony/exotel/status?"
+                                               f"{urlencode({'call_id': call_id, 't': call_token(call_id)})}"},
+                       auth=(os.environ["EXOTEL_API_KEY"], os.environ["EXOTEL_API_TOKEN"]), timeout=15)
+        ok = r.status_code < 300
+        return ok, (r.json().get("Call", {}).get("Sid", "") if ok else f"exotel HTTP {r.status_code}")
+    except Exception as e:
+        log.warning("Outbound call via %s failed: %s", p, e)
+        return False, f"{p} error"
+
+
+# ------------------------------------------------------------------ XML for each turn
+def _speak_twiml(text: str, lang: str, slow: bool, audio_url: str | None) -> str:
+    if audio_url:
+        return f"<Play>{escape(audio_url)}</Play>"
+    body = escape(text)
+    if slow:
+        body = f'<prosody rate="80%">{body}</prosody>'
+    return f'<Say language="{SPEECH_LOCALES.get(lang, "en-IN")}" voice="{escape(TWILIO_VOICES.get(lang, "Polly.Aditi"))}">{body}</Say>'
+
+
+def response_xml(kind: str, say_text: str, lang: str, call_id: str, ended: bool,
+                 slow: bool = False, audio_url: str | None = None) -> str:
+    """TwiML (twilio) or Plivo XML: speak the line, then listen for speech (unless the call ended)."""
+    p = kind
+    locale = SPEECH_LOCALES.get(lang, "en-IN")
+    if p == "twilio":
+        speak = _speak_twiml(say_text, lang, slow, audio_url)
+        if ended:
+            return f'<?xml version="1.0" encoding="UTF-8"?><Response>{speak}<Hangup/></Response>'
+        action = escape(webhook_url("turn", call_id))
+        return ('<?xml version="1.0" encoding="UTF-8"?><Response>'
+                f'<Gather input="speech" language="{locale}" speechTimeout="auto" timeout="{GATHER_TIMEOUT}" '
+                f'action="{action}" method="POST" actionOnEmptyResult="true">{speak}</Gather>'
+                f'<Redirect method="POST">{action}</Redirect></Response>')
+    # plivo
+    speak = (f"<Play>{escape(audio_url)}</Play>" if audio_url
+             else f'<Speak language="{locale}">{escape(say_text)}</Speak>')
+    if ended:
+        return f'<?xml version="1.0" encoding="UTF-8"?><Response>{speak}<Hangup/></Response>'
+    action = escape(webhook_url("turn", call_id))
+    return ('<?xml version="1.0" encoding="UTF-8"?><Response>'
+            f'<GetInput action="{action}" method="POST" inputType="speech" language="{locale}" '
+            f'executionTimeout="{GATHER_TIMEOUT + 15}" speechEndTimeout="auto" redirect="true">{speak}</GetInput>'
+            f'<Redirect method="POST">{action}</Redirect></Response>')
+
+
+def parse_speech(kind: str, form: dict) -> tuple[str, float | None]:
+    """(transcript, confidence) from a provider's turn webhook."""
+    if kind == "twilio":
+        text, conf = form.get("SpeechResult", ""), form.get("Confidence")
+    else:
+        text, conf = form.get("Speech", ""), form.get("SpeechConfidenceScore")
+    try:
+        confidence = float(conf) if conf not in (None, "") else None
+    except ValueError:
+        confidence = None
+    return (text or "").strip(), confidence
+
+
+def reject_xml(kind: str) -> str:
+    """Reply to a missed call: reject it so the customer is not charged."""
+    if kind == "twilio":
+        return '<?xml version="1.0" encoding="UTF-8"?><Response><Reject reason="busy"/></Response>'
+    if kind == "plivo":
+        return '<?xml version="1.0" encoding="UTF-8"?><Response><Hangup reason="rejected"/></Response>'
+    return ""  # Exotel passthru applets only need HTTP 200

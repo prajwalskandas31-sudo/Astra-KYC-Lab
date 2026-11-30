@@ -1,0 +1,12 @@
+{
+  "name": "astra-kyc-lab",
+  "private": true,
+  "description": "Astra Voice: one command starts the backend (FastAPI) which also serves the frontend on http://localhost:3000",
+  "scripts": {
+    "dev": "node scripts/dev.mjs",
+    "start": "node scripts/dev.mjs --no-reload",
+    "test": "node scripts/dev.mjs --test",
+    "benchmark": "node scripts/dev.mjs --benchmark"
+  },
+  "engines": { "node": ">=18" }
+}

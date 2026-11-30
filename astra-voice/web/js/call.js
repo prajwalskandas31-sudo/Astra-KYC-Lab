@@ -1,18 +1,27 @@
-import { api, esc, pill, param, loadConfig, providerBanner } from "./common.js";
+import { api, esc, pill, param, loadConfig, providerBanner, staffNav, fmtTime } from "./common.js";
 import { Voice, canRecognise } from "./voice.js";
 
 const $ = (id) => document.getElementById(id);
 const STEP_GROUP = {
-  consent: "consent", dob: "identity", pan: "identity",
+  consent: "consent", helper_check: "consent", dob: "identity", pan: "identity", otp: "identity",
   confirm_name: "name", capture_name: "name", confirm_address: "address", capture_address: "address",
   ended: "done",
 };
 const ORDER = ["consent", "identity", "name", "address", "done"];
-const LANG_NAME = { kn: "Kannada", hi: "Hindi", en: "English" };
+const LANG_NAME = { kn: "Kannada", hi: "Hindi", en: "English", ta: "Tamil", te: "Telugu" };
 const TRY = {
   kn: ["ಹೌದು", "ಇಲ್ಲ, 21 MG Road, Hubli", "ಮನುಷ್ಯರ ಜೊತೆ ಮಾತಾಡಬೇಕು", "Hindi mein baat karo"],
   hi: ["हाँ जी", "नहीं, मेरा पता 21 MG Road है", "किसी इंसान से बात कराइए", "ಕನ್ನಡದಲ್ಲಿ ಮಾತಾಡಿ"],
   en: ["Yes", "No, it's 21 MG Road, Hubli", "Talk to a person", "Speak in Kannada"],
+  ta: ["ஆமாம்", "இல்லை, 21 MG Road, Chennai", "ஒரு மனிதரிடம் பேச வேண்டும்", "English please"],
+  te: ["అవును", "కాదు, 21 MG Road, Hyderabad", "మనిషితో మాట్లాడాలి", "English please"],
+};
+const MORE = {
+  kn: ["ನಿಲ್ಲಿಸಿ", "ಆಮೇಲೆ ಕರೆ ಮಾಡಿ", "ನಿಧಾನವಾಗಿ ಹೇಳಿ", "ಹೌದು, ನನ್ನ ಮಗ"],
+  hi: ["बंद करो", "बाद में कॉल करो", "धीरे बोलिए", "हाँ, मेरा बेटा"],
+  en: ["Stop", "Call me later", "Please speak slowly", "Yes, my son is helping"],
+  ta: ["நிறுத்துங்கள்", "பிறகு அழையுங்கள்", "மெதுவாக பேசுங்கள்", "ஆமாம், என் மகன்"],
+  te: ["ఆపండి", "తర్వాత కాల్ చేయండి", "నెమ్మదిగా మాట్లాడండి", "అవును, నా కొడుకు"],
 };
 
 let customer = null, cfg = null, voice = null, callId = null;
@@ -109,7 +118,9 @@ async function runCall(reply) {
   let group = "consent";
   while (!ended) {
     agentBubble(reply);
+    voice.slow = Boolean(reply.slow);
     group = setStep(reply.step, group);
+    if (reply.step === "otp") showSms();
     warnIfNoNativeVoice(reply.lang);
     setOrb("speaking", "Astra is speaking…");
     await voice.speak(reply.say, reply.lang);
@@ -198,6 +209,7 @@ async function hangUp() {
 
 function renderCheat() {
   const t = TRY[$("lang").value];
+  const m = MORE[$("lang").value];
   $("cheatBody").innerHTML = `
     <dl class="kv">
       <dt>Date of birth</dt><dd>${esc(customer.date_of_birth)}</dd>
@@ -214,10 +226,14 @@ function renderCheat() {
       <li>Switch language: “${esc(t[3])}”</li>
       <li>“Can you repeat that?” repeats the question; gibberish gets a simpler question, then yes/no options</li>
       <li>Stay silent for 6 s twice in a row: the call ends as No answer</li>
+      <li>Any time: “${esc(m[0])}” (stop) · “${esc(m[1])}” (callback) · “${esc(m[2])}” (slower)</li>
+      <li>Helper question: “${esc(m[3])}” records an assisted call</li>
+      <li>After the date of birth, read the 4-digit code from the <strong>Customer's phone</strong> panel</li>
     </ul>`;
 }
 
 $("start").addEventListener("click", start);
+$("phone").addEventListener("click", phoneCall);
 $("lang").addEventListener("change", renderCheat);
 $("hangup").addEventListener("click", hangUp);
 $("skip").addEventListener("click", () => voice.stopSpeaking());
@@ -232,11 +248,35 @@ $("typebox").addEventListener("submit", (e) => {
 });
 // Closing the tab mid-call still saves the call (as No answer, for retry).
 window.addEventListener("pagehide", () => {
-  if (active && callId) navigator.sendBeacon?.(`/api/calls/${encodeURIComponent(callId)}/hangup`);
+  if (active && callId) {
+    fetch(`/api/calls/${encodeURIComponent(callId)}/hangup`, { method: "POST", keepalive: true, headers: { "X-Astra": "1" } }).catch(() => {});
+  }
 });
 
+async function showSms() {
+  $("smsCard").hidden = false;
+  try {
+    const msgs = await api(`/calls/${encodeURIComponent(callId)}/sms`);
+    $("smsBody").innerHTML = msgs.length ? msgs.map((m) => `<div class="sms"><div class="meta">${esc(m.to)} · ${esc(fmtTime(m.at))}</div>${esc(m.body)}</div>`).join("")
+      : `<p class="sub">This deployment sends real SMS (${esc(cfg.sms.provider)}). The code went to the customer's phone.</p>`;
+  } catch (e) { $("smsBody").textContent = e.message; }
+}
+
+async function phoneCall() {
+  $("phone").disabled = true;
+  try {
+    const r = await api("/calls", { method: "POST", body: { customer_id: customer.id, language: $("lang").value, channel: "phone" } });
+    banner(`Dialling ${esc(customer.phone)} via ${esc(r.channel)}. The conversation runs on the phone; <a href="/record.html?id=${encodeURIComponent(r.call_id)}">open the live record</a>.`, "info", "phone");
+  } catch (e) {
+    banner(`Phone call failed: ${esc(e.message)}`, "bad", "phonefail");
+    $("phone").disabled = false;
+  }
+}
+
 (async function init() {
+  await staffNav();
   cfg = await loadConfig();
+  $("phone").hidden = !cfg.telephony?.ready;
   providerBanner(cfg, $("banners"));
   voice = new Voice(cfg.provider.active);
   voice.onNotice = (msg) => banner(esc(msg), "info", msg);

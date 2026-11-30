@@ -6,7 +6,7 @@ RAMESH = {
     "name": "Ramesh Kumar", "language": "kn", "date_of_birth": "1978-06-12",
     "pan_last4": "4821", "address": "14 Station Road, Hubli",
 }
-BIZ = "Astra Finance"
+BIZ = {"name": "Astra Finance", "otp": False, "helper_check": False}  # legacy flow; new steps tested in test_realworld.py
 
 
 def run(customer, *turns):
@@ -175,7 +175,7 @@ def test_low_confidence_reasks():
 def test_repeat_request_does_not_count_as_failure():
     state, utts = run(RAMESH, "what?", "ಏನಂದ್ರಿ", "hello?", "yes")
     assert state["step"] == "dob" and state["fails"] == 0
-    assert "recorded for KYC" in utts[1]["en"]
+    assert "recorded call" in utts[1]["en"]
 
 
 def test_person_alone_is_not_handoff():

@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Astra Admin</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='8' fill='%234f46e5'/><path d='M10 22V12m6 13V7m6 15V12' stroke='white' stroke-width='3' stroke-linecap='round'/></svg>">
+  <link rel="stylesheet" href="/css/app.css">
+</head>
+<body>
+  <header class="top">
+    <a class="logo" href="/"><span class="logo-mark" aria-hidden="true">
+      <svg width="18" height="18" viewBox="0 0 32 32"><path d="M8 22V12m8 13V7m8 15V12" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" fill="none"/></svg>
+    </span>Astra Voice</a>
+    <span class="spacer"></span>
+  </header>
+  <main>
+    <h1>Admin</h1>
+    <div id="msg"></div>
+    <section class="card" id="warnCard"><h2>System checks</h2><div id="warnings">Loading…</div></section>
+
+    <section class="card admin-only" style="margin-top:16px">
+      <h2>Staff accounts</h2>
+      <div class="table-wrap"><table>
+        <thead><tr><th>User</th><th>Role</th><th>Active</th><th>Last login</th><th></th></tr></thead>
+        <tbody id="users"></tbody>
+      </table></div>
+      <form id="newUser" class="inline-form">
+        <input id="nu" placeholder="username" required pattern="[A-Za-z0-9._-]{3,40}">
+        <input id="np" placeholder="password (10+ chars)" type="password" required minlength="10">
+        <select id="nr"><option>agent</option><option>reviewer</option><option>auditor</option><option>admin</option></select>
+        <button class="btn primary small">Add user</button>
+      </form>
+      <p class="foot">Roles: <b>agent</b> runs calls · <b>reviewer</b> approves corrections · <b>auditor</b> read-only records and metrics · <b>admin</b> everything.</p>
+    </section>
+
+    <section class="card" style="margin-top:16px">
+      <h2>Callbacks</h2>
+      <p class="foot">Created by missed calls, "call me later" and unanswered calls. Times are kept inside the calling window (default 9 am to 8 pm IST). With a phone provider set, they are dialled automatically; otherwise start them from here.</p>
+      <div class="table-wrap"><table>
+        <thead><tr><th>Customer</th><th>Why</th><th>Due</th><th>Status</th><th>Attempts</th><th></th></tr></thead>
+        <tbody id="callbacks"></tbody>
+      </table></div>
+    </section>
+
+    <section class="card admin-only" style="margin-top:16px">
+      <h2>Data retention (DPDP)</h2>
+      <p id="retention"></p>
+      <button class="btn small" id="purge">Run retention purge now</button>
+      <p class="foot">Runs automatically every day. Deletes calls, transcripts and SMS logs older than the retention period. Customers can also ask for erasure: use <em>Erase</em> on the Customers page.</p>
+    </section>
+
+    <section class="card" style="margin-top:16px"><h2>Audit anchors</h2><div id="anchors"></div></section>
+
+    <section class="card" style="margin-top:16px">
+      <h2>Language review (native speakers)</h2>
+      <p class="foot">Every agent line, safety lines first. A native speaker must sign off each language before it is used with real customers (see docs/LANGUAGE_REVIEW.md).</p>
+      <div id="langStatus"></div>
+      <details><summary>Show all lines</summary><div class="table-wrap"><table>
+        <thead><tr><th>Line</th><th>Lang</th><th>Text</th><th>English</th></tr></thead><tbody id="lines"></tbody>
+      </table></div></details>
+    </section>
+
+    <section class="card" style="margin-top:16px">
+      <h2>Staff activity log</h2>
+      <div class="table-wrap"><table>
+        <thead><tr><th>When</th><th>User</th><th>Action</th><th>Target</th><th>Detail</th></tr></thead>
+        <tbody id="events"></tbody>
+      </table></div>
+    </section>
+  </main>
+  <script type="module" src="/js/admin.js"></script>
+</body>
+</html>

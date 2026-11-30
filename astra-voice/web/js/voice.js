@@ -9,7 +9,8 @@ const NO_SPEECH_MS = 6000;    // nothing heard for this long -> "couldn't hear y
 const END_OF_SPEECH_MS = 1400; // pause after final words -> answer complete
 const INTERIM_SETTLE_MS = 2500; // interim text unchanged this long -> take it
 const MAX_ANSWER_MS = 20000;  // hard cap on one answer
-const LOCALES = { en: "en-IN", hi: "hi-IN", kn: "kn-IN" };
+const LOCALES = { en: "en-IN", hi: "hi-IN", kn: "kn-IN", ta: "ta-IN", te: "te-IN" };
+const RATE = 0.95, SLOW_RATE = 0.72; // slower speech on request (accessibility)
 
 export class Voice {
   constructor(provider = "demo") {
@@ -21,6 +22,7 @@ export class Voice {
     this.ttsBroken = false;     // browser has speechSynthesis but it never produces audio
     this.unsupportedLocales = new Set(); // recogniser locales the browser rejected
     this.onNotice = null;       // (message) => void, for user-visible fallbacks
+    this.slow = false;          // customer asked Astra to speak slowly
     this._rec = null;
     this._audio = null;
     this._stream = null;
@@ -81,8 +83,8 @@ export class Voice {
   async _speakSarvam(text, lang) {
     const r = await fetch("/api/tts", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ text, lang, call_id: this.callId }),
+      headers: { "Content-Type": "application/json", "X-Astra": "1" },
+      body: JSON.stringify({ text, lang, call_id: this.callId, slow: this.slow }),
     });
     if (!r.ok) throw new Error(`TTS ${r.status}`);
     const { audio_base64, mime } = await r.json();
@@ -128,7 +130,7 @@ export class Voice {
     return new Promise((resolve) => {
       const u = new SpeechSynthesisUtterance(text);
       if (voice) { u.voice = voice; u.lang = voice.lang; } else { u.lang = LOCALES[lang] || "en-IN"; }
-      u.rate = 0.95;
+      u.rate = this.slow ? SLOW_RATE : RATE;
       // Chrome sometimes never fires onend. The guard is generous (slow Indic voices) and
       // cancels speech when it fires, so we never start listening while still talking.
       let started = false;
@@ -301,7 +303,7 @@ export class Voice {
     fd.append("audio", wav, "speech.wav");
     fd.append("lang", lang);
     fd.append("call_id", this.callId || "");
-    const r = await fetch("/api/stt", { method: "POST", body: fd });
+    const r = await fetch("/api/stt", { method: "POST", body: fd, headers: { "X-Astra": "1" } });
     if (!r.ok) throw new Error(`stt-${r.status}`);
     const j = await r.json();
     return j.transcript ? { text: j.transcript, confidence: null } : { silence: true };
