@@ -101,6 +101,9 @@ export async function staffNav() {
     top.querySelector(".spacer")?.insertAdjacentHTML("beforebegin", `<nav class="nav" aria-label="Staff pages">${links}</nav>`);
     top.insertAdjacentHTML("beforeend",
       `<span class="who-am-i sub">${esc(me.username)} · ${esc(me.role)}</span><button class="btn small" id="logout">Log out</button>`);
+    if (me.demo_mode) {
+      top.insertAdjacentHTML("afterend", `<div class="demo-strip">Demo mode: sample data, not for production. No API keys needed; real phone calls and SMS are off until provider keys are set.</div>`);
+    }
     document.getElementById("logout").addEventListener("click", async () => {
       await api("/auth/logout", { method: "POST", noRedirect: true }).catch(() => {});
       location.href = "/login.html";

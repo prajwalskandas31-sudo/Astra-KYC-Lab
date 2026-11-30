@@ -35,7 +35,9 @@ BUSINESS = {
     "otp": os.getenv("SMS_CALL_CODE", "on").lower() not in ("off", "0", "false", "no"),
     "helper_check": os.getenv("HELPER_CHECK", "on").lower() not in ("off", "0", "false", "no"),
 }
-DEMO_MODE = os.getenv("DEMO_MODE", "true").lower() in ("1", "true", "yes", "on")
+DEMO_MODE = (os.getenv("DEMO_MODE") or "true").strip().lower() in ("1", "true", "yes", "on")
+# DEMO-ONLY login, used only when DEMO_MODE is on and no ADMIN_PASSWORD is configured. Shown on the login screen.
+DEMO_USER, DEMO_PASSWORD = "demo", "astra-demo"
 WEB_DIR = Path(__file__).resolve().parent.parent / "web"
 COOKIE = "astra_session"
 SECURE_COOKIE = os.getenv("COOKIE_SECURE", "auto")   # auto = Secure when PUBLIC_BASE_URL is https
@@ -51,35 +53,51 @@ MAX_CSV_ROWS = 1000
 FORBIDDEN_CSV = {"aadhaar", "aadhar", "aadhaar_number", "uid", "uidai", "full_pan", "pan", "pan_number"}
 
 
+def demo_login_active() -> bool:
+    return DEMO_MODE and not os.getenv("ADMIN_PASSWORD")
+
+
+def _set_admin(db: Session, username: str, password: str, event: str) -> None:
+    """Make sure `username` is an active, unlocked admin with this password."""
+    u = db.query(User).filter(User.username == username).first()
+    if u is None:
+        db.add(User(username=username, password_hash=security.hash_password(password), role="admin"))
+        log_event(db, "system", "user.bootstrap", username)
+    elif not security.verify_password(password, u.password_hash) or not u.active or u.role != "admin" or u.locked_until:
+        u.password_hash = security.hash_password(password)
+        u.role, u.active, u.failed_logins, u.locked_until = "admin", True, 0, None
+        u.session_version += 1
+        log_event(db, "system", event, username)
+
+
 def bootstrap_admin(db: Session) -> None:
-    """First start: create an admin. Password from ADMIN_PASSWORD, else a random one written to a file."""
+    """Set up the login at every start.
+
+    * ADMIN_PASSWORD set: that is the admin login (ADMIN_USERNAME, default "admin").
+    * DEMO_MODE on and no ADMIN_PASSWORD: the demo-only login demo / astra-demo.
+    * DEMO_MODE off: ADMIN_PASSWORD is required and the demo login is disabled.
+    """
     username = os.getenv("ADMIN_USERNAME", "").strip() or "admin"
     password = os.getenv("ADMIN_PASSWORD", "")
-    if db.query(User).count():
-        # ADMIN_PASSWORD in .env always works for ADMIN_USERNAME: (re)set it, re-enable and unlock that admin.
-        if password:
-            u = db.query(User).filter(User.username == username).first()
-            if u is None:
-                db.add(User(username=username, password_hash=security.hash_password(password), role="admin"))
-                log_event(db, "system", "user.bootstrap", username)
-            elif not security.verify_password(password, u.password_hash) or not u.active or u.role != "admin":
-                u.password_hash = security.hash_password(password)
-                u.role, u.active, u.failed_logins, u.locked_until = "admin", True, 0, None
+    if not DEMO_MODE:
+        if not password:
+            raise RuntimeError("DEMO_MODE=false needs real credentials: set ADMIN_PASSWORD (and ADMIN_USERNAME).")
+        if password == DEMO_PASSWORD or security.password_problems(password):
+            raise RuntimeError("DEMO_MODE=false: ADMIN_PASSWORD must be at least 10 characters and not the demo password.")
+    if demo_login_active():
+        _set_admin(db, DEMO_USER, DEMO_PASSWORD, "user.demo_login_reset")
+        log.warning("DEMO MODE (not for production): login with %s / %s", DEMO_USER, DEMO_PASSWORD)
+    else:
+        # switch off any demo account left over from an earlier demo run
+        for u in db.query(User).filter(User.active.is_(True)).all():
+            if security.verify_password(DEMO_PASSWORD, u.password_hash):
+                u.active = False
                 u.session_version += 1
-                log_event(db, "system", "user.admin_password_from_env", username)
-            db.commit()
-        return
-    note = ""
-    if not password:
-        password = secrets.token_urlsafe(12)
-        path = security._data_dir() / "FIRST_ADMIN_PASSWORD.txt"
-        path.write_text(f"username: {username}\npassword: {password}\n"
-                        "Log in, create your own admin user, then delete this file.\n")
-        note = f" Password written to {path}"
-    db.add(User(username=username, password_hash=security.hash_password(password), role="admin"))
-    log_event(db, "system", "user.bootstrap", username)
+                log_event(db, "system", "user.demo_login_disabled", u.username)
+    if password:
+        db.flush()
+        _set_admin(db, username, password, "user.admin_password_from_env")
     db.commit()
-    log.warning("Created first admin user '%s'.%s", username, note)
 
 
 def system_warnings() -> list[str]:
@@ -169,8 +187,10 @@ def login(body: LoginIn, request: Request, response: Response, db: Session = Dep
     now = datetime.now(timezone.utc)
     if user and user.locked_until and user.locked_until.replace(tzinfo=timezone.utc) > now:
         raise HTTPException(429, "Too many failed attempts. Try again in 15 minutes.")
-    if not user or not user.active or not security.verify_password(body.password, user.password_hash):
-        if user:
+    demo_refused = not DEMO_MODE and body.password == DEMO_PASSWORD
+    if demo_refused or not user or not user.active or not security.verify_password(body.password, user.password_hash):
+        # the shared demo account is never locked, so a typo cannot lock everyone out of the demo
+        if user and not (demo_login_active() and user.username == DEMO_USER):
             user.failed_logins += 1
             if user.failed_logins >= 5:
                 user.locked_until = now + timedelta(minutes=15)
@@ -293,6 +313,7 @@ def config():
     return {
         "business_name": BUSINESS_NAME,
         "demo_mode": DEMO_MODE,
+        "demo_login": {"username": DEMO_USER, "password": DEMO_PASSWORD} if demo_login_active() else None,
         "provider": providers.status(),
         "sms": sms.status(),
         "telephony": telephony.status(),

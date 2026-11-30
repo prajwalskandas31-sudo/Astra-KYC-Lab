@@ -1,40 +1,44 @@
 # Astra Voice: KYC confirmation calls in the customer's own language
 
+## Run in 60 seconds
+
+```bash
+git clone https://github.com/prajwalskandas31-sudo/Astra-KYC-Lab.git
+cd Astra-KYC-Lab
+docker compose up
+```
+
+Open **http://localhost:3000** in **Chrome or Edge** and allow microphone access.
+
+**Demo login: `demo` / `astra-demo`** (demo mode only; also shown on the login screen)
+
+No API keys and no `.env` file are needed. Port 3000 busy? `PORT=3001 docker compose up` (PowerShell: `$env:PORT=3001; docker compose up`). The first start builds the image, so it takes a few minutes longer. No microphone? Type the answers on the call screen.
+
+**What it does:** Astra Voice runs KYC confirmation calls for small brokers, NBFCs and microfinance firms in Kannada, Hindi, Tamil, Telugu or English. It reads a privacy notice, takes recorded consent, checks identity (date of birth or PAN last 4, then an SMS code read-back), reads the KYC details back, and captures spoken corrections for staff to approve, leaving a tamper-evident call record. In this demo the "phone call" runs in the browser and the SMS code appears on screen. Theme: **Livelihoods and small business**. Astra **supports KYC; it does not replace SEBI in-person verification (IPV)** or official KYC.
+
+**Optional settings** (voice provider, real phone calls, SMS, security keys, CRM, costs) are environment variables, all listed in [`.env.example`](.env.example). A feature without its key stays off and says so; the app still runs.
+
 [![CI](https://github.com/prajwalskandas31-sudo/Astra-KYC-Lab/actions/workflows/ci.yml/badge.svg)](https://github.com/prajwalskandas31-sudo/Astra-KYC-Lab/actions/workflows/ci.yml)
 
 **Team Astra · Scaler × Wispr Flow "India Runs on Voice" · Theme: Livelihoods and small business**
 
 Small brokers, NBFCs and microfinance firms spend whole days phoning customers to confirm KYC details, take consent and chase corrections. Many of those customers have already submitted documents but can't finish app or video KYC: they use keypad phones, have no data, or aren't comfortable in English.
 
-**Astra Voice calls the customer in Kannada, Hindi, Tamil, Telugu or English.** It reads a privacy notice and takes recorded consent, checks identity (date of birth or PAN last 4, then an SMS code read-back), reads the KYC details back one at a time and captures spoken corrections for staff to approve. The business gets a tamper-evident, externally anchored call record. The customer only speaks: no app, typing or English needed.
-
-> Astra Voice is a recorded confirmation and follow-up layer. It **supports** verification and does **not** replace SEBI in-person verification (IPV) or official KYC.
-
 ---
 
-## Run it
-
-**One command** starts the backend, which also serves the frontend:
+## Run without Docker (developers)
 
 ```bash
 npm run dev          # or: start.bat (Windows) / ./start.sh (macOS, Linux)
 ```
 
-It creates `.venv`, installs the Python packages on first run, starts the server with auto-reload and opens **http://localhost:3000**. Needs Python 3.10+ and Node 18+. If port 3000 is taken by another program (for example the old `kyc-voice-lab` Next.js app), it picks the next free port and tells you.
+Needs Python 3.10+ and Node 18+. It creates `.venv`, installs packages, starts the server with auto-reload on http://localhost:3000 (or the next free port) and opens it. Other commands: `npm test` (132 tests), `npm run benchmark`.
 
-**First login:** user `admin`, password in `astra-voice/data/FIRST_ADMIN_PASSWORD.txt` (or set `ADMIN_PASSWORD` in `.env`). Create a named account for each staff member on **Admin**, then delete that file.
-
-Other commands: `npm test` (126 tests) · `npm run benchmark` (language-understanding benchmark) · `npm start` (no auto-reload).
-
-**Docker:** `docker compose up --build`, then `docker compose exec astra-voice cat /data/FIRST_ADMIN_PASSWORD.txt`.
-
-- Use **Chrome or Edge** and allow the microphone. Edge has natural Kannada, Hindi, Tamil and Telugu voices. No mic? Type the answers on the call screen.
-- Use `localhost`, not an IP address: browsers only allow the microphone on localhost or HTTPS.
-- Opened an HTML file directly, or through VS Code Live Server? The page redirects to the running app on :3000.
+**Logins:** with `ADMIN_PASSWORD` empty and demo mode on, use `demo` / `astra-demo`. Set `ADMIN_PASSWORD` to use your own admin login instead (the demo login is then switched off). With `DEMO_MODE=false`, real credentials are required and the demo login is refused. Browsers only allow the microphone on `localhost` or HTTPS.
 
 ## Try the demo (3 minutes)
 
-1. Log in, then click **Start call** for **Ramesh Kumar** (Kannada).
+1. Log in with `demo` / `astra-demo`, then click **Start call** for **Ramesh Kumar** (Kannada).
 2. Astra greets him, gives the safety line and the privacy notice (purpose, retention, grievance contact, "you can say stop at any time") and asks for consent. Say **"ಹೌದು"** (houdu).
 3. "Is anyone helping you on this call?" Say **"ಇಲ್ಲ"**, or **"ಹೌದು, ನನ್ನ ಮಗ"** to record an assisted call.
 4. Date of birth: **"12 June 1978"**, in any order or language (e.g. "ಹನ್ನೆರಡು ಜೂನ್ ಸಾವಿರದ ಒಂಬೈನೂರ ಎಪ್ಪತ್ತೆಂಟು", "बारह जून उन्नीस सौ अठहत्तर"). A wrong date gets the PAN fallback (**"4 8 2 1"**).
@@ -106,7 +110,7 @@ astra-voice/
   web/     index (customers) · call · record · review · metrics · admin · login
   tools/   benchmark_nlu.py (text) · phone_eval.py (phone audio)
   eval/    recording protocol + 200-clip manifest template
-  tests/   126 tests
+  tests/   132 tests
 scripts/dev.mjs   one-command launcher (npm run dev)
 docs/             BUSINESS_CASE.md · LANGUAGE_REVIEW.md · AUDIT_AND_PROGRESS.md
 ```

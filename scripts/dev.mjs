@@ -137,10 +137,9 @@ for (const sig of ["SIGINT", "SIGTERM"]) process.on(sig, () => server.kill(sig))
 
 await new Promise((r) => setTimeout(r, 1500)); // let uvicorn fail fast if the port cannot be bound
 if (!exited && await waitHealthy(`http://127.0.0.1:${PORT}/api/health`)) {
-  const pw = join(APP, "data", "FIRST_ADMIN_PASSWORD.txt");
   log(`Ready: http://localhost:${PORT}  (Ctrl+C to stop)`);
   if (env.ADMIN_PASSWORD) log(`Log in as "${env.ADMIN_USERNAME || "admin"}" with ADMIN_PASSWORD from .env`);
-  else if (existsSync(pw)) log(`First login: see ${pw}`);
+  else if (!/^(0|false|no|off)$/i.test(env.DEMO_MODE || "")) log("Demo login: demo / astra-demo (demo mode only)");
   if (!has("--no-open")) openBrowser(`http://localhost:${PORT}/`);
 } else {
   log("Server did not answer /api/health within 30 s; check the log above.");

@@ -205,3 +205,5 @@ tr.safety td:first-child { font-weight: 600; }
   .nav { order: 5; width: 100%; }
   .bar-row { grid-template-columns: 100px 1fr 32px; }
 }
+
+.demo-strip { background: var(--warn-soft); color: var(--warn); text-align: center; font-size: 13px; font-weight: 600; padding: 6px 16px; }

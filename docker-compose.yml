@@ -1,16 +1,69 @@
-# Run:  docker compose up --build   then open http://localhost:3000 in Chrome or Edge (allow the microphone).
-# Works with no .env file and no keys (demo mode). See .env.example for every option.
-# First login: docker compose exec astra-voice cat /data/FIRST_ADMIN_PASSWORD.txt  (or set ADMIN_PASSWORD)
+# Run:  docker compose up   then open http://localhost:3000 in Chrome or Edge (allow the microphone).
+# Works with no .env file and no API keys. Demo login: demo / astra-demo (demo mode only).
+# Every setting below is optional; see .env.example.
 services:
   astra-voice:
     build: ./astra-voice
     ports:
       - "${PORT:-3000}:3000"   # if 3000 is busy: PORT=3001 docker compose up
-    env_file:
-      - path: .env
-        required: false
     environment:
       DATABASE_PATH: /data/astra.db
+      BUSINESS_NAME: ${BUSINESS_NAME:-}
+      GRIEVANCE_CONTACT: ${GRIEVANCE_CONTACT:-}
+      RETENTION_DAYS: ${RETENTION_DAYS:-}
+      DEMO_MODE: ${DEMO_MODE:-}
+      ASTRA_DATA_KEY: ${ASTRA_DATA_KEY:-}
+      ADMIN_USERNAME: ${ADMIN_USERNAME:-}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
+      SESSION_TTL_SECONDS: ${SESSION_TTL_SECONDS:-}
+      COOKIE_SECURE: ${COOKIE_SECURE:-}
+      ANCHOR_LOG_PATH: ${ANCHOR_LOG_PATH:-}
+      ANCHOR_SIGNING_KEY: ${ANCHOR_SIGNING_KEY:-}
+      ANCHOR_WEBHOOK_URL: ${ANCHOR_WEBHOOK_URL:-}
+      VOICE_PROVIDER: ${VOICE_PROVIDER:-}
+      SARVAM_API_KEY: ${SARVAM_API_KEY:-}
+      SARVAM_BASE_URL: ${SARVAM_BASE_URL:-}
+      SARVAM_TTS_MODEL: ${SARVAM_TTS_MODEL:-}
+      SARVAM_TTS_SPEAKER: ${SARVAM_TTS_SPEAKER:-}
+      SARVAM_STT_MODEL: ${SARVAM_STT_MODEL:-}
+      SMS_CALL_CODE: ${SMS_CALL_CODE:-}
+      HELPER_CHECK: ${HELPER_CHECK:-}
+      SMS_PROVIDER: ${SMS_PROVIDER:-}
+      SMS_FROM: ${SMS_FROM:-}
+      DLT_ENTITY_ID: ${DLT_ENTITY_ID:-}
+      DLT_TEMPLATE_ID: ${DLT_TEMPLATE_ID:-}
+      TELEPHONY_PROVIDER: ${TELEPHONY_PROVIDER:-}
+      PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-}
+      TELEPHONY_FROM: ${TELEPHONY_FROM:-}
+      WEBHOOK_SECRET: ${WEBHOOK_SECRET:-}
+      TWILIO_ACCOUNT_SID: ${TWILIO_ACCOUNT_SID:-}
+      TWILIO_AUTH_TOKEN: ${TWILIO_AUTH_TOKEN:-}
+      PLIVO_AUTH_ID: ${PLIVO_AUTH_ID:-}
+      PLIVO_AUTH_TOKEN: ${PLIVO_AUTH_TOKEN:-}
+      EXOTEL_SID: ${EXOTEL_SID:-}
+      EXOTEL_API_KEY: ${EXOTEL_API_KEY:-}
+      EXOTEL_API_TOKEN: ${EXOTEL_API_TOKEN:-}
+      EXOTEL_SUBDOMAIN: ${EXOTEL_SUBDOMAIN:-}
+      EXOTEL_FLOW_URL: ${EXOTEL_FLOW_URL:-}
+      CALL_WINDOW: ${CALL_WINDOW:-}
+      CALL_LATER_MINUTES: ${CALL_LATER_MINUTES:-}
+      NO_ANSWER_RETRY_MINUTES: ${NO_ANSWER_RETRY_MINUTES:-}
+      MISSED_CALL_CALLBACK_MINUTES: ${MISSED_CALL_CALLBACK_MINUTES:-}
+      MAX_CALLBACK_ATTEMPTS: ${MAX_CALLBACK_ATTEMPTS:-}
+      CRM_WEBHOOK_URL: ${CRM_WEBHOOK_URL:-}
+      CRM_WEBHOOK_SECRET: ${CRM_WEBHOOK_SECRET:-}
+      COST_PER_HUMAN_CALL: ${COST_PER_HUMAN_CALL:-}
+      COST_TELEPHONY_PER_MIN: ${COST_TELEPHONY_PER_MIN:-}
+      COST_STT_PER_MIN: ${COST_STT_PER_MIN:-}
+      COST_TTS_PER_MIN: ${COST_TTS_PER_MIN:-}
+      COST_PER_SMS: ${COST_PER_SMS:-}
+      TELEPHONY_SILENCE_SECONDS: ${TELEPHONY_SILENCE_SECONDS:-}
+      SMS_TEMPLATE: ${SMS_TEMPLATE:-}
+      TWILIO_VOICE_EN: ${TWILIO_VOICE_EN:-}
+      TWILIO_VOICE_HI: ${TWILIO_VOICE_HI:-}
+      TWILIO_VOICE_KN: ${TWILIO_VOICE_KN:-}
+      TWILIO_VOICE_TA: ${TWILIO_VOICE_TA:-}
+      TWILIO_VOICE_TE: ${TWILIO_VOICE_TE:-}
     volumes:
       - astra-data:/data
     restart: unless-stopped

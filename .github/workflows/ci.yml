@@ -23,7 +23,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - run: test ! -f .env
-      - run: docker compose up --build -d
+      - run: docker compose up -d      # the judges' exact command (no --build, no .env)
       - name: Wait for the app
         run: |
           for i in $(seq 1 30); do curl -sf http://localhost:3000/api/health && break; sleep 2; done
@@ -32,17 +32,17 @@ jobs:
           test "$(curl -s -o /dev/null -w '%{http_code}' http://localhost:3000/api/customers)" = "401"   # login required
       - name: Run one call through the API (login, consent, helper, DOB, SMS code, read-back)
         run: |
-          docker compose exec -T astra-voice cat /data/FIRST_ADMIN_PASSWORD.txt > pw.txt
           python3 - <<'PY'
           import json, http.cookiejar, urllib.request as u
           B = "http://localhost:3000/api"
-          pw = [l.split(": ", 1)[1].strip() for l in open("pw.txt") if l.startswith("password")][0]
+          demo = json.load(u.urlopen(B + "/config"))["demo_login"]
+          assert demo == {"username": "demo", "password": "astra-demo"}, demo
           op = u.build_opener(u.HTTPCookieProcessor(http.cookiejar.CookieJar()))
           def req(p, b=None):
               r = u.Request(B + p, None if b is None else json.dumps(b).encode(),
                             {"Content-Type": "application/json", "X-Astra": "1"})
               return json.load(op.open(r))
-          req("/auth/login", {"username": "admin", "password": pw})
+          req("/auth/login", demo)
           custs = req("/customers")
           assert len(custs) >= 5
           c = next(x for x in custs if x["language"] == "en")
@@ -57,7 +57,9 @@ jobs:
           assert r["status"] == "Completed", r
           rec = req(f"/calls/{cid}")
           assert rec["audit"]["integrity"] == "intact and anchored", rec["audit"]
-          print("call completed and anchored")
+          for p in ["/reviews", "/metrics", "/admin/events", "/admin/anchors", "/users", "/callbacks", "/language-review", "/system/warnings"]:
+              req(p)
+          print("call completed and anchored; staff pages OK")
           PY
       - if: always()
         run: docker compose logs
