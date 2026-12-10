@@ -6,11 +6,12 @@ const $ = (id) => document.getElementById(id);
 const STEP_GROUP = {
   consent: "consent", helper_check: "consent", dob: "identity", pan: "identity", otp: "identity",
   confirm_name: "name", capture_name: "name", confirm_address: "address", capture_address: "address",
-  ended: "done",
+  menu: "menu", form_select: "form", form_fill: "fill", ended: "done",
 };
-const ORDER = ["consent", "identity", "name", "address", "done"];
+const KYC_ORDER = ["consent", "identity", "name", "address", "done"];
+let ORDER = param("flow") === "form" ? ["menu", "form", "fill", "done"] : KYC_ORDER;
 // Yes/no questions: a short pause means the customer has finished.
-const QUICK_STEPS = new Set(["consent", "helper_check", "confirm_name", "confirm_address", "confirm_correction"]);
+const QUICK_STEPS = new Set(["form_select", "consent", "helper_check", "confirm_name", "confirm_address", "confirm_correction"]);
 // What a person says while thinking about a reply. Spoken only when the server takes
 // longer than FILLER_AFTER_MS (in practice: a conversation-model turn), so Astra is never
 // silent for long. Needs the same native-speaker review as the other lines.
@@ -56,6 +57,82 @@ const MORE = {
   pa: ["ਕਾਲ ਬੰਦ ਕਰੋ", "ਬਾਅਦ ਵਿੱਚ ਕਾਲ ਕਰੋ", "ਹੌਲੀ ਬੋਲੋ", "ਹਾਂ, ਮੇਰਾ ਪੁੱਤ"],
   or: ["ବନ୍ଦ କରନ୍ତୁ", "ପରେ କଲ୍ କରନ୍ତୁ", "ଧୀରେ କୁହନ୍ତୁ", "ହଁ, ମୋ ପୁଅ"],
 };
+
+// ------------------------------------------------------------------ the customer calls us (?flow=form): form help or KYC
+let FORM_MODE = param("flow") === "form";
+const FORM_LANGS = ["en", "hi", "kn", "ta", "te"];
+const FORM_TRY = {
+  en: ["I need help", "Option 1 (form) or Option 2 (KYC)", "Form A", "Start", "Number 18", "Where do I sign?", "Next", "I don't have email", "Give me an example", "Number 9, then say 5000"],
+  hi: ["मुझे मदद चाहिए", "विकल्प एक", "फॉर्म ए", "शुरू", "नंबर अठारह", "हस्ताक्षर कहाँ करना है?", "आगे", "ईमेल नहीं है", "उदाहरण बताइए", "समझ नहीं आया"],
+  kn: ["ನನಗೆ ಸಹಾಯ ಬೇಕು", "ಆಯ್ಕೆ ಒಂದು", "ಫಾರ್ಮ್ ಎ", "ಶುರು", "ಸಂಖ್ಯೆ ಹದಿನೆಂಟು", "ಸಹಿ ಎಲ್ಲಿ?", "ಮುಂದೆ", "ಇಮೇಲ್ ಇಲ್ಲ", "ಉದಾಹರಣೆ ಹೇಳಿ", "ಅರ್ಥ ಆಗಲಿಲ್ಲ"],
+  ta: ["எனக்கு உதவி வேண்டும்", "விருப்பம் ஒன்று", "படிவம் ஏ", "ஆரம்பி", "எண் ஐந்து", "கையெழுத்து எங்கே?", "அடுத்து", "மின்னஞ்சல் இல்லை", "உதாரணம் சொல்லுங்கள்"],
+  te: ["నాకు సహాయం కావాలి", "ఆప్షన్ ఒకటి", "ఫారం ఎ", "మొదలు", "నంబర్ ఐదు", "సంతకం ఎక్కడ?", "తర్వాత", "ఈమెయిల్ లేదు", "ఉదాహరణ చెప్పండి"],
+};
+let forms = [];
+let kycSteps = "";
+
+function renderForm(p) {
+  if (!p) return;
+  $("formCard").hidden = false;
+  const form = forms.find((f) => f.id === p.form_id);
+  if (!form) {
+    $("formBoxes").innerHTML = `<p class="sub">Option 1: Astra asks which form the customer has: ${forms.map((f) => esc(f.code ? `Form ${f.code}` : f.title)).join(", ")}.</p>`;
+    return;
+  }
+  $("formTitle").textContent = `${form.code ? `Form ${form.code}: ` : ""}${form.title}`;
+  $("formPdf").hidden = false;
+  $("formPdf").href = `/api/forms/${encodeURIComponent(form.id)}/pdf`;
+  $("formBoxes").innerHTML = form.fields.map((f) => {
+    const state = f.n === p.cur ? "now" : p.skipped.includes(f.n) ? "skipped" : p.explained.includes(f.n) ? "done" : "";
+    return `<div class="form-box ${state}"><span class="n">${f.n}</span><span>${esc(f.label)}${f.options.length ? `<small>${f.options.map((o) => `(${esc(o.letter)}) ${esc(o.label)}`).join(" ")}</small>` : ""}</span>${state === "skipped" ? "<em>left blank</em>" : state === "done" ? "<em>✓</em>" : ""}</div>`;
+  }).join("");
+  // Scroll only the list, never the page.
+  const now = $("formBoxes").querySelector(".now");
+  if (now) $("formBoxes").scrollTop = now.offsetTop - $("formBoxes").clientHeight / 2;
+}
+
+// Option 2: a pop-up starts the KYC call. Resolves true on "Start KYC call", false on "Hang up".
+function confirmKyc() {
+  const popup = $("kycPopup");
+  $("kycPopupWho").textContent = customer.name;
+  setOrb("", "The customer chose KYC. Start the KYC call?");
+  return new Promise((resolve) => {
+    let chosen = false;
+    const close = (go) => { chosen = true; popup.close(); resolve(go); };
+    // Esc must not leave the call hanging; browsers force the pop-up shut on a second Esc, so reopen it.
+    popup.oncancel = (e) => e.preventDefault();
+    popup.onclose = () => { if (!chosen) popup.showModal(); };
+    $("kycPopupStart").onclick = () => close(true);
+    $("kycPopupEnd").onclick = () => close(false);
+    popup.showModal();
+  });
+}
+
+// The same call then goes on as a KYC call.
+function switchToKyc() {
+  FORM_MODE = false;
+  ORDER = KYC_ORDER;
+  $("formCard").hidden = true;
+  $("steps").innerHTML = kycSteps;
+  $("cheatTitle").textContent = "Demo cheat sheet: record on file and things to try";
+  $("hint").textContent = "KYC call. The customer only speaks, and can interrupt, say “stop”, “call me later” or “slowly” at any time.";
+  renderCheat();
+}
+
+async function initFormMode() {
+  kycSteps = $("steps").innerHTML;
+  document.querySelector("header .sub").textContent = "The customer calls Astra (simulated)";
+  document.querySelectorAll("#lang option").forEach((o) => { if (o.value !== "auto" && !FORM_LANGS.includes(o.value)) o.remove(); });
+  $("steps").innerHTML = ["1 · Form or KYC?", "2 · Which form", "3 · Box by box", "4 · Close"]
+    .map((t, i) => `<span data-s="${["menu", "form", "fill", "done"][i]}">${t}</span>`).join("");
+  $("hint").textContent = "The customer holds the paper form and writes on it. They say a box number, the name of a box, or “next”. Astra never asks for the answers.";
+  $("cheatTitle").textContent = "Demo cheat sheet: things to say";
+  forms = await api("/forms");
+  renderForm({ form_id: null });
+  if (!forms.length) {
+    banner('No form uploaded yet. An admin uploads the PDFs on the <a href="/forms.html">Forms page</a>.', "warn", "noforms");
+  }
+}
 
 let customer = null, cfg = null, voice = null, callId = null, detector = null;
 let active = false, ended = false, typedOnly = false, typedResolve = null;
@@ -151,9 +228,9 @@ async function getAnswer(reply, afterBargeIn = false) {
     setOrb("listening", "Waiting for the typed answer…");
     return typed;
   }
-  setOrb("listening", afterBargeIn ? "Astra stopped. Go ahead, I'm listening…" : "Listening… speak now");
+  setOrb("listening", afterBargeIn ? "Astra stopped. Go ahead, I'm listening…" : reply.form?.cur ? "Customer is writing… listening" : "Listening… speak now");
   const typedWins = typed.then((r) => { voice.cancelListening(); return r; });
-  const opts = { quick: QUICK_STEPS.has(reply.step) && !reply.digression, afterBargeIn };
+  const opts = { quick: QUICK_STEPS.has(reply.step) && !reply.digression, afterBargeIn, writing: Boolean(reply.form?.cur) };
   const spoken = voice.listen(reply.lang, reply.locale, (t) => { $("interim").textContent = t; }, opts)
     .catch((err) => {
       banner(MIC_HELP[err.message] || `Speech recognition error (${esc(err.message)}). Type the customer's answers below.`, "bad", "mic");
@@ -167,12 +244,18 @@ async function getAnswer(reply, afterBargeIn = false) {
 }
 
 async function runCall(reply) {
-  let group = "consent";
+  let group = ORDER[0];
   if (reply.lang_source) banner(`🌐 ${esc(reply.lang_source)}. The customer can switch by saying a language's name.`, "info", "lang-auto");
   while (!ended) {
+    if (FORM_MODE && !reply.form) {
+      if (!(await confirmKyc())) return hangUp();
+      switchToKyc();
+      group = "consent";
+    }
     const bubbleA = agentBubble(reply);
     voice.slow = Boolean(reply.slow);
     group = setStep(reply.step, group);
+    renderForm(reply.form);
     if (reply.step === "otp") showSms();
     warnIfNoNativeVoice(reply.lang);
     if (reply.barge_in === false && detector && detector.mode !== "off") {
@@ -219,6 +302,7 @@ async function runCall(reply) {
     }
     if (filler) await filler; // let "hmm, okay…" finish before the reply
     if (ended) return;
+    if (reply.private) bubble.children[1].textContent = "[private number said aloud, not stored]";
     if (reply.note) bubble.insertAdjacentHTML("beforeend", `<div class="note">→ ${esc(reply.note)}</div>`);
   }
 }
@@ -263,7 +347,7 @@ async function start() {
   }
   let reply;
   try {
-    reply = await api("/calls", { method: "POST", body: { customer_id: customer.id, language: $("lang").value } });
+    reply = await api("/calls", { method: "POST", body: { customer_id: customer.id, language: $("lang").value, flow: FORM_MODE ? "form" : "kyc" } });
   } catch (e) {
     banner(`Could not start the call: ${esc(e.message)}`, "bad", "start");
     $("start").disabled = $("lang").disabled = false;
@@ -292,6 +376,11 @@ async function hangUp() {
 }
 
 function renderCheat() {
+  if (FORM_MODE) {
+    $("cheatBody").innerHTML = `<ul style="margin:0;padding-left:18px">${(FORM_TRY[$("lang").value] || FORM_TRY.en).map((t) => `<li>“${esc(t)}”</li>`).join("")}
+      <li>Interrupt her with another number while she talks</li><li>Say an account number aloud: she refuses it and it is not stored</li><li>Stay quiet: she waits while you write</li></ul>`;
+    return;
+  }
   const t = TRY[$("lang").value] || TRY.en;
   const m = MORE[$("lang").value] || MORE.en;
   $("cheatBody").innerHTML = `
@@ -367,7 +456,7 @@ async function showSms() {
 async function phoneCall() {
   $("phone").disabled = true;
   try {
-    const r = await api("/calls", { method: "POST", body: { customer_id: customer.id, language: $("lang").value, channel: "phone" } });
+    const r = await api("/calls", { method: "POST", body: { customer_id: customer.id, language: $("lang").value, channel: "phone", flow: FORM_MODE ? "form" : "kyc" } });
     banner(`Dialling ${esc(customer.phone)} via ${esc(r.channel)}. The conversation runs on the phone; <a href="/record.html?id=${encodeURIComponent(r.call_id)}">open the live record</a>.`, "info", "phone");
   } catch (e) {
     banner(`Phone call failed: ${esc(e.message)}`, "bad", "phonefail");
@@ -395,8 +484,11 @@ async function phoneCall() {
     banner(MIC_HELP.unsupported, "warn", "unsupported");
     typedOnly = true;
   }
+  if (FORM_MODE) await initFormMode();
   const id = param("customer");
-  try {
+  if (FORM_MODE && !id) {
+    customer = { id: "guest", name: "Walk-in caller", phone: "Not in the customer list", language: "en" };
+  } else try {
     customer = await api(`/customers/${encodeURIComponent(id || "-")}`);
   } catch {
     $("who").textContent = "Customer not found";
@@ -407,6 +499,11 @@ async function phoneCall() {
   $("who").textContent = customer.name;
   $("num").textContent = customer.phone;
   $("avatar").textContent = customer.name.split(/\s+/).map((w) => w[0]).join("").slice(0, 2).toUpperCase();
-  $("lang").value = customer.language;
+  const want = param("lang") || customer.language;
+  $("lang").value = want;
+  if (!$("lang").value) { // form help: Marathi, Gujarati, Punjabi -> Hindi, others -> English (same as the server)
+    $("lang").value = ["mr", "gu", "pa"].includes(want) ? "hi" : "en";
+  }
+  if (FORM_MODE && customer.id === "guest") { $("phone").hidden = true; $("lang").querySelector('[value="auto"]').remove(); }
   renderCheat();
 })();

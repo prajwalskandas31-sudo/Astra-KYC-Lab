@@ -40,6 +40,7 @@ function renderRows(customers) {
       <td>${pill(c.status)}${corr}</td>
       <td style="text-align:right">
         ${canCall ? `<a class="btn small primary" href="/call.html?customer=${encodeURIComponent(c.id)}">${rec ? "Call again" : "Start call"}</a>` : ""}
+        ${canCall ? `<a class="btn small" href="/call.html?flow=form&customer=${encodeURIComponent(c.id)}" title="Simulate this customer calling Astra: form help or KYC">Customer calls in</a>` : ""}
         ${rec ? `<a class="btn small" href="/record.html?id=${encodeURIComponent(rec.id)}">Record</a>` : ""}
         ${me.role === "admin" ? `<button class="btn small danger" data-erase="${esc(c.id)}" data-name="${esc(c.name)}" title="Delete this customer and all their call records (right to erasure)">Erase</button>` : ""}
       </td>

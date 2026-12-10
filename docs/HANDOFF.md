@@ -56,6 +56,25 @@ npm run benchmark
 
 **Bug fixed along the way:** audit verification failed on every call, because the first line was hashed before the call had an ID.
 
+### Form-filling help (Dec 2026)
+
+Every incoming call starts with a greeting and "How can I help you?", then a menu: **option 1** form filling, **option 2** KYC (the normal KYC flow, with its full notice, consent and identity checks). On the call screen, option 2 opens a pop-up and the KYC part starts when **Start KYC call** is pressed; on a real phone call it continues straight away. Going on after "This call is recorded" counts as consent for form help; have this wording checked in the legal review.
+
+Form filling is a second flow on the same engine, next to KYC. An admin uploads a blank PDF with numbered boxes (**Forms** page). The customer holds the paper form, calls, and says a box number, a box name or "next". Astra explains in their language what to write. She never collects the answers: account, Aadhaar, phone or OTP numbers said aloud are refused and not stored.
+
+| Part | Where |
+|---|---|
+| Read the PDF into numbered boxes and choices | `server/forms.py` |
+| Conversation (subclass of `dialogue.Call`) | `server/form_agent.py` |
+| What Astra says for each kind of box | `server/form_prompts.py` |
+| Screens | `web/forms.html`, `web/call.html?flow=form` |
+| Customer dials in (Twilio / Plivo) | `POST /api/telephony/{kind}/inbound?key=WEBHOOK_SECRET` |
+| Tests | `tests/test_forms.py` |
+
+- **Languages:** English, Hindi, Kannada, Tamil, Telugu. Marathi, Gujarati and Punjabi callers get Hindi; Bengali, Odia and Malayalam callers get English. **None of the form lines have been checked by a native speaker.**
+- **PDF rules:** real text (not a scan), boxes numbered 1, 2, 3 in order, choices marked (a), (b), (c). An unknown label is marked "basic help only" on the Forms page; add its kind to `_KINDS` and an `h_<kind>` line.
+- **Not tested:** a live inbound phone call.
+
 ## 4. Not done yet: needs people, accounts or decisions
 
 These are the next steps, in priority order.

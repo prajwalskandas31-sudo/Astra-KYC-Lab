@@ -42,6 +42,17 @@ function fieldRow(label, f) {
     <td>${f.corrected_to ? `<strong>${esc(f.corrected_to)}</strong>` : "—"}</td></tr>`;
 }
 
+// Form-filling help: which boxes Astra explained. No identity check and no answers are collected.
+function formCard(f) {
+  const rows = (f.fields || []).filter((x) => f.explained.includes(x.n) || f.skipped.includes(x.n));
+  return `<section class="card" style="margin-bottom:16px">
+    <h2>${f.title ? `Form ${esc(f.code)}: ${esc(f.title)}` : "Form not chosen"}</h2>
+    <p class="sub">${f.explained.length} of ${(f.fields || []).length} boxes explained. The customer's answers are on the paper only.</p>
+    <div class="table-wrap"><table><thead><tr><th>Box</th><th>Label</th><th>Result</th></tr></thead>
+    <tbody>${rows.map((x) => `<tr><td class="num">${x.n}</td><td>${esc(x.label)}</td><td>${f.skipped.includes(x.n) ? "Left blank" : "Explained"}</td></tr>`).join("") || '<tr><td colspan="3">None</td></tr>'}</tbody></table></div>
+  </section>`;
+}
+
 function render(r) {
   const id = encodeURIComponent(r.call_id);
   return `
@@ -53,14 +64,14 @@ function render(r) {
       <span class="spacer"></span>
       <a class="btn" href="/api/calls/${id}/download?format=json">Download JSON</a>
       <a class="btn" href="/api/calls/${id}/download?format=txt">Download TXT</a>
-      <a class="btn primary" href="/call.html?customer=${encodeURIComponent(r.customer.id)}">Call again</a>
+      <a class="btn primary" href="/call.html?${r.form ? "flow=form&" : ""}${r.customer.id === "guest" ? "" : `customer=${encodeURIComponent(r.customer.id)}`}">Call again</a>
     </div>
 
     <div class="rec-grid" style="margin-top:16px">
       <div class="card"><div class="sub">Outcome</div><div class="big">${esc(r.status)}</div><div class="sub">${esc(r.ended_reason || "")}</div></div>
       <div class="card"><div class="sub">Consent</div><div class="big">${r.consent.given ? "Recorded" : "Not given"}</div><div class="sub">${r.consent.given ? esc(fmtTime(r.consent.at)) : ""}</div></div>
-      <div class="card"><div class="sub">Identity verification</div><div class="big">${esc(r.verification.result)}</div>
-        <div class="sub">${r.verification.dob_heard ? `DOB heard: ${esc(r.verification.dob_heard)}` : ""}${r.verification.pan_heard ? ` · PAN heard: ${esc(r.verification.pan_heard)}` : ""} · SMS code: ${esc(r.verification.sms_code)}</div></div>
+      ${r.form ? "" : `<div class="card"><div class="sub">Identity verification</div><div class="big">${esc(r.verification.result)}</div>
+        <div class="sub">${r.verification.dob_heard ? `DOB heard: ${esc(r.verification.dob_heard)}` : ""}${r.verification.pan_heard ? ` · PAN heard: ${esc(r.verification.pan_heard)}` : ""} · SMS code: ${esc(r.verification.sms_code)}</div></div>`}
       <div class="card"><div class="sub">Who was on the call</div><div class="big">${r.assisted ? "Customer + helper" : "Customer"}</div>
         <div class="sub">${r.assisted ? `Helper: ${esc(r.assisted.helper)} · answers must come from the customer` : "No helper reported"}${r.accessibility.slow_speech ? " · asked for slower speech" : ""}${r.redactions.length ? ` · ${esc(r.redactions.join(", "))} number masked` : ""}</div></div>
       <div class="card"><div class="sub">Timing</div><div class="big">${r.duration_seconds != null ? `${r.duration_seconds}s` : "—"}</div>
@@ -68,13 +79,13 @@ function render(r) {
     </div>
     ${auditCard(r.audit)}
 
-    <section class="card" style="margin-bottom:16px">
+    ${r.form ? formCard(r.form) : `<section class="card" style="margin-bottom:16px">
       <h2>KYC fields</h2>
       <div class="table-wrap"><table>
         <thead><tr><th>Field</th><th>On record</th><th>Result</th><th>Customer correction</th></tr></thead>
         <tbody>${fieldRow("Name", r.fields.name)}${fieldRow("Address", r.fields.address)}</tbody>
       </table></div>
-    </section>
+    </section>`}
 
     <section class="card">
       <h2>Transcript</h2>

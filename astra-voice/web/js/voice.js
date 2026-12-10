@@ -6,6 +6,7 @@ export const canRecognise = Boolean(SR);
 export const canSpeak = "speechSynthesis" in window;
 
 const NO_SPEECH_MS = 6000;    // nothing heard for this long -> "couldn't hear you"
+const WRITING_NO_SPEECH_MS = 20000; // form help: the customer is writing on paper, so stay quiet longer
 const AFTER_BARGE_NO_SPEECH_MS = 2500; // after Astra stopped for a "barge-in" that was only noise: carry on quickly
 // How long a pause means "the customer has finished". People expect a reply within
 // ~0.5-1 s; waiting longer is what makes a voice bot feel slow. Yes/no questions get
@@ -255,8 +256,9 @@ export class Voice {
     this.cancelled = false;
     const timing = {
       ...(opts.quick ? ENDPOINT.quick : ENDPOINT.normal),
-      noSpeech: opts.afterBargeIn ? AFTER_BARGE_NO_SPEECH_MS : NO_SPEECH_MS,
+      noSpeech: opts.afterBargeIn ? AFTER_BARGE_NO_SPEECH_MS : opts.writing ? WRITING_NO_SPEECH_MS : NO_SPEECH_MS,
     };
+    timing.max = MAX_ANSWER_MS + (opts.writing ? WRITING_NO_SPEECH_MS : 0);
     if (this.provider === "sarvam") {
       try { return await this._listenRecorded(lang, onInterim, timing); } catch (e) {
         if (e.message === "not-allowed" || e.message === "audio-capture") throw e;
@@ -339,7 +341,7 @@ export class Voice {
       };
 
       arm(timing.noSpeech);
-      hardCap = setTimeout(() => finish(heard ? answer() : { silence: true }), MAX_ANSWER_MS);
+      hardCap = setTimeout(() => finish(heard ? answer() : { silence: true }), timing.max);
       try { startOnce(); } catch { reject(new Error("start-failed")); }
     });
   }
@@ -384,7 +386,7 @@ export class Voice {
         if (rms > 0.02) { spoke = true; lastVoice = now; onInterim?.("Listening…"); }
         if (spoke && now - lastVoice > timing.final + 150) return stop(false);
         if (!spoke && now - started > timing.noSpeech) return stop(true);
-        if (now - started > MAX_ANSWER_MS) return stop(false);
+        if (now - started > timing.max) return stop(false);
         raf = requestAnimationFrame(tick);
       };
       rec.start();

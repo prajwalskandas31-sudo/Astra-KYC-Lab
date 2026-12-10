@@ -214,3 +214,24 @@ tr.safety td:first-child { font-weight: 600; }
   .nav { order: 5; width: 100%; }
   .bar-row { grid-template-columns: 100px 1fr 32px; }
 }
+
+/* ---- paper forms ---- */
+.form-card { margin-bottom: 14px; }
+.form-boxes { position: relative; max-height: 270px; overflow-y: auto; display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 6px; }
+.form-box { display: flex; align-items: center; gap: 8px; padding: 6px 10px; border: 1px solid var(--border); border-radius: 9px; font-size: 14px; }
+.form-box .n { flex: none; min-width: 26px; text-align: center; font-weight: 700; font-variant-numeric: tabular-nums; color: var(--muted); }
+.form-box small { display: block; color: var(--muted); }
+.form-box em { margin-left: auto; font-style: normal; font-size: 12px; color: var(--ok); white-space: nowrap; }
+.form-box.now { border-color: var(--brand); background: var(--brand-soft); box-shadow: 0 0 0 2px var(--brand); }
+.form-box.now .n { color: var(--brand); }
+.form-box.done { background: var(--ok-soft); }
+.form-box.skipped { opacity: .7; }
+.form-section { margin-top: 16px; }
+
+/* Pop-up on the call screen (option 2: start the KYC call) */
+.popup { width: min(420px, calc(100vw - 32px)); padding: 26px; border: 1px solid #4b4f86; border-radius: 18px; background: #14142e; color: #eef0ff; text-align: center; box-shadow: 0 24px 70px rgba(0, 0, 0, .55); }
+.popup::backdrop { background: rgba(5, 6, 20, .65); }
+.popup h2 { margin: 8px 0; color: inherit; }
+.popup p { margin: 0 0 18px; color: #c3c8ea; line-height: 1.5; }
+.popup-icon { font-size: 34px; }
+.popup .controls { display: flex; justify-content: center; gap: 10px; }

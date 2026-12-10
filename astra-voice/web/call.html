@@ -61,7 +61,7 @@
           <a class="btn primary" id="recordLink" href="#">View call record</a>
           <a class="btn" href="/">Dashboard</a>
         </div>
-        <p class="hint">The customer only speaks. They can talk over Astra at any time: she stops, listens, and picks up where she left off. They can say “stop”, “call me later” or “slowly” at any time.</p>
+        <p class="hint" id="hint">The customer only speaks. They can talk over Astra at any time: she stops, listens, and picks up where she left off. They can say “stop”, “call me later” or “slowly” at any time.</p>
       </section>
 
       <section>
@@ -72,6 +72,10 @@
           <span data-s="address">4 · Address</span>
           <span data-s="done">5 · Close</span>
         </div>
+        <section class="card form-card" id="formCard" hidden>
+          <div class="toolbar"><h2 id="formTitle" style="margin:0">Form on the customer's table</h2><span class="spacer"></span><a class="btn small" id="formPdf" target="_blank" rel="noopener" hidden>Open PDF</a></div>
+          <div class="form-boxes" id="formBoxes"></div>
+        </section>
         <div class="card">
           <div class="chat" id="chat" aria-live="polite"></div>
           <form class="typebox" id="typebox">
@@ -84,12 +88,22 @@
           <div id="smsBody"></div>
         </section>
         <details class="cheat card" id="cheat" style="margin-top:14px">
-          <summary>Demo cheat sheet: record on file and things to try</summary>
+          <summary id="cheatTitle">Demo cheat sheet: record on file and things to try</summary>
           <div id="cheatBody" style="margin-top:10px"></div>
         </details>
       </section>
     </div>
   </main>
+
+  <dialog class="popup" id="kycPopup" aria-labelledby="kycPopupTitle">
+    <div class="popup-icon" aria-hidden="true">📞</div>
+    <h2 id="kycPopupTitle">Start the KYC call?</h2>
+    <p><strong id="kycPopupWho"></strong> chose option 2, KYC. Astra will read the privacy notice, ask for consent and then check their identity.</p>
+    <div class="controls">
+      <button class="btn danger" id="kycPopupEnd">Hang up</button>
+      <button class="btn primary" id="kycPopupStart" autofocus>Start KYC call</button>
+    </div>
+  </dialog>
 
   <script type="module" src="/js/call.js"></script>
 </body>

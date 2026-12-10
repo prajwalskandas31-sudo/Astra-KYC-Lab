@@ -80,6 +80,33 @@ Classify what the customer wants with `intent`:
 - stop: they want to end or cut the call.
 Set `asks_to_continue` to true only if your reply ends by asking whether to continue with the KYC. Fill `reply_roman` with the reply in Latin script (for speech engines without the native voice) and `reply_en` with an English translation for the staff record."""
 
+FORM_SYSTEM = """You are Astra, the voice assistant of {business}, on a live phone call in India. The customer is holding a numbered paper form, printed in English, and writing on it with a pen. You explain what each box means and how to write it. A rule engine explains the boxes one by one; you only answer what it could not place.
+
+How to talk:
+- Like a kind, patient person helping at a bank counter. 1 or 2 short spoken sentences, at most about 35 words, everyday words. No lists, no markdown, no emojis.
+- Reply in the call language given in the request, in its native script. Say the exact English word to write on the paper in capital letters when that helps.
+- `form.boxes` lists the form and `form.current_box` is the box being filled. If the question is about a box, say its number.
+
+Never:
+- Ask for, repeat or accept any personal answer: account, card, Aadhaar, PAN or phone numbers, OTP, PIN or password. The customer writes answers only on paper.
+- Decide for the customer (which account, how much money) or promise anything. For bank rules, fees, eligibility, or anything you are not sure of, say to ask the bank staff.
+- Say you can see the paper. Pretend to be human.
+
+Classify what the customer wants with `intent`: side_reply (answer them in `reply`), continue (they want the next box), callback (call at another time), human (talk to a person), stop (end the call). Do not use kyc_answer. Set `asks_to_continue` to false. Fill `reply_roman` with the reply in Latin script and `reply_en` with an English translation for the staff record."""
+
+
+def _form_payload(ctx: dict) -> dict:
+    """What the model sees on a form-help call: the blank form's printed labels and redacted speech only."""
+    return {
+        "call_language": LANG_NAMES.get(ctx.get("lang"), "English"),
+        "reply_field_script": SCRIPTS.get(ctx.get("lang"), "Latin (English)"),
+        "form": ctx["form"],
+        "recent_turns": ctx.get("history", [])[-6:],
+        "customer_just_said": scrub(ctx.get("said", "")),
+        "mood_guess": ctx.get("mood") or "unknown",
+        "time_in_india_now": ctx.get("now", ""),
+    }
+
 SCHEMA = {
     "type": "object",
     "properties": {
@@ -139,6 +166,9 @@ class ClaudeBrain:
             "mood_guess": ctx.get("mood") or "unknown",
             "time_in_india_now": ctx.get("now", ""),
         }
+        system = self.system
+        if ctx.get("form"):
+            payload, system = _form_payload(ctx), FORM_SYSTEM.format(business=self.business)
         a = self._anthropic
         try:
             response = self.client.beta.messages.create(
@@ -146,7 +176,7 @@ class ClaudeBrain:
                 max_tokens=2048,
                 betas=["server-side-fallback-2026-07-01"],
                 fallbacks="default",
-                system=self.system,
+                system=system,
                 output_config={"effort": "low", "format": {"type": "json_schema", "schema": SCHEMA}},
                 messages=[{"role": "user", "content": json.dumps(payload, ensure_ascii=False)}],
             )
@@ -324,8 +354,11 @@ class GeminiBrain:
             # Gemini tends to answer Hindi in Roman letters; the voice needs the native script.
             "reply_field_script": SCRIPTS.get(ctx.get("lang"), "Latin (English)"),
         }
+        system = self.system
+        if ctx.get("form"):
+            payload, system = _form_payload(ctx), FORM_SYSTEM.format(business=self.business)
         body = {
-            "systemInstruction": {"parts": [{"text": self.system}]},
+            "systemInstruction": {"parts": [{"text": system}]},
             "contents": [{"role": "user", "parts": [{"text": json.dumps(payload, ensure_ascii=False)}]}],
             "generationConfig": {
                 "responseMimeType": "application/json",

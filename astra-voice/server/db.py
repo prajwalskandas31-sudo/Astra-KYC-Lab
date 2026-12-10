@@ -15,7 +15,7 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
-from sqlalchemy import (Boolean, Column, DateTime, ForeignKey, Integer, String, Text, TypeDecorator,
+from sqlalchemy import (Boolean, Column, DateTime, ForeignKey, Integer, LargeBinary, String, Text, TypeDecorator,
                         create_engine, inspect, text)
 from sqlalchemy.orm import DeclarativeBase, Session, relationship, sessionmaker
 
@@ -90,6 +90,7 @@ class Call(Base):
     channel_ref = Column(String, nullable=True)                     # provider call SID
     started_by = Column(String, nullable=True)                      # staff username
     anchored = Column(Boolean, nullable=False, default=False)
+    flow = Column(String, nullable=False, default="kyc")            # kyc | form (form-filling help)
     state_json = Column(Encrypted, nullable=False, default="{}")
     customer = relationship("Customer", back_populates="calls")
     turns = relationship("Turn", back_populates="call", order_by="Turn.seq", cascade="all, delete-orphan")
@@ -147,8 +148,42 @@ class Callback(Base):
     attempts = Column(Integer, nullable=False, default=0)
     last_error = Column(String, nullable=True)
     call_id = Column(String, nullable=True)
+    flow = Column(String, nullable=False, default="kyc")
     created_at = Column(DateTime(timezone=True), default=_now)
     customer = relationship("Customer", back_populates="callbacks")
+
+
+class Form(Base):
+    """A blank paper form (PDF) uploaded by an admin, and the numbered boxes read from it (forms.py).
+
+    Replaced forms stay as inactive rows, so old call records still know their box names."""
+    __tablename__ = "forms"
+    id = Column(String, primary_key=True, default=_id)
+    code = Column(String, nullable=False, default="")   # "A" in "FORM A"
+    title = Column(String, nullable=False)
+    filename = Column(String, nullable=False)
+    pdf = Column(LargeBinary, nullable=False)
+    fields_json = Column(Text, nullable=False)
+    active = Column(Boolean, nullable=False, default=True)
+    uploaded_by = Column(String, nullable=True)
+    created_at = Column(DateTime(timezone=True), default=_now)
+
+    def as_engine_dict(self) -> dict:
+        return {"id": self.id, "code": self.code, "title": self.title, "fields": json.loads(self.fields_json)}
+
+
+GUEST_ID = "guest"
+
+
+def guest(db: Session) -> Customer:
+    """Stand-in customer for form help to people who are not in the customer list. Nothing about them is stored."""
+    c = db.get(Customer, GUEST_ID)
+    if c is None:
+        c = Customer(id=GUEST_ID, name="Guest caller", phone="", language="en", date_of_birth="", pan_last4="", address="",
+                     purpose="Form help")
+        db.add(c)
+        db.flush()
+    return c
 
 
 class SmsLog(Base):
@@ -193,7 +228,9 @@ def _migrate() -> None:
         "turns": [("at_iso", "VARCHAR"), ("prev_hash", "VARCHAR"), ("hash", "VARCHAR"), ("kind", "VARCHAR")],
         "customers": [("phone_hash", "VARCHAR")],
         "calls": [("channel", "VARCHAR NOT NULL DEFAULT 'browser'"), ("channel_ref", "VARCHAR"),
-                  ("started_by", "VARCHAR"), ("anchored", "BOOLEAN NOT NULL DEFAULT 0")],
+                  ("started_by", "VARCHAR"), ("anchored", "BOOLEAN NOT NULL DEFAULT 0"),
+                  ("flow", "VARCHAR NOT NULL DEFAULT 'kyc'")],
+        "callbacks": [("flow", "VARCHAR NOT NULL DEFAULT 'kyc'")],
     }
     with engine.begin() as conn:
         for table, cols in add.items():

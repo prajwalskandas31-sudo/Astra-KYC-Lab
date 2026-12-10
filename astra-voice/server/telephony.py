@@ -50,6 +50,7 @@ for _l in list(TWILIO_VOICES):
     TWILIO_VOICES[_l] = os.getenv(f"TWILIO_VOICE_{_l.upper()}", TWILIO_VOICES[_l])
 
 GATHER_TIMEOUT = int(os.getenv("TELEPHONY_SILENCE_SECONDS") or "6")
+WRITING_TIMEOUT = 20   # form help: the customer is writing, so wait longer before speaking again
 
 
 def provider() -> str:
@@ -162,9 +163,10 @@ def _speak_twiml(text: str, lang: str, slow: bool, audio_url: str | None) -> str
 
 
 def response_xml(kind: str, say_text: str, lang: str, call_id: str, ended: bool,
-                 slow: bool = False, audio_url: str | None = None) -> str:
+                 slow: bool = False, audio_url: str | None = None, wait: int = 0) -> str:
     """TwiML (twilio) or Plivo XML: speak the line, then listen for speech (unless the call ended)."""
     p = kind
+    wait = wait or GATHER_TIMEOUT
     locale = SPEECH_LOCALES.get(lang, "en-IN")
     if p == "twilio":
         speak = _speak_twiml(say_text, lang, slow, audio_url)
@@ -172,7 +174,7 @@ def response_xml(kind: str, say_text: str, lang: str, call_id: str, ended: bool,
             return f'<?xml version="1.0" encoding="UTF-8"?><Response>{speak}<Hangup/></Response>'
         action = escape(webhook_url("turn", call_id))
         return ('<?xml version="1.0" encoding="UTF-8"?><Response>'
-                f'<Gather input="speech" language="{locale}" speechTimeout="auto" timeout="{GATHER_TIMEOUT}" '
+                f'<Gather input="speech" language="{locale}" speechTimeout="auto" timeout="{wait}" '
                 f'action="{action}" method="POST" actionOnEmptyResult="true">{speak}</Gather>'
                 f'<Redirect method="POST">{action}</Redirect></Response>')
     # plivo
@@ -183,7 +185,7 @@ def response_xml(kind: str, say_text: str, lang: str, call_id: str, ended: bool,
     action = escape(webhook_url("turn", call_id))
     return ('<?xml version="1.0" encoding="UTF-8"?><Response>'
             f'<GetInput action="{action}" method="POST" inputType="speech" language="{locale}" '
-            f'executionTimeout="{GATHER_TIMEOUT + 15}" speechEndTimeout="auto" redirect="true">{speak}</GetInput>'
+            f'executionTimeout="{wait + 15}" speechEndTimeout="auto" redirect="true">{speak}</GetInput>'
             f'<Redirect method="POST">{action}</Redirect></Response>')
 
 

@@ -87,6 +87,7 @@ export function param(name) {
 
 const NAV = [
   ["/", "Customers", "customers"],
+  ["/forms.html", "Forms", "customers"],
   ["/review.html", "Review queue", "review"],
   ["/metrics.html", "Metrics", "metrics"],
   ["/admin.html", "Admin", "audit"],

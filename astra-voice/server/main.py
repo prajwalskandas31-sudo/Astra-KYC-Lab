@@ -19,9 +19,9 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
-from . import anchors, audit, dialogue, jobs, llm, locality, metrics, nlu, providers, review, security, sms, telephony
+from . import anchors, audit, dialogue, form_agent, forms, jobs, llm, locality, metrics, nlu, providers, review, security, sms, telephony
 from .db import _id as _new_id
-from .db import Call, Callback, Customer, SessionLocal, SmsLog, StaffEvent, Turn, User, init_db, log_event, reset
+from .db import GUEST_ID, Call, Callback, Customer, Form as FormDoc, SessionLocal, guest, SmsLog, StaffEvent, Turn, User, init_db, log_event, reset
 from .prompts import LANG_NAMES, LANGS, REVIEW, SPEECH_LOCALES, review_sheet
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -312,7 +312,8 @@ def warnings(staff: Staff = Depends(current_staff)):
 
 # ------------------------------------------------------------------ customers
 def _customer_out(c: Customer) -> dict:
-    last = c.calls[0] if c.calls else None
+    kyc = [x for x in c.calls if (x.flow or "kyc") == "kyc"]
+    last = kyc[0] if kyc else None
     corrections = len(last.state.get("corrections", [])) if last else 0
     pending_cb = next((cb for cb in c.callbacks if cb.status == "scheduled"), None)
     sensitive = DEMO_MODE  # outside demo mode, staff screens never show DOB / PAN / full phone
@@ -325,13 +326,13 @@ def _customer_out(c: Customer) -> dict:
         "last_call": {"id": last.id, "status": last.status, "started_at": _iso(last.started_at),
                       "corrections": corrections} if last else None,
         "callback_due": _iso(pending_cb.due_at) if pending_cb else None,
-        "call_count": len(c.calls),
+        "call_count": len(kyc),
     }
 
 
 @app.get("/api/customers")
 def list_customers(staff: Staff = Depends(require("customers")), db: Session = Depends(get_db)):
-    return [_customer_out(c) for c in db.query(Customer).order_by(Customer.created_at).all()]
+    return [_customer_out(c) for c in db.query(Customer).filter(Customer.id != GUEST_ID).order_by(Customer.created_at).all()]
 
 
 @app.get("/api/customers/{customer_id}")
@@ -424,11 +425,65 @@ def demo_reset(staff: Staff = Depends(require("admin")), db: Session = Depends(g
     return {"ok": True}
 
 
+# ------------------------------------------------------------------ paper forms (form-filling help)
+def _form_out(f: FormDoc) -> dict:
+    return {**f.as_engine_dict(), "filename": f.filename, "active": f.active, "uploaded_by": f.uploaded_by, "created_at": _iso(f.created_at)}
+
+
+@app.get("/api/forms")
+def list_forms(staff: Staff = Depends(require("customers")), db: Session = Depends(get_db)):
+    return [_form_out(f) for f in db.query(FormDoc).filter(FormDoc.active.is_(True)).order_by(FormDoc.code, FormDoc.created_at).all()]
+
+
+@app.post("/api/forms/upload")
+def upload_form(file: UploadFile = File(...), staff: Staff = Depends(require("admin")), db: Session = Depends(get_db)):
+    data = file.file.read(forms.MAX_PDF_BYTES + 1)
+    if len(data) > forms.MAX_PDF_BYTES:
+        raise HTTPException(413, "The PDF is larger than 5 MB")
+    try:
+        parsed = forms.parse_pdf(data)
+    except forms.FormError as e:
+        raise HTTPException(400, str(e))
+    used = {f.code: f for f in db.query(FormDoc).filter(FormDoc.active.is_(True)).all()}
+    replaced = False
+    if parsed["code"] and parsed["code"] in used:   # a new version of Form A replaces the old one
+        used[parsed["code"]].active = False
+        replaced = True
+    f = FormDoc(code=parsed["code"], title=parsed["title"], filename=Path(file.filename or "form.pdf").name[:120], pdf=data,
+                fields_json=json.dumps(parsed["fields"], ensure_ascii=False), uploaded_by=staff.username)
+    db.add(f)
+    db.flush()
+    log_event(db, staff.username, "form.upload", f.id, f"{f.code} {f.title}, {len(parsed['fields'])} boxes")
+    db.commit()
+    return {**_form_out(f), "replaced": replaced}
+
+
+@app.delete("/api/forms/{form_id}")
+def remove_form(form_id: str, staff: Staff = Depends(require("admin")), db: Session = Depends(get_db)):
+    f = db.get(FormDoc, form_id)
+    if not f:
+        raise HTTPException(404, "Form not found")
+    f.active = False
+    log_event(db, staff.username, "form.remove", form_id, f.title)
+    db.commit()
+    return {"ok": True}
+
+
+@app.get("/api/forms/{form_id}/pdf")
+def form_pdf(form_id: str, staff: Staff = Depends(require("customers")), db: Session = Depends(get_db)):
+    f = db.get(FormDoc, form_id)
+    if not f:
+        raise HTTPException(404, "Form not found")
+    return Response(f.pdf, media_type="application/pdf",
+                    headers={"Content-Disposition": "inline", "X-Content-Type-Options": "nosniff"})
+
+
 # ------------------------------------------------------------------ calls
 class StartCall(BaseModel):
-    customer_id: str
+    customer_id: str = GUEST_ID
     language: str | None = None
     channel: str = "browser"   # browser | phone
+    flow: str = "kyc"          # kyc = we call the customer | form = the customer calls us (menu: form help or KYC)
 
 
 class TurnIn(BaseModel):
@@ -456,6 +511,8 @@ def _reply(call: Call, utt: dict, note: str | None = None) -> dict:
         "digression": bool((s.get("digression") or {}).get("active")),
         "barge_in": bool(s.get("barge_in_ok", True)),
         "lang_source": s.get("lang_source"),
+        "form": form_agent.progress(s) if s.get("flow") == "form" else None,
+        "private": bool(note and note.startswith("Private number")),   # the call screen hides what was said
     }
 
 
@@ -494,7 +551,10 @@ def _on_ended(db: Session, call: Call) -> None:
         except Exception as e:
             log.error("Could not anchor call %s: %s", call.id, e)
     source = STATUS_OK_FOR_CALLBACK.get(call.status)
-    if source:
+    if call.flow == "form":   # the customer called us: ring back only if they asked, and only a known number
+        if call.status == dialogue.STATUS_CALLBACK and call.customer_id != GUEST_ID:
+            jobs.schedule_callback(db, call.customer, source, flow="form")
+    elif source:
         jobs.schedule_callback(db, call.customer, source)
     payload = jobs.crm_payload(call, f"{os.getenv('PUBLIC_BASE_URL', '')}/record.html?id={call.id}")
     if os.getenv("CRM_WEBHOOK_URL"):
@@ -506,7 +566,8 @@ def _finish(db: Session, call: Call) -> None:
     call.status = s["status"]
     if s["ended"] and not call.ended_at:
         call.ended_at = datetime.now(timezone.utc)
-        call.customer.status = s["status"]
+        if call.flow != "form":
+            call.customer.status = s["status"]
         db.flush()
         _on_ended(db, call)
 
@@ -518,11 +579,25 @@ def _get_call(db: Session, call_id: str) -> Call:
     return call
 
 
-def new_call(db: Session, cust: Customer, channel: str, by: str, language: str | None = None) -> Call:
-    return _start(db, cust, channel, by, language)[0]
+def new_call(db: Session, cust: Customer, channel: str, by: str, language: str | None = None, flow: str = "kyc") -> Call:
+    return _start(db, cust, channel, by, language, flow)[0]
 
 
-def _start(db: Session, cust: Customer, channel: str, by: str, language: str | None = None) -> tuple[Call, dict]:
+def _engine_customer(call: Call) -> dict:
+    info = call.customer.as_engine_dict()
+    if call.customer_id == GUEST_ID:
+        info["name"] = ""   # greeted without a name
+    return info
+
+
+def _call_forms(db: Session, state: dict) -> list[dict]:
+    """Active forms, plus the one this call is about if an admin replaced it meanwhile."""
+    rows = db.query(FormDoc).filter((FormDoc.active.is_(True)) | (FormDoc.id == state.get("form_id"))).order_by(FormDoc.code, FormDoc.created_at).all()
+    return [f.as_engine_dict() for f in rows]
+
+
+def _start(db: Session, cust: Customer, channel: str, by: str, language: str | None = None,
+           flow: str = "kyc") -> tuple[Call, dict]:
     info = cust.as_engine_dict()
     want = language if (language in LANGS or language == AUTO) else cust.language
     if want == AUTO:   # "Auto (by location)": the language of the customer's area
@@ -530,12 +605,18 @@ def _start(db: Session, cust: Customer, channel: str, by: str, language: str | N
         info.update(lang_auto=True, lang_source=f"{LANG_NAMES[info['language']]}, chosen automatically {why}")
     else:
         info["language"] = want if want in LANGS else "en"
-    state, utt = dialogue.start(info, BUSINESS)
+    if flow == "form":
+        if cust.id == GUEST_ID:
+            info["name"] = ""
+        state, utt = form_agent.start(info, BUSINESS, _call_forms(db, {}))
+    else:
+        state, utt = dialogue.start(info, BUSINESS)
     # id must exist before the first turn is hashed (the default is only applied on flush)
-    call = Call(id=_new_id(), customer=cust, provider=providers.status()["active"], channel=channel, started_by=by)
+    call = Call(id=_new_id(), customer=cust, provider=providers.status()["active"], channel=channel, started_by=by,
+                flow=flow)
     call.state = state
     db.add(call)
-    _add_turn(call, "agent", utt["text"], utt["en"], state["lang"], state["step"])
+    _add_turn(call, "agent", utt["text"], utt["en"], state["lang"], state["step"], kind=flow)
     db.flush()
     return call, utt
 
@@ -559,14 +640,21 @@ def _otp_sender(db: Session, call: Call):
 
 @app.post("/api/calls")
 def start_call(body: StartCall, staff: Staff = Depends(require("calls")), db: Session = Depends(get_db)):
-    cust = db.get(Customer, body.customer_id)
+    if body.flow not in ("kyc", "form"):
+        raise HTTPException(400, "flow must be kyc or form")
+    if body.customer_id == GUEST_ID:
+        if body.flow != "form" or body.channel == "phone":
+            raise HTTPException(400, "Choose a customer for this call")
+        cust = guest(db)
+    else:
+        cust = db.get(Customer, body.customer_id)
     if not cust:
         raise HTTPException(404, "Customer not found")
     if body.channel == "phone":
         tst = telephony.status()
         if not tst["ready"]:
             raise HTTPException(400, "Phone calls are not configured (TELEPHONY_PROVIDER). Use the browser call.")
-        call = new_call(db, cust, tst["provider"], staff.username, body.language)
+        call = new_call(db, cust, tst["provider"], staff.username, body.language, body.flow)
         ok, ref = telephony.place_call(cust.phone, call.id)
         if not ok:
             st = call.state
@@ -579,7 +667,7 @@ def start_call(body: StartCall, staff: Staff = Depends(require("calls")), db: Se
         log_event(db, staff.username, "call.phone_started", call.id)
         db.commit()
         return {"call_id": call.id, "channel": call.channel, "status": call.status}
-    call, first = _start(db, cust, "browser", staff.username, body.language)
+    call, first = _start(db, cust, "browser", staff.username, body.language, body.flow)
     log_event(db, staff.username, "call.started", call.id)
     db.commit()
     return _reply(call, first)
@@ -592,6 +680,19 @@ def _process_turn(db: Session, call: Call, text: str, confidence: float | None, 
         raise HTTPException(409, "Call has already ended")
     lang_before, step_before = state["lang"], state["step"]
     raw = (text or "").strip()
+    if call.flow == "form":
+        heard, private = form_agent.safe_transcript(raw, state) if raw and not silence else ("(silence)", False)
+        state, utt, note = form_agent.handle(state, _engine_customer(call), BUSINESS, _call_forms(db, state), raw,
+                                             confidence, silence, interrupted_at, BRAIN)
+        if private:
+            state.setdefault("redactions", []).append("private")
+        _add_turn(call, "customer", heard, note, lang_before, step_before, confidence, kind=state["turn_kind"])
+        if state.get("flow") != "form":   # the customer chose option 2: from here on this is a KYC call
+            call.flow = "kyc"
+        _add_turn(call, "agent", utt["text"], utt["en"], state["lang"], state["step"], kind=call.flow)
+        call.state = state
+        _finish(db, call)
+        return utt, note
     state, utt, note = dialogue.handle(state, call.customer.as_engine_dict(), BUSINESS, raw, confidence, silence,
                                        otp_sender=_otp_sender(db, call), interrupted_at=interrupted_at,
                                        model=BRAIN)
@@ -624,6 +725,10 @@ def call_turn(call_id: str, body: TurnIn, staff: Staff = Depends(require("calls"
 def _hangup(db: Session, call: Call, reason: str = "Call ended before completion; retry later") -> None:
     state = call.state
     if not state.get("ended"):
+        if call.flow == "form" and state.get("explained"):   # they got help and hung up: normal
+            state.update(ended=True, status=dialogue.STATUS_COMPLETED, step="ended", ended_reason="Customer hung up after getting form help")
+            call.state = state
+            return _finish(db, call)
         state.update(ended=True, status=dialogue.STATUS_NO_ANSWER, step="ended", ended_reason=reason)
         call.state = state
         _finish(db, call)
@@ -646,7 +751,7 @@ def call_sms(call_id: str, staff: Staff = Depends(require("calls")), db: Session
             for m in db.query(SmsLog).filter(SmsLog.call_id == call_id).order_by(SmsLog.id).all()]
 
 
-def _record(call: Call) -> dict:
+def _record(db: Session, call: Call) -> dict:
     s, c = call.state, call.customer
     dur = None
     if call.ended_at and call.started_at:
@@ -672,11 +777,17 @@ def _record(call: Call) -> dict:
     else:
         integrity = "in progress"
 
+    form = None
+    if call.flow == "form":
+        doc = db.get(FormDoc, s.get("form_id") or "")
+        form = {**form_agent.progress(s), **({k: v for k, v in doc.as_engine_dict().items() if k != "id"} if doc else {})}
     return {
         "call_id": call.id,
+        "flow": call.flow or "kyc",
+        "form": form,
         "business": BUSINESS_NAME,
         "customer": {"id": c.id, "name": c.name, "phone": security.mask_phone(c.phone), "language": c.language,
-                     "purpose": c.purpose},
+                     "purpose": "Form help" if call.flow == "form" else c.purpose},
         "status": call.status,
         "ended_reason": s.get("ended_reason"),
         "started_at": _iso(call.started_at),
@@ -703,19 +814,20 @@ def _record(call: Call) -> dict:
                         "model_turns": s.get("model_turns", 0)},
         "moods": s.get("moods", []),
         "audit": {**chain, "anchor": anchor, "integrity": integrity},
-        "disclaimer": "Recorded confirmation and follow-up layer. Does not replace SEBI in-person verification (IPV) or official KYC.",
+        "disclaimer": "Form-filling help. Astra explains the boxes; the customer writes the answers on paper and they are not collected."
+        if call.flow == "form" else "Recorded confirmation and follow-up layer. Does not replace SEBI in-person verification (IPV) or official KYC.",
     }
 
 
 @app.get("/api/calls/{call_id}")
 def get_call(call_id: str, staff: Staff = Depends(require("records")), db: Session = Depends(get_db)):
-    return _record(_get_call(db, call_id))
+    return _record(db, _get_call(db, call_id))
 
 
 @app.get("/api/calls/{call_id}/download")
 def download_call(call_id: str, format: str = "json", staff: Staff = Depends(require("records")),
                   db: Session = Depends(get_db)):
-    rec = _record(_get_call(db, call_id))
+    rec = _record(db, _get_call(db, call_id))
     log_event(db, staff.username, "record.download", call_id, format)
     db.commit()
     name = f"astra-call-{call_id}"
@@ -734,6 +846,10 @@ def download_call(call_id: str, format: str = "json", staff: Staff = Depends(req
             f"Audit: {rec['audit']['integrity']} (head {rec['audit'].get('head')})",
             "", "Transcript:",
         ]
+        if rec["form"]:   # a form-help call has no identity check or KYC fields
+            f = rec["form"]
+            lines = lines[:6] + [f"Form: {f.get('code', '')} {f.get('title', 'not chosen')}",
+                                 f"Boxes explained: {', '.join(map(str, f['explained'])) or 'none'}"] + lines[-3:]
         for t in rec["transcript"]:
             who = "AGENT" if t["speaker"] == "agent" else "CUSTOMER"
             lines.append(f"[{t['at']}] {who} ({t['lang']}): {t['text']}")
@@ -812,7 +928,7 @@ def get_metrics(staff: Staff = Depends(require("metrics")), db: Session = Depend
     for m in db.query(SmsLog).all():
         sms_by_call[m.call_id] = sms_by_call.get(m.call_id, 0) + 1
     costs = []
-    for call in db.query(Call).all():
+    for call in db.query(Call).filter(Call.flow != "form").all():
         cust_turns = [t for t in call.turns if t.speaker == "customer"]
         dur = None
         if call.ended_at and call.started_at:
@@ -830,6 +946,8 @@ def get_metrics(staff: Staff = Depends(require("metrics")), db: Session = Depend
     out["callbacks"] = {s: db.query(Callback).filter(Callback.status == s).count()
                         for s in ("scheduled", "done", "failed", "cancelled")}
     out["anchors"] = anchors.verify_log()
+    helped = [c.state for c in db.query(Call).filter(Call.flow == "form").all()]
+    out["form_help"] = {"calls": len(helped), "boxes_explained": sum(len(s.get("explained", [])) for s in helped)}
     return out
 
 
@@ -939,6 +1057,28 @@ async def tel_answer(kind: str, request: Request, call_id: str, t: str = "", db:
                     media_type="application/xml")
 
 
+@app.post("/api/telephony/{kind}/inbound")
+async def tel_inbound(kind: str, request: Request, key: str = "", db: Session = Depends(get_db)):
+    """A customer dials our number: Astra greets them and offers form help or KYC. Point the number's voice webhook here (?key=WEBHOOK_SECRET)."""
+    if kind not in ("twilio", "plivo") or kind != telephony.provider() or not telephony.status()["ready"]:
+        raise HTTPException(404, "Phone calls are not configured for this provider")
+    secret = os.getenv("WEBHOOK_SECRET", "")
+    if not secret or not secrets.compare_digest(key, secret):
+        raise HTTPException(403, "Bad webhook key")
+    form = await _form(request)
+    if kind == "twilio":
+        url = f"{telephony.base_url()}{request.url.path}?{request.url.query}"
+        if not telephony.twilio_signature_ok(url, form, request.headers.get("x-twilio-signature", "")):
+            raise HTTPException(403, "Bad Twilio signature")
+    caller = form.get("From", "")
+    cust = db.query(Customer).filter(Customer.phone_hash == security.phone_index(caller)).first() if caller else None
+    call, first = _start(db, cust or guest(db), kind, "inbound", flow="form")
+    call.channel_ref = form.get("CallSid") or form.get("CallUUID")
+    log_event(db, "telephony", "call.inbound", call.id)
+    db.commit()
+    return Response(telephony.response_xml(kind, first["text"], call.state["lang"], call.id, False), media_type="application/xml")
+
+
 @app.post("/api/telephony/{kind}/turn")
 async def tel_turn(kind: str, request: Request, call_id: str, t: str = "", db: Session = Depends(get_db)):
     form = await _form(request)
@@ -951,7 +1091,8 @@ async def tel_turn(kind: str, request: Request, call_id: str, t: str = "", db: S
     utt, _ = await asyncio.to_thread(_process_turn, db, call, text, conf, not text)
     db.commit()
     s = call.state
-    return Response(telephony.response_xml(kind, utt["text"], s["lang"], call.id, s["ended"], bool(s.get("slow"))),
+    return Response(telephony.response_xml(kind, utt["text"], s["lang"], call.id, s["ended"], bool(s.get("slow")),
+                                           wait=telephony.WRITING_TIMEOUT if s.get("cur") else 0),
                     media_type="application/xml")
 
 
