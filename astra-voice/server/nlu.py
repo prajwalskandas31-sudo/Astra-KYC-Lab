@@ -1,4 +1,5 @@
-"""Rule-based understanding for Kannada, Hindi, Tamil, Telugu, English and code-mixed speech.
+"""Rule-based understanding for Kannada, Hindi, Tamil, Telugu, English, code-mixed speech, and
+the languages in langs/ (Marathi, Bengali, Gujarati, Malayalam, Punjabi, Odia).
 
 No model and no key needed. Everything works on the text the speech recogniser
 gives back, which may be native script (ಹೌದು, हाँ), romanised (houdu, haan) or a
@@ -7,25 +8,76 @@ mix ("haan, 21 MG Road").
 
 import re
 
+from . import langs as _langs
 from . import numbers_indic as _ni
 
 KN_RANGE = ("ಀ", "೿")
 DEVA_RANGE = ("ऀ", "ॿ")
 TA_RANGE = ("஀", "௿")
 TE_RANGE = ("ఀ", "౿")
-_INDIC_DIGITS = str.maketrans("೦೧೨೩೪೫೬೭೮೯०१२३४५६७८९௦௧௨௩௪௫௬௭௮௯౦౧౨౩౪౫౬౭౮౯",
-                              "0123456789012345678901234567890123456789")
+BN_RANGE = ("\u0980", "\u09ff")
+PA_RANGE = ("\u0a00", "\u0a7f")
+GU_RANGE = ("\u0a80", "\u0aff")
+OR_RANGE = ("\u0b00", "\u0b7f")
+ML_RANGE = ("\u0d00", "\u0d7f")
+_SCRIPT_RANGES = {"kn": KN_RANGE, "hi": DEVA_RANGE, "ta": TA_RANGE, "te": TE_RANGE,
+                  "bn": BN_RANGE, "pa": PA_RANGE, "gu": GU_RANGE, "or": OR_RANGE, "ml": ML_RANGE}
+_ALL_RANGES = tuple(_SCRIPT_RANGES.values())
+# Kannada, Devanagari, Tamil, Telugu, Bengali, Gurmukhi, Gujarati, Odia, Malayalam digits -> 0-9
+_INDIC_DIGITS = str.maketrans("".join(chr(z + d) for z in (0x0CE6, 0x0966, 0x0BE6, 0x0C66, 0x09E6, 0x0A66, 0x0AE6, 0x0B66, 0x0D66)
+                                      for d in range(10)), "0123456789" * 9)
+# Bengali / Gurmukhi / Gujarati / Odia: drop the nukta (ਫ਼ = ਫ), as recognisers write it either way.
+# (Devanagari is left alone: the Hindi word lists already spell both forms.)
+_FOLD = {k: v for k, v in str.maketrans(_langs._table._DROP).items() if not 0x0900 <= k <= 0x097F}
+# Malayalam chillu letters in the old ZWJ spelling (ന്‍) -> atomic form (ൻ), before ZWJ is dropped.
+_ML_CHILLU = (("ണ്\u200d", "ൺ"), ("ന്\u200d", "ൻ"), ("ര്\u200d", "ർ"), ("ല്\u200d", "ൽ"), ("ള്\u200d", "ൾ"), ("ക്\u200d", "ൿ"))
 _SPLIT = re.compile(r"[\s,.;:!?।|\"'()\[\]/\\\-–—]+")
 
 
 def normalise(text: str) -> str:
-    text = (text or "").translate(_INDIC_DIGITS).replace("‌", "").replace("‍", "")
+    text = (text or "").translate(_INDIC_DIGITS)
+    if "\u200d" in text:
+        for old, new in _ML_CHILLU:
+            text = text.replace(old, new)
+    text = text.replace("‌", "").replace("‍", "").translate(_FOLD)
     return text.strip().lower()
+
+
+# English words that speech recognisers write in Indic script when people mix
+# languages ("ಡೀಟೇಲ್ಸ್ ಬೇಕು", "कॉल कट करो", "ಡು ಯು ವಾಂಟ್"). Mapped back to English so
+# every rule below understands everyday code-mixed speech.
+LOANS = {
+    # Kannada script
+    "ಕಾಲ್": "call", "ಡೀಟೇಲ್ಸ್": "details", "ಡಿಟೇಲ್ಸ್": "details", "ಡೀಟೈಲ್ಸ್": "details", "ಡಿಟೈಲ್ಸ್": "details",
+    "ಡು": "do", "ಯು": "you", "ವಾಂಟ್": "want", "ಓಕೆ": "ok", "ಯೆಸ್": "yes", "ನೋ": "no", "ಕೆವೈಸಿ": "kyc",
+    "ಎಸ್ಎಂಎಸ್": "sms", "ಮೆಸೇಜ್": "message", "ಕೋಡ್": "code", "ಫ್ರಾಡ್": "fraud", "ಟೈಮ್": "time",
+    "ಬ್ಯಾಂಕ್": "bank", "ಲೇಟರ್": "later", "ಬ್ಯುಸಿ": "busy", "ಬಿಜಿ": "busy", "ವೇಟ್": "wait", "ಪ್ಲೀಸ್": "please",
+    "ಹಲೋ": "hello", "ಕಟ್": "cut", "ಥ್ಯಾಂಕ್ಸ್": "thanks", "ಥ್ಯಾಂಕ್ಯೂ": "thanks", "ಫೋನ್": "phone",
+    "ನಂಬರ್": "number", "ಡೇಟಾ": "data", "ಆಫೀಸ್": "office", "ಬ್ರಾಂಚ್": "branch", "ವಾಟ್": "what", "ವೈ": "why",
+    "ಹೌ": "how", "ಆರ್": "are", "ರೋಬೋ": "robot", "ಡಿಸ್ಕನೆಕ್ಟ್": "disconnect", "ಕಂಟಿನ್ಯೂ": "continue",
+    # Devanagari
+    "कॉल": "call", "काल": "call", "डिटेल्स": "details", "डीटेल्स": "details", "डिटेल": "details", "ओके": "ok",
+    "यस": "yes", "यैस": "yes", "नो": "no", "केवाईसी": "kyc", "मैसेज": "message", "कोड": "code", "फ्रॉड": "fraud",
+    "टाइम": "time", "बैंक": "bank", "लेटर": "later", "बिज़ी": "busy", "बिजी": "busy", "वेट": "wait",
+    "सॉरी": "sorry", "प्लीज़": "please", "प्लीज": "please", "कट": "cut", "थैंक्स": "thanks", "थैंक्यू": "thanks",
+    "फ़ोन": "phone", "फोन": "phone", "नंबर": "number", "डेटा": "data", "ब्रांच": "branch", "ऑफिस": "office",
+    "कंटिन्यू": "continue",
+    # Tamil script
+    "கால்": "call", "டீடெயில்ஸ்": "details", "டீடைல்ஸ்": "details", "ஓகே": "ok", "எஸ்": "yes", "நோ": "no",
+    "மெசேஜ்": "message", "கோட்": "code", "ஃப்ராட்": "fraud", "டைம்": "time", "பேங்க்": "bank", "பிஸி": "busy",
+    "வெயிட்": "wait", "சாரி": "sorry", "ப்ளீஸ்": "please", "கட்": "cut", "தேங்க்ஸ்": "thanks", "போன்": "phone",
+    "நம்பர்": "number", "டேட்டா": "data", "பிராஞ்ச்": "branch", "கண்டினியூ": "continue",
+    # Telugu script
+    "కాల్": "call", "డీటెయిల్స్": "details", "డిటైల్స్": "details", "ఓకే": "ok", "యెస్": "yes", "నో": "no",
+    "మెసేజ్": "message", "కోడ్": "code", "ఫ్రాడ్": "fraud", "టైమ్": "time", "బ్యాంక్": "bank", "బిజీ": "busy",
+    "వెయిట్": "wait", "సారీ": "sorry", "ప్లీజ్": "please", "కట్": "cut", "థ్యాంక్స్": "thanks", "ఫోన్": "phone",
+    "నంబర్": "number", "డేటా": "data", "బ్రాంచ్": "branch", "కంటిన్యూ": "continue",
+}
 
 
 def tokens(text: str) -> list[str]:
     t = normalise(text).replace("’", "'")
-    return [w.strip("'") for w in _SPLIT.split(t) if w.strip("'")]
+    return [LOANS.get(w, w) for w in (w.strip("'") for w in _SPLIT.split(t)) if w]
 
 
 def _in(tok: str, rng: tuple[str, str]) -> bool:
@@ -37,7 +89,7 @@ def _is_kn(tok: str) -> bool:
 
 
 def _is_indic(tok: str) -> bool:
-    return any(_in(tok, r) for r in (KN_RANGE, DEVA_RANGE, TA_RANGE, TE_RANGE))
+    return any(_in(tok, r) for r in _ALL_RANGES)
 
 
 # ---------------------------------------------------------------- yes / no
@@ -74,7 +126,9 @@ def _is_no(tok: str) -> bool:
     # Kannada / Tamil negation is usually a suffix: ಸರಿಯಿಲ್ಲ, ಗೊತ್ತಿಲ್ಲ, சரியில்லை
     if _is_kn(tok) and tok not in _KN_ALL and tok.endswith("ಿಲ್ಲ"):
         return True
-    return _in(tok, TA_RANGE) and tok.endswith(("ில்லை", "ில்ல"))
+    if _in(tok, TA_RANGE) and tok.endswith(("ில்லை", "ில்ல")):
+        return True
+    return _in(tok, ML_RANGE) and tok.endswith(_NO_SUFFIX_ML)   # അറിയില്ല, ശരിയല്ല
 
 
 def yes_no(text: str) -> str | None:
@@ -82,7 +136,8 @@ def yes_no(text: str) -> str | None:
     toks = tokens(text)
     if any(_is_no(t) for t in toks):
         return "no"
-    if any(t in YES for t in toks):
+    yes = YES | _langs.scoped_now("yes")      # Marathi "हो" = yes only on a Marathi call
+    if any(t in yes for t in toks):
         return "yes"
     return None
 
@@ -167,21 +222,33 @@ def requested_lang(text: str) -> str | None:
     return None
 
 
-def detect_lang(text: str) -> str | None:
-    """Best guess of the language a reply is in, or None if unsure."""
+_HI_DEVA_MARKERS = {"है", "हैं", "नहीं", "नही", "मेरा", "मेरी", "मेरे", "मुझे", "आप", "आपका", "आपको", "क्या",
+                    "था", "थी", "रहा", "रही", "में", "और", "को", "से", "कीजिए", "बोलिए", "हूँ", "हूं"}
+
+
+def _deva_lang(toks: list[str], current: str | None) -> str:
+    """Hindi or Marathi? Both use Devanagari, so decide by everyday marker words."""
+    hi = sum(t in _HI_DEVA_MARKERS for t in toks)
+    mr = sum(t in _MR_DEVA_MARKERS for t in toks)
+    if mr > hi:
+        return "mr"
+    if hi > mr:
+        return "hi"
+    return current if current in ("hi", "mr") else "hi"
+
+
+def detect_lang(text: str, current: str | None = None) -> str | None:
+    """Best guess of the language a reply is in, or None if unsure.
+
+    `current` is the call's language, used to break a Hindi/Marathi tie.
+    """
     t = normalise(text)
-    counts = {
-        "kn": sum(KN_RANGE[0] <= c <= KN_RANGE[1] for c in t),
-        "hi": sum(DEVA_RANGE[0] <= c <= DEVA_RANGE[1] for c in t),
-        "ta": sum(TA_RANGE[0] <= c <= TA_RANGE[1] for c in t),
-        "te": sum(TE_RANGE[0] <= c <= TE_RANGE[1] for c in t),
-    }
+    counts = {lang: sum(rng[0] <= c <= rng[1] for c in t) for lang, rng in _SCRIPT_RANGES.items()}
     best = max(counts, key=counts.get)
     if counts[best] >= 2:
-        return best
+        return _deva_lang(tokens(t), current) if best == "hi" else best
     toks = tokens(t)
-    hints = {"kn": _KN_HINTS, "hi": _HI_HINTS, "ta": _TA_HINTS, "te": _TE_HINTS}
-    scores = {lang: sum(tok in words for tok in toks) for lang, words in hints.items()}
+    scores = {lang: sum(tok in words for tok in toks) for lang, words in _HINTS.items()}
     top = max(scores, key=scores.get)
     if scores[top] and list(scores.values()).count(scores[top]) == 1:
         return top
@@ -470,11 +537,16 @@ _STOP = {
     "ನಿಲ್ಲಿಸಿ", "ನಿಲ್ಲಿಸು", "ಸಾಕು", "nillisi", "saaku", "saku",
     "நிறுத்து", "நிறுத்துங்க", "நிறுத்துங்கள்", "போதும்", "niruthu", "nirutthunga", "podhum",
     "ఆపండి", "ఆపు", "చాలు", "aapandi", "aapu", "chaalu",
+    # "cut the call / put the phone down" in everyday speech
+    "cut", "disconnect", "kaat", "काट", "काटो", "काटिए", "rakh", "रख", "rakho", "रखो", "rakhiye", "रखिए",
+    "ಇಡ್ತೀನಿ", "idtini", "ವಯ್ಯಿ", "வையுங்க", "வைங்க", "vaiyunga", "పెట్టేయండి", "పెట్టేస్తా", "petteyandi",
 }
 _STOP_OK = _STOP | {
     "call", "this", "it", "please", "now", "up", "the", "just", "i", "want", "to", "you", "can", "ji", "jee",
     "karo", "kijiye", "kar", "do", "कीजिए", "करो", "करें", "कर", "दो", "यह", "ये", "कॉल", "yeh", "ye",
     "ಕರೆ", "ಮಾಡಿ", "ಈ", "kare", "ee", "கால்", "இந்த", "inda", "ఈ", "కాల్", "చేయండి",
+    "phone", "de", "दे", "दो", "ok", "okay", "sari", "ಸರಿ", "theek", "ठीक", "hai", "है", "ನಾನು", "naanu",
+    "பண்ணுங்க", "pannunga", "பண்ணு", "cheyandi", "నేను", "nenu", "ab", "अब", "ಈಗ", "eega",
 }
 
 
@@ -487,7 +559,7 @@ def wants_stop(text: str) -> bool:
     toks = tokens(text)
     if not toks or len(toks) > 6 or not any(t in _STOP for t in toks):
         return False
-    if toks[0] in ("end", "hang", "band") and len(toks) == 1:
+    if toks[0] in ("end", "hang", "band", "rakh", "रख") and len(toks) == 1:
         return False  # a lone "end" or "band" is too ambiguous
     return all(t in _STOP_OK for t in toks)
 
@@ -519,7 +591,7 @@ def wants_callback(text: str) -> bool:
     toks = tokens(text)
     if not toks or len(toks) > 9:
         return False
-    if "busy" in toks or "व्यस्त" in toks:
+    if "busy" in toks or "व्यस्त" in toks or any(t in _BUSY_WORDS for t in toks):
         return True
     later = any(t in _LATER for t in toks)
     return later and (len(toks) <= 3 or any(t in _CALL_WORDS for t in toks))
@@ -540,6 +612,201 @@ def helper_relation(text: str) -> str | None:
         if t in _HELPER:
             return t
     return None
+
+
+# ---------------------------------------------------------------- turn-taking
+# Used by the barge-in / digression logic in dialogue.py. A customer can talk
+# over Astra ("mm-hmm", "wait", "will you call me tomorrow?"), take the call on
+# a short side conversation, and then say "yes, continue". These helpers tell
+# those apart from real answers to the KYC question.
+
+BACKCHANNEL = {
+    "hmm", "hm", "hmmm", "mm", "mmm", "mhm", "mmhmm", "uh", "uhh", "um", "umm", "ah", "aha", "oh",
+    "ok", "okay", "okk", "yes", "yeah", "yep", "yup", "ya", "right", "alright", "sure", "fine", "i", "see", "got", "it",
+    "achha", "accha", "acha", "haan", "han", "ha", "haa", "ji", "jee", "hanji", "haanji", "theek", "thik", "hai",
+    "अच्छा", "हम्म", "हूँ", "हूं", "हाँ", "हां", "हा", "जी", "ठीक", "है", "हाँजी", "हांजी",
+    "ಹೂಂ", "ಹುಂ", "ಹೂ", "ಹಾ", "ಹಾಂ", "ಸರಿ", "ಓಕೆ", "ಹೌದು", "ಹೌದೌದು", "hoon", "hu", "houdu", "sari",
+    "ம்ம்", "ம்", "ம்ம", "ஆமா", "ஆமாம்", "சரி", "ஓகே", "aama", "aamaa",
+    "ఊ", "ఊం", "అవును", "సరే", "ఓకే", "హా", "avunu", "sare", "oo",
+}
+
+
+def is_backchannel(text: str) -> bool:
+    """'mm-hmm / okay / haan ji / ಹೂಂ': listener feedback, not a turn of its own."""
+    toks = tokens(text)
+    words = BACKCHANNEL | _langs.scoped_now("backchannel")
+    return 0 < len(toks) <= 4 and all(t in words for t in toks)
+
+
+_CONTINUE = {
+    "continue", "proceed", "resume", "carry",
+    "जारी", "आगे", "चलिए", "बढ़िए", "बढ़ें", "बोलिए", "कहिए", "jaari", "aage", "chaliye", "badhiye", "boliye", "kahiye",
+    "ಮುಂದುವರಿಸಿ", "ಮುಂದುವರಿಸೋಣ", "ಮುಂದೆ", "ಹೇಳಿ", "munduvarisi", "munduvarisona", "munde", "heli",
+    "தொடருங்கள்", "தொடரலாம்", "தொடருங்க", "சொல்லுங்கள்", "சொல்லுங்க", "thodarungal", "thodaralaam", "thodarunga", "sollunga", "sollungal",
+    "కొనసాగించండి", "కొనసాగిద్దాం", "కొనసాగించు", "చెప్పండి", "konasaaginchandi", "konasaagiddaam", "cheppandi",
+}
+_CONTINUE_PAIRS = (("go", "on"), ("go", "ahead"), ("carry", "on"), ("move", "on"), ("lets", "go"))
+
+
+def wants_continue(text: str) -> bool:
+    """'Yes, let's continue / go on / aage badhiye / ಮುಂದುವರಿಸಿ': back to the KYC questions."""
+    toks = tokens(text)
+    if not toks or len(toks) > 8 or yes_no(text) == "no":
+        return False
+    s = set(toks)
+    if s & {"don", "dont", "not", "never", "mat", "मत", "wait"}:   # "don't continue", "not yet"
+        return False
+    return bool(s & _CONTINUE) or any(a in s and b in s for a, b in _CONTINUE_PAIRS)
+
+
+_Q_LEAD = {"will", "would", "are", "is", "do", "does", "did", "shall", "can", "could", "what", "why",
+           "who", "whom", "whose", "how", "when", "where", "which"}
+_Q_FILLERS = {"wait", "but", "and", "so", "okay", "ok", "hey", "sorry", "hello", "actually", "madam", "sir", "ji",
+              "arre", "oh", "um", "uh", "hmm", "listen", "one", "sec", "second", "minute", "hold", "on", "just",
+              "excuse", "me", "please", "also", "then", "अरे", "सुनिए", "suniye"}
+_Q_ANY = {
+    "kya", "क्या", "kyon", "kyun", "क्यों", "kab", "कब", "kaun", "कौन", "kaise", "कैसे", "kahan", "कहाँ", "कहां",
+    "kitna", "kitni", "कितना", "कितनी", "kisliye", "किसलिए",
+    "ಯಾಕೆ", "ಏಕೆ", "yaake", "ಯಾವಾಗ", "yaavaga", "yavaga", "ಯಾರು", "yaaru", "ಹೇಗೆ", "hege", "ಎಲ್ಲಿ", "elli", "ಎಷ್ಟು", "eshtu", "ಏನು", "enu",
+    "ஏன்", "yen", "எப்போது", "eppo", "eppodhu", "யார்", "yaar", "எப்படி", "eppadi", "எங்கே", "enge", "எவ்வளவு", "evvalavu", "என்ன", "enna",
+    "ఎందుకు", "enduku", "ఎప్పుడు", "eppudu", "ఎవరు", "evaru", "ఎలా", "ela", "ఎక్కడ", "ekkada", "ఎంత", "enta", "ఏమిటి", "emiti", "ఏంటి", "enti",
+}
+# Kannada / Tamil / Telugu yes-no questions end in -ā: ಮಾಡ್ತೀರಾ, அழைப்பீர்களா, చేస్తారా
+_Q_SUFFIX = ("ಾ", "ா", "ా")
+_Q_VERBS = {"karoge", "karogi", "karenge", "aaoge", "aaogi", "aayenge", "aaenge", "करोगे", "करेंगे", "आओगे", "आएंगे",
+            "maadteera", "maadtira", "barteera", "bartira", "varuveengala", "pannuveengala", "azhaippeergala",
+            "chestaaraa", "chestara", "vastaaraa", "vastara"}
+
+
+def is_question(text: str) -> bool:
+    """Does this sound like the customer asking something (rather than answering)?"""
+    if "?" in (text or ""):
+        return True
+    toks = tokens(text)
+    if not toks:
+        return False
+    rest = list(toks)
+    while rest and rest[0] in _Q_FILLERS:
+        rest.pop(0)
+    if rest and rest[0] in _Q_LEAD:
+        return True
+    q_any = _Q_ANY | _langs.scoped_now("q_any")
+    if any(t in q_any or t in _Q_VERBS for t in toks):
+        return True
+    last = toks[-1]
+    return (_is_indic(last) and len(last) >= 4 and last.endswith(_Q_SUFFIX)
+            and last not in YES and not _is_no(last))
+
+
+_BOT = {"robot", "bot", "machine", "computer", "ai", "automated", "रोबोट", "मशीन", "ರೋಬೋಟ್", "ಯಂತ್ರ",
+        "ரோபோ", "ரோபோட்", "இயந்திரம்", "రోబో", "రోబోట్", "యంత్రం"}
+_REALNESS = {"human", "real", "person", "man", "woman", "lady", "insaan", "इंसान", "asli", "असली"}
+_WHO = {"who", "kaun", "कौन", "ಯಾರು", "yaaru", "யார்", "yaar", "ఎవరు", "evaru"}
+_PURPOSE = {"why", "purpose", "reason", "kyon", "kyun", "क्यों", "kisliye", "किसलिए", "maksad", "मकसद",
+            "ಯಾಕೆ", "ಏಕೆ", "yaake", "ஏன்", "yen", "ఎందుకు", "enduku"}
+_SAFETY = {"fraud", "scam", "fake", "genuine", "safe", "dhokha", "धोखा", "फ्रॉड", "ಮೋಸ", "mosa", "மோசடி", "mosadi", "మోసం", "mosam"}
+_AGAIN = {"tomorrow", "again", "later", "next", "kal", "कल", "phir", "फिर", "dobara", "दोबारा", "baad", "बाद",
+          "ನಾಳೆ", "naale", "ಮತ್ತೆ", "matte", "ಆಮೇಲೆ", "aamele", "amele",
+          "நாளை", "naalai", "மீண்டும்", "meendum", "பிறகு", "piragu",
+          "రేపు", "repu", "మళ్ళీ", "మళ్లీ", "malli", "తర్వాత", "tarvata"}
+_COME = {"come", "visit", "aaoge", "aaogi", "aayenge", "aaenge", "आओगे", "आएंगे", "barteera", "bartira", "ಬರ್ತೀರಾ", "ಬರುತ್ತೀರಾ",
+         "varuveengala", "வருவீர்களா", "வருவீங்களா", "vastaaraa", "vastara", "వస్తారా"}
+_TIME = {"time", "long", "minutes", "samay", "समय", "der", "देर", "टाइम", "ಸಮಯ", "ಹೊತ್ತು", "samaya", "hottu",
+         "நேரம்", "neram", "సమయం", "సేపు", "samayam", "sepu"}
+_HOW_MUCH = {"how", "kitna", "kitni", "कितना", "कितनी", "ಎಷ್ಟು", "eshtu", "எவ்வளவு", "evvalavu", "ఎంత", "enta"}
+_YOU = {"you", "this", "speaking", "calling", "aap", "आप", "ho", "हो", "hai", "है", "ನೀವು", "neevu",
+        "நீங்கள்", "neenga", "మీరు", "meeru"}
+_WAIT = {"wait", "hold", "moment", "minute", "sec", "second", "ruko", "rukiye", "रुको", "रुकिए", "ठहरो", "ठहरिए",
+         "ನಿಮಿಷ", "nimisha", "ತಾಳಿ", "taali", "இருங்க", "இருங்கள்", "irunga", "நிமிடம்", "nimidam",
+         "ఆగండి", "aagandi", "నిమిషం", "nimisham"}
+
+
+def side_intent(text: str) -> str | None:
+    """Classify an off-script remark. Returns one of:
+
+    'identity'    who are you / are you a robot / are you a real person?
+    'future_call' will you call (or come) again tomorrow?
+    'purpose'     why are you calling / is this a fraud?
+    'how_long'    how long will this take?
+    'wait'        wait / hold on / one minute
+    'question'    any other question
+    None          not a side remark (probably an answer, or unclear)
+    """
+    toks = tokens(text)
+    if not toks or len(toks) > 14:
+        return None
+    s = set(toks)
+    q = is_question(text)
+    you = bool(s & _YOU)
+    if q and (s & _BOT or (s & _WHO and (you or len(toks) <= 3)) or ("you" in s or s & {"aap", "आप"}) and s & _REALNESS):
+        return "identity"
+    if s & _AGAIN and (s & _CALL_WORDS or s & _COME) and (q or s & _Q_VERBS):
+        return "future_call"
+    if s & _SAFETY or (q and s & (_PURPOSE | _langs.scoped_now("purpose"))) or ("what" in s and s & {"about", "for", "purpose"}):
+        return "purpose"
+    if s & _HOW_MUCH and s & _TIME:
+        return "how_long"
+    if s & _WAIT and len(toks) <= 6:
+        return "wait"
+    if q:
+        return "question"
+    return None
+
+
+# ---------------------------------------------------------------- Marathi, Bengali, Gujarati, Malayalam, Punjabi, Odia
+# Each language in server/langs/ brings its own word lists; they are merged into the
+# shared sets above. Words that mean something else in another language are not
+# merged: they sit in the module's SCOPED lists and count only on a call in that language.
+_HINTS = {"kn": _KN_HINTS, "hi": _HI_HINTS, "ta": _TA_HINTS, "te": _TE_HINTS}
+_MR_DEVA_MARKERS: set = set()
+_BUSY_WORDS: set = set()
+_NO_SUFFIX_ML: tuple = ()
+_W = _langs.with_variants
+for _m in _langs.MODULES:
+    _w = _m.WORDS
+    YES |= _W(_w.get("yes", ()))
+    NO |= _W(_w.get("no", ()))
+    HUMAN |= _W(_w.get("human", ()))
+    _HUMAN_KN_PREFIX += tuple(_w.get("human_prefix", ()))
+    _REPEAT |= _W(_w.get("repeat", ()))
+    _LANG_WORDS[_m.CODE] = _W(_w.get("lang_name", ()))
+    _LANG_PREFIX[_m.CODE] = _w["lang_prefix"]
+    _HINTS[_m.CODE] = set(_w.get("hints", ()))
+    for _k, _v in _w.get("loans", {}).items():
+        LOANS.setdefault(_k, _v)
+        LOANS.setdefault(_langs.strip_marks(_k), _v)
+    _STOP |= _W(_w.get("stop", ()))
+    _STOP_OK |= _W(_w.get("stop", ())) | _W(_w.get("stop_ok", ()))
+    _LATER |= _W(_w.get("later", ()))
+    _CALL_WORDS |= _W(_w.get("call_words", ()))
+    _BUSY_WORDS |= _W(_w.get("busy_word", ()))
+    _HELPER |= _W(_w.get("helper", ()))
+    BACKCHANNEL |= _W(_w.get("backchannel", ()))
+    _CONTINUE |= _W(_w.get("continue", ()))
+    _Q_ANY |= _W(_w.get("q_any", ()))
+    _Q_VERBS |= _W(_w.get("q_verbs", ()))
+    _BOT |= _W(_w.get("bot", ()))
+    _WHO |= _W(_w.get("who", ()))
+    _PURPOSE |= _W(_w.get("purpose", ()))
+    _SAFETY |= _W(_w.get("safety", ()))
+    _AGAIN |= _W(_w.get("again", ()))
+    _COME |= _W(_w.get("come", ()))
+    _TIME |= _W(_w.get("time", ()))
+    _HOW_MUCH |= _W(_w.get("how_much", ()))
+    _WAIT |= _W(_w.get("wait", ()))
+    _YOU |= _W(_w.get("you", ()))
+    _SLOW |= _W(_w.get("slow", ()))
+    _LEAD_FILLERS |= _W(_w.get("lead_fillers", ())) | _W(_w.get("yes", ())) | _W(_w.get("no", ()))
+    _TRAIL_FILLERS |= _W(_w.get("trail_fillers", ()))
+    _MR_DEVA_MARKERS |= set(_w.get("devanagari_markers", ()))
+    for _suf in _w.get("q_suffix", ()):
+        if _suf not in _Q_SUFFIX:
+            _Q_SUFFIX += (_suf,)
+    if _m.CODE == "ml":
+        _NO_SUFFIX_ML = tuple(_w.get("no_suffix", ()))
+    for _i, _name in enumerate(_m.MONTHS, start=1):
+        for _n in _W([_name]):
+            _MONTH_WORDS.setdefault(_n, _i)
 
 
 # ---------------------------------------------------------------- data minimisation (DPDP)

@@ -130,15 +130,19 @@ def test_correction_via_capture_step():
     assert state["status"] == "Completed"
 
 
-def test_unclear_escalation_to_human():
+def test_unclear_never_hangs_up_offers_choices():
     state, utts = run(RAMESH, "banana", "banana", "banana")
     assert "Please just say yes, or no." in utts[2]["en"]  # 2nd failure -> yes/no options
-    assert state["status"] == "Needs human"
+    assert "What would you like?" in utts[3]["en"]       # 3rd -> options, the call stays open
+    assert state["status"] == "In progress"
 
 
-def test_silence_twice_no_answer():
+def test_silence_three_times_no_answer():
     state, utts = run(RAMESH, None, None)
     assert "couldn't hear" in utts[1]["en"]
+    assert "Are you still there?" in utts[2]["en"]
+    assert state["status"] == "In progress"
+    state, _ = run(RAMESH, None, None, None)
     assert state["status"] == "No answer"
 
 

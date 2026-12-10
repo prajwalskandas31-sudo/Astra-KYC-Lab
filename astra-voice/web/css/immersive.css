@@ -1,0 +1,208 @@
+/* Astra immersive theme: deep-space backdrop (3D scene in js/scene3d.js) + frosted-glass UI.
+   Loaded after app.css on every page; only overrides, so the plain theme still works without it. */
+
+html.immersive {
+  --bg: #070816;
+  --surface: rgba(22, 25, 52, .58);
+  --surface-2: rgba(255, 255, 255, .07);
+  --text: #eceefe;
+  --muted: #a3a9cc;
+  --border: rgba(255, 255, 255, .11);
+  --brand: #8b85ff; --brand-ink: #0b0c1e; --brand-soft: rgba(139, 133, 255, .18);
+  --ok: #4fd1a1; --ok-soft: rgba(79, 209, 161, .14);
+  --warn: #f7bd63; --warn-soft: rgba(247, 189, 99, .13);
+  --bad: #ff8592; --bad-soft: rgba(255, 133, 146, .14);
+  --info: #86b0ff; --info-soft: rgba(134, 176, 255, .14);
+  --idle: #a3a9cc; --idle-soft: rgba(163, 169, 204, .14);
+  --agent: rgba(124, 108, 255, .16);
+  --customer: rgba(52, 211, 153, .13);
+  --glow: 0 0 0 1px rgba(255,255,255,.04) inset, 0 1px 0 rgba(255,255,255,.08) inset, 0 18px 50px -18px rgba(0,0,0,.65);
+  --shadow: var(--glow);
+  --grad: linear-gradient(135deg, #8b5cf6 0%, #6366f1 45%, #22d3ee 100%);
+  --radius: 18px;
+  color-scheme: dark;
+}
+
+html.immersive body {
+  min-height: 100vh;
+  background:
+    radial-gradient(1100px 700px at 78% -10%, rgba(99, 102, 241, .28), transparent 60%),
+    radial-gradient(900px 600px at -10% 110%, rgba(236, 72, 153, .16), transparent 60%),
+    radial-gradient(700px 500px at 50% 50%, rgba(34, 211, 238, .06), transparent 70%),
+    #070816;
+  background-attachment: fixed;
+}
+#scene3d { position: fixed; inset: 0; width: 100vw; height: 100vh; z-index: 0; pointer-events: none; }
+html.immersive header.top, html.immersive main { position: relative; z-index: 1; }
+
+/* ---------------------------------------------------------------- header */
+html.immersive .top {
+  position: sticky; top: 0; z-index: 20;
+  background: rgba(10, 11, 30, .55);
+  border-bottom: 1px solid var(--border);
+  backdrop-filter: blur(18px) saturate(150%); -webkit-backdrop-filter: blur(18px) saturate(150%);
+}
+html.immersive .logo { letter-spacing: .01em; }
+html.immersive .logo-mark {
+  position: relative; background: var(--grad); color: #fff;
+  box-shadow: 0 0 18px rgba(139, 92, 246, .7);
+}
+html.immersive .logo-mark::after {
+  content: ""; position: absolute; inset: -3px; border-radius: 11px; z-index: -1;
+  background: conic-gradient(from var(--spin, 0deg), #8b5cf6, #22d3ee, #ec4899, #8b5cf6);
+  filter: blur(6px); opacity: .7; animation: spin 6s linear infinite;
+}
+@property --spin { syntax: "<angle>"; inherits: false; initial-value: 0deg; }
+@keyframes spin { to { --spin: 360deg; } }
+html.immersive .nav a.active { background: var(--brand-soft); color: #fff; box-shadow: 0 0 0 1px rgba(139,133,255,.35) inset; }
+html.immersive .fx-toggle { margin-left: 4px; }
+
+/* ---------------------------------------------------------------- type */
+html.immersive h1 {
+  font-size: clamp(26px, 3.2vw, 38px); letter-spacing: -.02em; line-height: 1.15;
+  background: linear-gradient(100deg, #ffffff 10%, #c4b5fd 45%, #67e8f9 90%);
+  -webkit-background-clip: text; background-clip: text; color: transparent;
+}
+html.immersive main > .lede, html.immersive .lede { max-width: min(640px, 62%); }
+@media (max-width: 860px) { html.immersive main > .lede { max-width: none; } }
+html.immersive h2 { letter-spacing: -.01em; }
+html.immersive main { padding-top: 34px; }
+
+/* ---------------------------------------------------------------- glass surfaces */
+html.immersive .card, html.immersive .phone {
+  background:
+    radial-gradient(420px circle at var(--mx, -999px) var(--my, -999px), rgba(167, 139, 250, .14), transparent 45%),
+    var(--surface);
+  border: 1px solid var(--border);
+  backdrop-filter: blur(16px) saturate(140%); -webkit-backdrop-filter: blur(16px) saturate(140%);
+  box-shadow: var(--glow);
+}
+html.immersive .card { transition: border-color .3s, box-shadow .3s; }
+html.immersive .card:hover { border-color: rgba(167, 139, 250, .32); box-shadow: var(--glow), 0 0 40px -12px rgba(139, 92, 246, .45); }
+
+html.immersive .stat { position: relative; }
+html.immersive .stat::before {
+  content: ""; position: absolute; left: 16px; right: 16px; top: -1px; height: 2px; border-radius: 2px; background: var(--grad); opacity: .85;
+}
+html.immersive .stat .n {
+  font-size: 32px; background: linear-gradient(180deg, #fff, #b8b3ff);
+  -webkit-background-clip: text; background-clip: text; color: transparent;
+}
+
+/* 3D tilt (driven by js/fx.js) */
+html.immersive .tilt {
+  transform: perspective(900px) rotateX(var(--rx, 0deg)) rotateY(var(--ry, 0deg));
+  transform-style: preserve-3d; transition: transform .45s cubic-bezier(.2, .8, .2, 1);
+  will-change: transform;
+}
+html.immersive .tilt:not(.phone) { position: relative; }
+html.immersive .tilt.tilting { transition: transform .08s linear; }
+html.immersive .stat.tilt > * { transform: translateZ(28px); }
+html.immersive .tilt::after {
+  content: ""; position: absolute; inset: 0; border-radius: inherit; pointer-events: none;
+  background: linear-gradient(calc(110deg + var(--ry, 0deg) * 6), transparent 40%, rgba(255,255,255,.07) 50%, transparent 60%);
+  opacity: 0; transition: opacity .3s;
+}
+html.immersive .tilt.tilting::after { opacity: 1; }
+
+/* reveal on scroll */
+html.immersive .reveal {
+  opacity: 0; transform: perspective(1100px) translateY(26px) rotateX(12deg) scale(.98);
+  transition: opacity .8s cubic-bezier(.2, .7, .2, 1) var(--d, 0ms), transform .9s cubic-bezier(.2, .7, .2, 1) var(--d, 0ms);
+}
+html.immersive .reveal.in { opacity: 1; transform: none; }
+html.immersive .reveal.in.tilt { transform: perspective(900px) rotateX(var(--rx, 0deg)) rotateY(var(--ry, 0deg));
+  transition: opacity .8s, transform .45s cubic-bezier(.2, .8, .2, 1); }
+html.immersive .reveal.in.tilt.tilting { transition: transform .08s linear; }
+
+/* ---------------------------------------------------------------- controls */
+html.immersive .btn { background: rgba(255,255,255,.06); border-color: var(--border); transition: transform .2s, box-shadow .2s, background .2s; }
+html.immersive .btn:hover { background: rgba(255,255,255,.11); transform: translateY(-1px); }
+html.immersive .btn.primary {
+  background: var(--grad); border-color: transparent; color: #fff;
+  box-shadow: 0 8px 24px -8px rgba(99, 102, 241, .8), 0 0 0 1px rgba(255,255,255,.12) inset;
+}
+html.immersive .btn.primary:hover { box-shadow: 0 12px 32px -8px rgba(139, 92, 246, .95), 0 0 0 1px rgba(255,255,255,.2) inset; filter: none; }
+html.immersive .btn.danger { background: linear-gradient(135deg, #f43f5e, #e11d48); border-color: transparent; }
+html.immersive input, html.immersive select, html.immersive .typebox input,
+html.immersive .stack input, html.immersive .inline-form input, html.immersive .inline-form select, html.immersive td select {
+  background: rgba(8, 9, 26, .55); color: var(--text); border: 1px solid var(--border);
+  transition: border-color .2s, box-shadow .2s;
+}
+html.immersive input:focus, html.immersive select:focus {
+  outline: none; border-color: rgba(139, 133, 255, .7); box-shadow: 0 0 0 3px rgba(139, 133, 255, .22);
+}
+html.immersive select option { background: #12142c; color: var(--text); }
+html.immersive :focus-visible { outline: 2px solid #a5b4fc; outline-offset: 2px; }
+
+html.immersive tr.clickable { transition: background .2s; }
+html.immersive tr.clickable:hover td { background: rgba(139, 133, 255, .08); }
+html.immersive th, html.immersive td { border-bottom-color: rgba(255,255,255,.07); }
+html.immersive .banner { border: 1px solid currentColor; border-color: color-mix(in srgb, currentColor 25%, transparent); backdrop-filter: blur(10px); }
+html.immersive .lang { background: rgba(139, 133, 255, .14); color: #d4d1ff; }
+html.immersive .bar-fill { background: var(--grad); box-shadow: 0 0 12px rgba(139, 92, 246, .6); }
+
+/* ---------------------------------------------------------------- call screen */
+html.immersive .phone {
+  background:
+    radial-gradient(420px circle at var(--mx, -999px) var(--my, -999px), rgba(167, 139, 250, .14), transparent 45%),
+    linear-gradient(180deg, rgba(25, 22, 62, .32), rgba(8, 9, 26, .5));
+  border-radius: 30px; overflow: visible;
+  backdrop-filter: blur(2px) saturate(130%); -webkit-backdrop-filter: blur(2px) saturate(130%);   /* let the 3D core show through */
+}
+html.fx-off .phone { backdrop-filter: blur(16px); }
+html.immersive .avatar { background: var(--grad); box-shadow: 0 0 30px -4px rgba(139, 92, 246, .8); color: #fff; }
+/* the 3D voice core (scene3d.js) shows through here */
+html.immersive:not(.fx-off) .orb { width: 150px; height: 150px; margin: 22px auto; background: transparent !important; color: rgba(255,255,255,.92); }
+html.immersive:not(.fx-off) .orb svg { filter: drop-shadow(0 0 8px rgba(255,255,255,.8)); }
+html.immersive:not(.fx-off) .orb.speaking, html.immersive:not(.fx-off) .orb.listening { animation: none; }
+html.immersive .phone .btn { background: rgba(255,255,255,.08); border-color: rgba(255,255,255,.14); }
+html.immersive .phone .btn.primary { background: linear-gradient(135deg, #10b981, #059669); box-shadow: 0 8px 22px -8px rgba(16,185,129,.9); }
+html.immersive .phone select { background: rgba(8, 9, 26, .6); }
+html.immersive .bubble { border: 1px solid rgba(255,255,255,.06); animation: bubbleIn .45s cubic-bezier(.2, .8, .2, 1); }
+@keyframes bubbleIn { from { opacity: 0; transform: perspective(700px) translateY(14px) rotateX(18deg); } }
+html.immersive .steps span.now { background: var(--grad); color: #fff; box-shadow: 0 0 16px -2px rgba(139,92,246,.8); }
+html.immersive .sms-card .sms { border: 1px solid rgba(52, 211, 153, .25); }
+
+/* ---------------------------------------------------------------- login hero */
+html.immersive main.login-wrap { max-width: 1160px; min-height: calc(100vh - 70px); padding-top: 12px; padding-bottom: 12px; display: grid; grid-template-columns: 1.15fr 420px; gap: 48px; align-items: center; }
+.login-hero { padding: 20px 0; }
+.login-hero .kicker { display: inline-flex; gap: 8px; align-items: center; font-size: 12.5px; font-weight: 700; letter-spacing: .14em; text-transform: uppercase; color: #c4b5fd; padding: 6px 12px; border-radius: 999px; background: rgba(139,133,255,.12); border: 1px solid rgba(139,133,255,.3); }
+.login-hero .kicker i { width: 7px; height: 7px; border-radius: 50%; background: #34d399; box-shadow: 0 0 10px #34d399; animation: blink 1.6s ease-in-out infinite; }
+@keyframes blink { 50% { opacity: .3; } }
+.login-hero h1 { font-size: clamp(40px, 5.6vw, 64px) !important; margin: 14px 0 10px; }
+.login-hero p { color: var(--muted); font-size: 17px; max-width: 520px; margin: 0 0 24px; }
+.hero-scripts { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 26px; }
+.hero-chip { position: relative; display: grid; place-items: center; min-width: 46px; height: 46px; padding: 0 10px; border-radius: 14px; font-size: 20px; font-weight: 600; color: #ede9fe; background: rgba(255,255,255,.06); border: 1px solid var(--border); font-family: "Nirmala UI", "Noto Sans", system-ui, sans-serif; }
+.hero-chip:hover { border-color: rgba(167,139,250,.5); box-shadow: 0 0 22px -6px rgba(139,92,246,.9); }
+.hero-points { list-style: none; padding: 0; margin: 0; display: grid; gap: 10px; color: #cfd2ee; }
+.hero-points li { display: flex; gap: 10px; align-items: center; }
+.hero-points li::before { content: ""; width: 18px; height: 18px; border-radius: 6px; flex: none; background: var(--grad); box-shadow: 0 0 12px rgba(139,92,246,.7); -webkit-mask: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'><path d='M5 12l5 5L20 7' stroke='black' stroke-width='3.5' fill='none' stroke-linecap='round'/></svg>") center/13px no-repeat, linear-gradient(#000 0 0); -webkit-mask-composite: xor; mask-composite: exclude; }
+html.immersive .login-card { position: relative; padding: 30px; border-radius: 24px; }
+html.immersive .login-card h1 { font-size: 28px; }
+html.immersive .login-card .lede { max-width: none; }
+@media (max-width: 960px) {
+  html.immersive main.login-wrap { grid-template-columns: 1fr; gap: 20px; min-height: 0; }
+  .core-slot.login-core { width: 100%; height: 190px; }
+  .login-hero { padding: 0; }
+}
+
+/* ---------------------------------------------------------------- reserved space for the 3D core */
+html.immersive main.has-core { position: relative; }
+.core-slot { position: absolute; right: 24px; top: var(--core-top, 8px); width: 210px; height: 200px; pointer-events: none; }
+.core-slot.login-core { position: relative; right: auto; top: auto; width: min(100%, 560px); height: 230px; margin: -20px 0 6px; }
+html.immersive main.has-core > h1, html.immersive main.has-core > .lede { max-width: calc(100% - 250px); }
+html.immersive main.has-core > h1 + .lede { min-height: 128px; }
+html.immersive main.has-core > h1:not(:has(+ .lede)) { min-height: 190px; }
+@media (max-width: 860px) {
+  .core-slot { position: relative; right: auto; top: auto; width: 100%; height: 170px; margin-bottom: 4px; }
+  html.immersive main.has-core > h1, html.immersive main.has-core > .lede { max-width: none; min-height: 0 !important; }
+}
+
+/* ---------------------------------------------------------------- off / still */
+html.fx-off .tilt, html.fx-still .tilt { transform: none !important; }
+html.fx-still .reveal, html.fx-still .bubble { opacity: 1 !important; transform: none !important; animation: none !important; }
+html.fx-still .logo-mark::after, html.fx-still .kicker i { animation: none; }
+@media (prefers-reduced-motion: reduce) {
+  html.immersive .reveal { opacity: 1; transform: none; transition: none; }
+}

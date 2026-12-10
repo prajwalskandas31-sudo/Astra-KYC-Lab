@@ -147,6 +147,15 @@ tr.clickable:hover td { background: var(--surface-2); }
 .bubble .meta { font-size: 11.5px; color: var(--muted); margin-bottom: 2px; font-weight: 600; text-transform: uppercase; letter-spacing: .03em; }
 .bubble .en { font-size: 13px; color: var(--muted); margin-top: 4px; }
 .bubble .note { font-size: 12.5px; color: var(--brand); margin-top: 4px; font-weight: 600; }
+/* turn-taking: side conversations and interruptions */
+.bubble.kind-digression { border-left: 3px dashed #d97706; }
+.bubble.kind-backchannel, .bubble.kind-noise { opacity: .75; }
+.bubble .kind-tag { color: #b45309; text-transform: none; }
+.bubble.cut { opacity: .85; }
+.bubble .cut-mark { color: #b45309; font-weight: 600; }
+.bubble .said { color: inherit; }
+.bubble .unsaid { color: var(--muted); text-decoration: line-through; text-decoration-color: rgba(180,83,9,.5); }
+.bargein-toggle { display: flex; gap: 6px; align-items: center; font-size: 12.5px; color: #aab0d6; justify-content: center; margin-top: 6px; }
 
 .typebox { display: flex; gap: 8px; margin-top: 14px; }
 .typebox input { flex: 1; padding: 8px 12px; border-radius: 9px; border: 1px solid var(--border); background: var(--surface); color: var(--text); }

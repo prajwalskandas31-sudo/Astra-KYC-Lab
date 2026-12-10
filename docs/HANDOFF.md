@@ -15,7 +15,7 @@ At any point the customer can say **stop**, **call me later**, **slowly**, **tal
 
 ```bash
 npm run dev     # backend + UI on http://localhost:3000 (uses the next free port if busy)
-npm test        # 126 automated tests
+npm test        # 195 automated tests
 npm run benchmark
 ```
 
@@ -33,6 +33,7 @@ npm run benchmark
 - [ ] An address correction appears in the **Review queue**; approving it updates the customer
 - [ ] An agent account cannot open Admin or approve reviews (roles work)
 - [ ] Metrics shows per-language results; Admin shows callbacks, the activity log and language-review status
+- [ ] Interrupt Astra mid-sentence with "will you call me tomorrow?" → "okay" → "yes": she resumes at the same sentence
 - [ ] The GitHub Actions CI is green (tests + Docker build + API call)
 
 ## 3. What was built (Nov 2026)
@@ -50,6 +51,8 @@ npm run benchmark
 | 9 | Accessibility | Slower speech, call me later, "you can stop anytime" | `server/dialogue.py` |
 | 10 | Business case | Cost formula (live on Metrics), CRM webhook, interview guide | `docs/BUSINESS_CASE.md` |
 | 11 | Tamil, Telugu + native check | Both added; sign-off sheet ready | `server/prompts.py`, `docs/LANGUAGE_REVIEW.md` |
+
+**Dec 2026: natural turn-taking.** The customer can talk over Astra; she stops at once, handles side questions ("will you call me tomorrow?", "who are you?", "wait") for as many turns as needed, asks "Shall we continue?" and resumes at the sentence she was cut on. See `docs/TURN_TAKING.md`.
 
 **Bug fixed along the way:** audit verification failed on every call, because the first line was hashed before the call had an ID.
 

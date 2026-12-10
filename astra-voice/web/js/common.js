@@ -1,5 +1,6 @@
 // Shared helpers for all pages.
-export const LANG_LABEL = { en: "English", hi: "हिंदी Hindi", kn: "ಕನ್ನಡ Kannada", ta: "தமிழ் Tamil", te: "తెలుగు Telugu" };
+export const LANG_LABEL = { auto: "📍 Auto (by location)", en: "English", hi: "हिंदी Hindi", kn: "ಕನ್ನಡ Kannada", ta: "தமிழ் Tamil", te: "తెలుగు Telugu",
+  mr: "मराठी Marathi", bn: "বাংলা Bengali", gu: "ગુજરાતી Gujarati", ml: "മലയാളം Malayalam", pa: "ਪੰਜਾਬੀ Punjabi", or: "ଓଡ଼ିଆ Odia" };
 const BACKEND = "http://localhost:3000";
 
 // Pages must be served by the Astra server (it serves the UI and the API on one port).

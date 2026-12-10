@@ -6,6 +6,8 @@
   <title>Astra Voice Dashboard</title>
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='8' fill='%234f46e5'/><path d='M10 22V12m6 13V7m6 15V12' stroke='white' stroke-width='3' stroke-linecap='round'/></svg>">
   <link rel="stylesheet" href="/css/app.css">
+  <link rel="stylesheet" href="/css/immersive.css">
+  <script type="module" src="/js/fx.js"></script>
 </head>
 <body>
   <header class="top">
@@ -19,7 +21,7 @@
   <main>
     <div id="banners"></div>
     <h1>Customer calls</h1>
-    <p class="lede">Astra calls each customer in their own language (Kannada, Hindi, Tamil, Telugu or English). It takes recorded consent, checks identity, reads back their KYC details and captures any corrections. Every call leaves an audit-ready record.</p>
+    <p class="lede">Astra calls each customer in their own language (11 Indian languages, or automatically by their location). It takes recorded consent, checks identity, reads back their KYC details and captures any corrections. Every call leaves an audit-ready record.</p>
 
     <section class="grid-stats" id="stats" aria-label="Call status summary"></section>
 
@@ -44,7 +46,7 @@
           <tbody id="rows"><tr><td colspan="9">Loading…</td></tr></tbody>
         </table>
       </div>
-      <p class="foot">CSV columns: <code>name, phone, language (kn/hi/ta/te/en), date_of_birth (YYYY-MM-DD), pan_last4, address</code>, plus an optional <code>purpose</code>. Never include Aadhaar or full PAN: the upload is refused. Click a called row to open its call record.</p>
+      <p class="foot">CSV columns: <code>name, phone, language (en/hi/kn/ta/te/mr/bn/gu/ml/pa/or, or <code>auto</code> to pick by the customer's location), date_of_birth (YYYY-MM-DD), pan_last4, address</code>, plus an optional <code>purpose</code>. Never include Aadhaar or full PAN: the upload is refused. Click a called row to open its call record.</p>
     </section>
 
     <p class="foot">Astra Voice is a recorded confirmation and follow-up layer for brokers, NBFCs and MFIs. It supports, and does not replace, SEBI in-person verification (IPV) or official KYC.</p>

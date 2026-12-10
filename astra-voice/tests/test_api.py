@@ -25,7 +25,7 @@ def test_ui_and_config_without_keys():
         assert "Astra Voice" in c.get("/").text
         cfg = c.get("/api/config").json()
         assert cfg["provider"]["active"] == "demo" and cfg["provider"]["warnings"]
-        assert {l["code"] for l in cfg["languages"]} == {"en", "hi", "kn", "ta", "te"}
+        assert {l["code"] for l in cfg["languages"]} == {"en", "hi", "kn", "ta", "te", "mr", "bn", "gu", "ml", "pa", "or"}
         assert c.get("/api/customers").status_code == 401   # staff login required
         assert c.post("/api/tts", json={"text": "hi", "lang": "en", "call_id": "x"}).status_code == 401
 

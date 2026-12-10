@@ -315,7 +315,25 @@ FUZZY_SMALL, FUZZY_CLASHES = _build_fuzzy()
 _FUZZY_STOP = {"no", "so", "is", "the", "this", "that", "tis", "tin", "nau", "panch", "sat", "edu", "padi"}
 
 
+# ------------------------------------------------------------------ Marathi, Bengali, Gujarati, Malayalam, Punjabi, Odia
+# Added after the fuzzy table is built, and never overriding an existing word, so the
+# Hindi / Kannada / Tamil / Telugu behaviour is unchanged.
+from . import langs as _langs  # noqa: E402
+
+for _m in _langs.MODULES:
+    for _w, _v in _m.NUMBERS.items():
+        SMALL.setdefault(_w, _v)
+    for _w, _v in _m.HUNDREDS.items():
+        HUNDREDS.setdefault(_w, _v)
+        HUNDREDS.setdefault(_langs.strip_marks(_w), _v)
+    SCALE_100 |= _langs.with_variants(_m.SCALE_100)
+    SCALE_1000 |= _langs.with_variants(_m.SCALE_1000)
+
+
 def lookup_small(tok: str) -> int | None:
+    scoped = _langs.scoped_now("numbers")   # e.g. Marathi "don" = 2 only on a Marathi call
+    if tok in scoped:
+        return scoped[tok]
     if tok in SMALL:
         return SMALL[tok]
     if tok.isascii() and tok.isalpha() and tok not in _FUZZY_STOP and len(tok) >= 4:

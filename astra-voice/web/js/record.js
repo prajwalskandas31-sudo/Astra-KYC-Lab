@@ -23,6 +23,13 @@ function auditCard(a) {
     </dl></section>`;
 }
 
+// Turns that were not part of the KYC script (see dialogue.py, turn-taking).
+const KIND_TAG = {
+  digression: "side conversation",
+  backchannel: "backchannel while Astra spoke",
+  noise: "noise interrupted Astra",
+};
+
 const FIELD_RESULT = {
   confirmed: "✅ Confirmed by customer",
   corrected: "✏️ Corrected, flagged for staff",
@@ -73,8 +80,8 @@ function render(r) {
       <h2>Transcript</h2>
       <div class="chat" style="max-height:none">
         ${r.transcript.map((t) => `
-          <div class="bubble ${t.speaker === "agent" ? "agent" : "customer"}">
-            <div class="meta">${t.speaker === "agent" ? "Astra" : "Customer"} · ${esc(t.lang)} · ${esc(fmtTime(t.at))}${t.confidence ? ` · conf ${esc(t.confidence)}` : ""}</div>
+          <div class="bubble ${t.speaker === "agent" ? "agent" : "customer"}${t.kind && t.kind !== "kyc" ? ` kind-${esc(t.kind)}` : ""}">
+            <div class="meta">${t.speaker === "agent" ? "Astra" : "Customer"} · ${esc(t.lang)} · ${esc(fmtTime(t.at))}${t.confidence ? ` · conf ${esc(t.confidence)}` : ""}${KIND_TAG[t.kind] ? ` · <span class="kind-tag">${KIND_TAG[t.kind]}</span>` : ""}</div>
             <div>${esc(t.text)}</div>
             ${t.english && t.english !== t.text ? `<div class="${t.speaker === "agent" ? "en" : "note"}">${t.speaker === "agent" ? "EN: " : "→ "}${esc(t.english)}</div>` : ""}
           </div>`).join("")}

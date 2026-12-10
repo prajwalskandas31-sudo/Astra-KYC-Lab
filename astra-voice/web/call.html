@@ -6,6 +6,8 @@
   <title>Astra Voice Call</title>
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='8' fill='%234f46e5'/><path d='M10 22V12m6 13V7m6 15V12' stroke='white' stroke-width='3' stroke-linecap='round'/></svg>">
   <link rel="stylesheet" href="/css/app.css">
+  <link rel="stylesheet" href="/css/immersive.css">
+  <script type="module" src="/js/fx.js"></script>
 </head>
 <body>
   <header class="top">
@@ -32,13 +34,22 @@
         <div class="interim" id="interim"></div>
         <div class="controls" id="pre">
           <label class="sub" for="lang" style="color:#aab0d6;align-self:center">Language</label>
-          <select id="lang">
+          <select id="lang" title="Auto: the language of the customer's area (PIN code, city or landline STD code)">
+            <option value="auto">📍 Auto (by location)</option>
             <option value="kn">ಕನ್ನಡ Kannada</option>
             <option value="hi">हिंदी Hindi</option>
             <option value="ta">தமிழ் Tamil</option>
             <option value="te">తెలుగు Telugu</option>
+            <option value="mr">मराठी Marathi</option>
+            <option value="bn">বাংলা Bengali</option>
+            <option value="gu">ગુજરાતી Gujarati</option>
+            <option value="ml">മലയാളം Malayalam</option>
+            <option value="pa">ਪੰਜਾਬੀ Punjabi</option>
+            <option value="or">ଓଡ଼ିଆ Odia</option>
             <option value="en">English</option>
           </select>
+          <label class="sub" for="barge" style="color:#aab0d6;align-self:center" title="Let the customer talk over Astra. She stops at once and later resumes where she stopped.">Interruptions</label>
+          <select id="barge" title="Speakers: ignores Astra's own voice leaking into the mic. Headset: reacts faster."></select>
           <button class="btn primary" id="start">📞 Start call</button>
           <button class="btn" id="phone" hidden title="Place a real phone call through the configured provider">📱 Call their phone</button>
         </div>
@@ -50,7 +61,7 @@
           <a class="btn primary" id="recordLink" href="#">View call record</a>
           <a class="btn" href="/">Dashboard</a>
         </div>
-        <p class="hint">The customer only speaks. Astra listens after each question. They can say “stop”, “call me later” or “slowly” at any time.</p>
+        <p class="hint">The customer only speaks. They can talk over Astra at any time: she stops, listens, and picks up where she left off. They can say “stop”, “call me later” or “slowly” at any time.</p>
       </section>
 
       <section>

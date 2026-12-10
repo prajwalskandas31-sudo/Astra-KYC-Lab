@@ -41,7 +41,11 @@ log = logging.getLogger("astra.telephony")
 
 # Voices are configurable because provider voice catalogues change.
 TWILIO_VOICES = {"en": "Polly.Aditi", "hi": "Polly.Aditi", "kn": "Google.kn-IN-Standard-A",
-                 "ta": "Google.ta-IN-Standard-A", "te": "Google.te-IN-Standard-A"}
+                 "ta": "Google.ta-IN-Standard-A", "te": "Google.te-IN-Standard-A",
+                 "mr": "Google.mr-IN-Standard-A", "bn": "Google.bn-IN-Standard-A", "gu": "Google.gu-IN-Standard-A",
+                 "ml": "Google.ml-IN-Standard-A", "pa": "Google.pa-IN-Standard-A",
+                 # Odia: no stock Twilio voice is known to work; set TWILIO_VOICE_OR to one your account supports.
+                 "or": "Polly.Aditi"}
 for _l in list(TWILIO_VOICES):
     TWILIO_VOICES[_l] = os.getenv(f"TWILIO_VOICE_{_l.upper()}", TWILIO_VOICES[_l])
 

@@ -6,6 +6,8 @@
   <title>Astra Staff Login</title>
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='8' fill='%234f46e5'/><path d='M10 22V12m6 13V7m6 15V12' stroke='white' stroke-width='3' stroke-linecap='round'/></svg>">
   <link rel="stylesheet" href="/css/app.css">
+  <link rel="stylesheet" href="/css/immersive.css">
+  <script type="module" src="/js/fx.js"></script>
 </head>
 <body>
   <header class="top">
@@ -15,8 +17,26 @@
     <span class="sub">Staff login</span>
     <span class="spacer"></span>
   </header>
-  <main class="narrow">
-    <section class="card">
+  <main class="login-wrap">
+    <section class="login-hero" aria-label="About Astra Voice">
+      <span class="kicker"><i></i> AI voice agent for KYC</span>
+      <h1>Astra Voice</h1>
+      <p>Calls every customer in their own language, takes recorded consent, verifies identity and confirms KYC details, like a patient human caller, with an audit-ready record of every call.</p>
+      <div class="hero-scripts" aria-label="11 languages">
+        <span class="hero-chip" title="English">A</span><span class="hero-chip" title="Hindi">अ</span>
+        <span class="hero-chip" title="Kannada">ಕ</span><span class="hero-chip" title="Tamil">த</span>
+        <span class="hero-chip" title="Telugu">తె</span><span class="hero-chip" title="Marathi">म</span>
+        <span class="hero-chip" title="Bengali">বা</span><span class="hero-chip" title="Gujarati">ગુ</span>
+        <span class="hero-chip" title="Malayalam">മ</span><span class="hero-chip" title="Punjabi">ਪੰ</span>
+        <span class="hero-chip" title="Odia">ଓ</span>
+      </div>
+      <ul class="hero-points">
+        <li>11 Indian languages, or picked automatically by location</li>
+        <li>Natural turn-taking: customers can interrupt, ask, and switch language</li>
+        <li>Never asks for bank OTP or PIN; consent and audit trail on every call</li>
+      </ul>
+    </section>
+    <section class="card login-card">
       <h1>Log in</h1>
       <p class="lede">Staff only. Every login and every action on customer data is recorded.</p>
       <div id="msg"></div>

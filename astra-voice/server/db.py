@@ -118,6 +118,7 @@ class Turn(Base):
     at_iso = Column(String, nullable=True)      # exact timestamp string that was hashed
     prev_hash = Column(String, nullable=True)   # tamper-evident chain (see audit.py)
     hash = Column(String, nullable=True)
+    kind = Column(String, nullable=True)        # kyc | digression | backchannel | noise (not hashed)
     call = relationship("Call", back_populates="turns")
 
 
@@ -189,7 +190,7 @@ def _migrate() -> None:
     """Bring databases from earlier versions up to date and encrypt any plaintext rows."""
     insp = inspect(engine)
     add = {
-        "turns": [("at_iso", "VARCHAR"), ("prev_hash", "VARCHAR"), ("hash", "VARCHAR")],
+        "turns": [("at_iso", "VARCHAR"), ("prev_hash", "VARCHAR"), ("hash", "VARCHAR"), ("kind", "VARCHAR")],
         "customers": [("phone_hash", "VARCHAR")],
         "calls": [("channel", "VARCHAR NOT NULL DEFAULT 'browser'"), ("channel_ref", "VARCHAR"),
                   ("started_by", "VARCHAR"), ("anchored", "BOOLEAN NOT NULL DEFAULT 0")],

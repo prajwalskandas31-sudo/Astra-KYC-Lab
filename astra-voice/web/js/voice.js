@@ -6,11 +6,18 @@ export const canRecognise = Boolean(SR);
 export const canSpeak = "speechSynthesis" in window;
 
 const NO_SPEECH_MS = 6000;    // nothing heard for this long -> "couldn't hear you"
-const END_OF_SPEECH_MS = 1400; // pause after final words -> answer complete
-const INTERIM_SETTLE_MS = 2500; // interim text unchanged this long -> take it
+const AFTER_BARGE_NO_SPEECH_MS = 2500; // after Astra stopped for a "barge-in" that was only noise: carry on quickly
+// How long a pause means "the customer has finished". People expect a reply within
+// ~0.5-1 s; waiting longer is what makes a voice bot feel slow. Yes/no questions get
+// the short window; dates, codes and addresses (spoken with pauses) get the longer one.
+const ENDPOINT = {
+  quick:  { final: 650,  interim: 1100 },
+  normal: { final: 1100, interim: 1800 },
+};
 const MAX_ANSWER_MS = 20000;  // hard cap on one answer
-const LOCALES = { en: "en-IN", hi: "hi-IN", kn: "kn-IN", ta: "ta-IN", te: "te-IN" };
-const RATE = 0.95, SLOW_RATE = 0.72; // slower speech on request (accessibility)
+const LOCALES = { en: "en-IN", hi: "hi-IN", kn: "kn-IN", ta: "ta-IN", te: "te-IN",
+                  mr: "mr-IN", bn: "bn-IN", gu: "gu-IN", ml: "ml-IN", pa: "pa-IN", or: "or-IN" };
+const RATE = 1.0, SLOW_RATE = 0.75; // normal conversational pace; slower on request (accessibility)
 
 export class Voice {
   constructor(provider = "demo") {
@@ -23,6 +30,10 @@ export class Voice {
     this.unsupportedLocales = new Set(); // recogniser locales the browser rejected
     this.onNotice = null;       // (message) => void, for user-visible fallbacks
     this.slow = false;          // customer asked Astra to speak slowly
+    this.speaking = false;      // inside speak()
+    this.clauseIndex = 0;       // clause (say.clauses[i]) being spoken right now
+    this.interrupted = false;   // customer talked over Astra (barge-in)
+    this.interruptedAt = null;  // clause index at the moment of the barge-in
     this._rec = null;
     this._audio = null;
     this._stream = null;
@@ -53,7 +64,8 @@ export class Voice {
     const vs = this.voices;
     const want = (LOCALES[lang] || "en-IN").toLowerCase();
     const norm = (v) => v.lang.replace("_", "-").toLowerCase();
-    const rank = (v) => (/natural|online|google/i.test(v.name) ? 0 : 1);
+    // Neural ("Natural") voices sound most human, then Google's, then the old local voices.
+    const rank = (v) => (/natural/i.test(v.name) ? 0 : /online|google/i.test(v.name) ? 1 : 2);
     const exact = vs.filter((v) => norm(v) === want).sort((a, b) => rank(a) - rank(b));
     if (exact.length) return exact[0];
     const prefix = vs.filter((v) => norm(v).startsWith(lang + "-") || norm(v) === lang);
@@ -68,85 +80,164 @@ export class Voice {
     if (this._audio) { this._audio.pause(); this._audio.onended?.(); this._audio = null; }
   }
 
-  async speak(say, lang) {
-    this.lastFallback = null;
-    this.skipped = false;
-    if (this.provider === "sarvam") {
-      try { return await this._speakSarvam(say.text, lang); } catch (e) {
-        if (this.skipped) return;
-        console.warn("Sarvam TTS failed, using browser voice", e);
-      }
-    }
-    return this._speakBrowser(say, lang);
+  // Barge-in: the customer started talking. Stop at once (no waiting for the sentence to end)
+  // and remember which clause was cut, so the server can resume from its start.
+  interrupt() {
+    if (!this.speaking || this.interrupted) return false;
+    this.interrupted = true;
+    this.interruptedAt = this.clauseIndex;
+    this.stopSpeaking();
+    return true;
   }
 
-  async _speakSarvam(text, lang) {
-    const r = await fetch("/api/tts", {
+  // Speaks say.clauses one by one. onClause(i) fires as clause i starts.
+  // Resolves {interrupted, at}: at = clause index when the customer barged in.
+  async speak(say, lang, onClause) {
+    this.lastFallback = null;
+    this.skipped = false;
+    this.interrupted = false;
+    this.interruptedAt = null;
+    this.clauseIndex = 0;
+    this.speaking = true;
+    const clauses = say.clauses && say.clauses.length ? say.clauses : [say];
+    try {
+      let from = 0;
+      if (this.provider === "sarvam") {
+        try { await this._speakSarvam(clauses, lang, onClause); from = clauses.length; } catch (e) {
+          from = this.clauseIndex;
+          if (!this.skipped) console.warn("Sarvam TTS failed, using browser voice", e);
+        }
+      }
+      if (from < clauses.length && !this.skipped) await this._speakBrowser(clauses, lang, onClause, from);
+    } finally {
+      this.speaking = false;
+    }
+    return { interrupted: this.interrupted, at: this.interrupted ? this.interruptedAt : null };
+  }
+
+  _tts(text, lang) {
+    return fetch("/api/tts", {
       method: "POST",
       headers: { "Content-Type": "application/json", "X-Astra": "1" },
       body: JSON.stringify({ text, lang, call_id: this.callId, slow: this.slow }),
+    }).then((r) => { if (!r.ok) throw new Error(`TTS ${r.status}`); return r.json(); });
+  }
+
+  // One request per clause, the next one fetched while this one plays: the first
+  // audio starts sooner than synthesising the whole line, and every clause boundary is known.
+  async _speakSarvam(clauses, lang, onClause) {
+    let next = this._tts(clauses[0].text, lang);
+    for (let i = 0; i < clauses.length; i++) {
+      this.clauseIndex = i;
+      const { audio_base64, mime } = await next;
+      if (this.skipped) return;
+      next = i + 1 < clauses.length ? this._tts(clauses[i + 1].text, lang) : null;
+      next?.catch(() => {});
+      onClause?.(i);
+      await new Promise((resolve, reject) => {
+        const a = new Audio(`data:${mime || "audio/wav"};base64,${audio_base64}`);
+        this._audio = a;
+        a.onended = resolve;
+        a.onerror = reject;
+        a.play().catch(reject);
+      });
+      this._audio = null;
+      if (this.skipped) return;
+    }
+  }
+
+  _wait(ms) {
+    return new Promise((resolve) => {
+      const t0 = Date.now();
+      const iv = setInterval(() => {
+        if (this.skipped || Date.now() - t0 >= ms) { clearInterval(iv); resolve(); }
+      }, 50);
     });
-    if (!r.ok) throw new Error(`TTS ${r.status}`);
-    const { audio_base64, mime } = await r.json();
-    if (this.skipped) return;
-    await new Promise((resolve, reject) => {
-      const a = new Audio(`data:${mime || "audio/wav"};base64,${audio_base64}`);
-      this._audio = a;
-      a.onended = resolve;
-      a.onerror = reject;
-      a.play().catch(reject);
-    });
-    this._audio = null;
   }
 
   get captionsOnly() {
     return !canSpeak || this.ttsBroken || !this.voices.length;
   }
 
-  async _speakBrowser(say, lang) {
+  async _speakBrowser(clauses, lang, onClause, from = 0) {
     await this.voicesReady();
+    let voice = null, roman = false;
+    if (!this.captionsOnly) {
+      voice = this._pick(lang, false);
+      if (!voice && lang !== "en") {
+        // No Kannada/Hindi voice installed: speak the romanised line with an Indian-English voice.
+        voice = this._pick("en");
+        roman = true;
+        this.lastFallback = lang;
+      }
+      window.speechSynthesis.cancel();
+    }
     if (this.captionsOnly) {
-      // No usable voice on this machine: show captions and give the reader a moment.
-      return new Promise((r) => setTimeout(r, Math.min(6000, Math.max(1500, say.text.length * 40))));
+      for (let i = from; i < clauses.length; i++) {
+        if (this.skipped) break;
+        this.clauseIndex = i;
+        onClause?.(i);
+        // No usable voice on this machine: show captions and give the reader a moment per clause.
+        await this._wait(Math.min(6000, Math.max(1200, clauses[i].text.length * 45)));
+      }
+      return;
     }
-    let voice = this._pick(lang, false);
-    let text = say.text;
-    if (!voice && lang !== "en") {
-      // No Kannada/Hindi voice installed: speak the romanised line with an Indian-English voice.
-      voice = this._pick("en");
-      text = say.roman || say.text;
-      this.lastFallback = lang;
+    // Chrome stops long utterances (~15 s), so speak sentence by sentence; but queue them all
+    // at once so the browser goes straight from one sentence to the next, like a person
+    // talking, instead of pausing while JavaScript hands over each sentence.
+    const items = [];
+    for (let i = from; i < clauses.length; i++) {
+      const text = roman ? clauses[i].roman || clauses[i].text : clauses[i].text;
+      const chunks = (text.match(/[^.?!।]+[.?!।]*/g) || [text]).map((c) => c.trim()).filter(Boolean);
+      chunks.forEach((chunk, k) => items.push({ text: chunk, clause: i, first: k === 0 }));
     }
-    // Chrome stops long utterances (~15 s), so speak sentence by sentence.
-    const chunks = (text.match(/[^.?!।]+[.?!।]*/g) || [text]).map((c) => c.trim()).filter(Boolean);
-    window.speechSynthesis.cancel();
-    for (const chunk of chunks) {
-      if (this.skipped) break;
-      await this._utter(chunk, voice, lang);
-    }
+    if (items.length && !this.skipped) await this._utterAll(items, voice, lang, onClause);
   }
 
-  _utter(text, voice, lang) {
+  _utterAll(items, voice, lang, onClause) {
     return new Promise((resolve) => {
-      const u = new SpeechSynthesisUtterance(text);
-      if (voice) { u.voice = voice; u.lang = voice.lang; } else { u.lang = LOCALES[lang] || "en-IN"; }
-      u.rate = this.slow ? SLOW_RATE : RATE;
-      // Chrome sometimes never fires onend. The guard is generous (slow Indic voices) and
-      // cancels speech when it fires, so we never start listening while still talking.
-      let started = false;
-      const guard = setTimeout(() => { window.speechSynthesis.cancel(); resolve(); }, Math.max(8000, text.length * 200));
+      const synth = window.speechSynthesis;
+      let started = false, finished = false, stall = null;
+      const done = () => {
+        if (finished) return;
+        finished = true;
+        clearTimeout(stall);
+        clearTimeout(startGuard);
+        resolve();
+      };
+      // Chrome sometimes never fires onend. If nothing happens for a generous while (slow Indic
+      // voices), cancel and move on, so we never start listening while Astra is still talking.
+      const watchdog = (text) => {
+        clearTimeout(stall);
+        stall = setTimeout(() => { synth.cancel(); done(); }, Math.max(8000, text.length * 200));
+      };
       // If speech never starts, this browser's TTS is broken: switch to captions-only for the call.
       const startGuard = setTimeout(() => {
         if (started) return;
         this.ttsBroken = true;
         this.onNotice?.("This browser's text-to-speech is not producing audio, so Astra's lines are shown as captions only. Microsoft Edge or Chrome on Windows/macOS have built-in voices.");
-        clearTimeout(guard);
-        window.speechSynthesis.cancel();
-        resolve();
+        synth.cancel();
+        done();
       }, 4000);
-      u.onstart = () => { started = true; clearTimeout(startGuard); };
-      u.onend = u.onerror = () => { clearTimeout(guard); clearTimeout(startGuard); resolve(); };
-      window.speechSynthesis.speak(u);
+      items.forEach((item, n) => {
+        const u = new SpeechSynthesisUtterance(item.text);
+        if (voice) { u.voice = voice; u.lang = voice.lang; } else { u.lang = LOCALES[lang] || "en-IN"; }
+        u.rate = this.slow ? SLOW_RATE : RATE;
+        u.onstart = () => {
+          started = true;
+          clearTimeout(startGuard);
+          watchdog(item.text);
+          this.clauseIndex = item.clause;
+          if (item.first) onClause?.(item.clause);
+        };
+        const last = n === items.length - 1;
+        u.onend = () => { if (last || this.skipped) done(); };
+        // cancel() (barge-in, skip) fires onerror "interrupted"/"canceled" on the queued ones
+        u.onerror = () => { if (last || this.skipped || !started) done(); };
+        synth.speak(u);
+      });
+      this.clauseIndex = items[0].clause;
+      watchdog(items[0].text);
     });
   }
 
@@ -158,10 +249,16 @@ export class Voice {
 
   // Resolves {text, confidence} | {silence: true} | {cancelled: true}.
   // Rejects with Error(code) only for problems the user must fix (mic blocked, no mic, no recogniser).
-  async listen(lang, locale, onInterim) {
+  // opts.quick: a yes/no question, so a short pause ends the answer.
+  // opts.afterBargeIn: Astra just stopped because the mic fired; if nobody speaks, give up sooner.
+  async listen(lang, locale, onInterim, opts = {}) {
     this.cancelled = false;
+    const timing = {
+      ...(opts.quick ? ENDPOINT.quick : ENDPOINT.normal),
+      noSpeech: opts.afterBargeIn ? AFTER_BARGE_NO_SPEECH_MS : NO_SPEECH_MS,
+    };
     if (this.provider === "sarvam") {
-      try { return await this._listenRecorded(lang, onInterim); } catch (e) {
+      try { return await this._listenRecorded(lang, onInterim, timing); } catch (e) {
         if (e.message === "not-allowed" || e.message === "audio-capture") throw e;
         console.warn("Sarvam STT failed, using browser recognition", e);
       }
@@ -169,7 +266,7 @@ export class Voice {
     if (this.unsupportedLocales.has(locale)) locale = "en-IN";
     for (let attempt = 0; ; attempt++) {
       try {
-        return await this._listenBrowser(locale, onInterim);
+        return await this._listenBrowser(locale, onInterim, timing);
       } catch (e) {
         const code = e.message;
         if (code === "language-not-supported" && locale !== "en-IN") {
@@ -185,7 +282,7 @@ export class Voice {
     }
   }
 
-  _listenBrowser(locale, onInterim) {
+  _listenBrowser(locale, onInterim, timing) {
     if (!SR) return Promise.reject(new Error("unsupported"));
     return new Promise((resolve, reject) => {
       const started = Date.now();
@@ -220,7 +317,7 @@ export class Voice {
             else interim += r[0].transcript;
           }
           onInterim?.(best());
-          arm(interim ? INTERIM_SETTLE_MS : END_OF_SPEECH_MS);
+          arm(interim ? timing.interim : timing.final);
         };
         rec.onerror = (e) => {
           if (e.error === "no-speech" || e.error === "aborted") return; // onend / timers handle these
@@ -235,13 +332,13 @@ export class Voice {
           if (this.cancelled) return finish({ cancelled: true });
           if (heard && best()) return finish(answer());
           // Ended with nothing (browser quirk or short timeout): keep listening until our silence window ends.
-          if (Date.now() - started < NO_SPEECH_MS) { try { startOnce(); } catch { finish({ silence: true }); } }
+          if (Date.now() - started < timing.noSpeech) { try { startOnce(); } catch { finish({ silence: true }); } }
           else finish({ silence: true });
         };
         rec.start();
       };
 
-      arm(NO_SPEECH_MS);
+      arm(timing.noSpeech);
       hardCap = setTimeout(() => finish(heard ? answer() : { silence: true }), MAX_ANSWER_MS);
       try { startOnce(); } catch { reject(new Error("start-failed")); }
     });
@@ -257,7 +354,7 @@ export class Voice {
     return this._stream;
   }
 
-  async _listenRecorded(lang, onInterim) {
+  async _listenRecorded(lang, onInterim, timing) {
     const stream = await this._getStream();
     const ctx = new (window.AudioContext || window.webkitAudioContext)();
     const analyser = ctx.createAnalyser();
@@ -285,8 +382,8 @@ export class Voice {
         const rms = Math.sqrt(sum / buf.length);
         const now = performance.now();
         if (rms > 0.02) { spoke = true; lastVoice = now; onInterim?.("Listening…"); }
-        if (spoke && now - lastVoice > END_OF_SPEECH_MS) return stop(false);
-        if (!spoke && now - started > NO_SPEECH_MS) return stop(true);
+        if (spoke && now - lastVoice > timing.final + 150) return stop(false);
+        if (!spoke && now - started > timing.noSpeech) return stop(true);
         if (now - started > MAX_ANSWER_MS) return stop(false);
         raf = requestAnimationFrame(tick);
       };

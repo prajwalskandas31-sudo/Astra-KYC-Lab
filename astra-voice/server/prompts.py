@@ -1,4 +1,5 @@
-"""Agent lines in English, Hindi, Kannada, Tamil and Telugu.
+"""Agent lines in English, Hindi, Kannada, Tamil and Telugu, plus the languages in langs/
+(Marathi, Bengali, Gujarati, Malayalam, Punjabi, Odia), merged in at the bottom.
 
 Each Indic line has a native-script version (shown as a caption and spoken by a
 native voice) and a romanised version. The romanised one is spoken by an
@@ -11,6 +12,8 @@ been checked by a native speaker. `REVIEW` records that status, the staff
 "Language review" page lists every line, and docs/LANGUAGE_REVIEW.md has the
 sign-off sheet. Do not use a language on real customers until it is signed off.
 """
+
+import re
 
 LANGS = ("en", "hi", "kn", "ta", "te")
 LANG_NAMES = {"en": "English", "hi": "Hindi", "kn": "Kannada", "ta": "Tamil", "te": "Telugu"}
@@ -447,12 +450,299 @@ P: dict = {
         "ta": ("மன்னிக்கவும், எனக்குப் புரியவில்லை.", "Mannikkavum, enakku puriyavillai."),
         "te": ("క్షమించండి, నాకు అర్థం కాలేదు.", "Kshaminchandi, naaku artham kaaledu."),
     },
+    "lang_offer": {
+        "en": ("If you'd prefer another language, just say its name.",) * 2,
+        "hi": ("अगर आप किसी और भाषा में बात करना चाहें, तो बस उस भाषा का नाम बोलिए।",
+               "Agar aap kisi aur bhasha mein baat karna chahein, to bas us bhasha ka naam boliye."),
+        "kn": ("ಬೇರೆ ಭಾಷೆಯಲ್ಲಿ ಮಾತನಾಡಬೇಕಾದರೆ, ಆ ಭಾಷೆಯ ಹೆಸರು ಹೇಳಿ.", "Bere bhaasheyalli maatanaadabekaadare, aa bhaasheya hesaru heli."),
+        "ta": ("வேறு மொழியில் பேச விரும்பினால், அந்த மொழியின் பெயரைச் சொல்லுங்கள்.",
+               "Veru mozhiyil pesa virumbinaal, andha mozhiyin peyarai sollungal."),
+        "te": ("వేరే భాషలో మాట్లాడాలనుకుంటే, ఆ భాష పేరు చెప్పండి.", "Vere bhaashalo maatlaadaalanukunte, aa bhaasha peru cheppandi."),
+    },
     "lang_switched": {
         "en": ("Sure, let's continue in English.",) * 2,
         "hi": ("ठीक है, हिंदी में बात करते हैं।", "Theek hai, Hindi mein baat karte hain."),
         "kn": ("ಸರಿ, ಕನ್ನಡದಲ್ಲಿ ಮಾತನಾಡೋಣ.", "Sari, Kannadadalli maatanaadona."),
         "ta": ("சரி, தமிழில் பேசலாம்.", "Sari, Thamizhil pesalaam."),
         "te": ("సరే, తెలుగులో మాట్లాడదాం.", "Sare, Telugulo maatlaadadaam."),
+    },
+    # ---- turn-taking: barge-in, side conversations ("digressions") and resume
+    "resume_bridge": {
+        "en": ("To pick up where I left off:",) * 2,
+        "hi": ("जहाँ हम रुके थे, वहीं से आगे बढ़ते हैं:", "Jahaan hum ruke the, wahin se aage badhte hain:"),
+        "kn": ("ನಾವು ನಿಲ್ಲಿಸಿದ್ದಲ್ಲಿಂದ ಮುಂದುವರಿಸುತ್ತೇನೆ:", "Naavu nillisiddallinda munduvarisuttene:"),
+        "ta": ("நிறுத்திய இடத்திலிருந்து தொடர்கிறேன்:", "Niruththiya idaththilirundhu thodargiren:"),
+        "te": ("ఆపిన చోటు నుండి కొనసాగిస్తాను:", "Aapina chotu nundi konasaagistaanu:"),
+    },
+    "continue_check": {
+        "en": ("Shall we continue?",) * 2,
+        "hi": ("क्या हम आगे बढ़ें?", "Kya hum aage badhein?"),
+        "kn": ("ನಾವು ಮುಂದುವರಿಸೋಣವೇ?", "Naavu munduvarisonave?"),
+        "ta": ("நாம் தொடரலாமா?", "Naam thodaralaamaa?"),
+        "te": ("మనం కొనసాగిద్దామా?", "Manam konasaagiddaamaa?"),
+    },
+    "finish_notice_first": {
+        "en": ("One moment, please let me finish the notice first.",) * 2,
+        "hi": ("एक पल, कृपया पहले मुझे सूचना पूरी करने दीजिए।", "Ek pal, kripya pehle mujhe soochna poori karne dijiye."),
+        "kn": ("ಒಂದು ಕ್ಷಣ, ದಯವಿಟ್ಟು ಮೊದಲು ಸೂಚನೆಯನ್ನು ಪೂರ್ಣಗೊಳಿಸಲು ಬಿಡಿ.", "Ondu kshana, dayavittu modalu soochaneyannu poornagolisalu bidi."),
+        "ta": ("ஒரு நிமிடம், முதலில் அறிவிப்பை முடிக்க விடுங்கள்.", "Oru nimidam, mudhalil arivippai mudikka vidungal."),
+        "te": ("ఒక్క క్షణం, ముందుగా సూచనను పూర్తి చేయనివ్వండి.", "Okka kshanam, mundugaa soochananu poorti cheyanivvandi."),
+    },
+    "side_future_call": {
+        "en": ("Yes, we can call you again if you would like. You can say call me later at any time.",) * 2,
+        "hi": ("जी हाँ, आप चाहें तो हम आपको फिर कॉल कर सकते हैं। आप कभी भी 'बाद में कॉल करो' कह सकते हैं।",
+               "Ji haan, aap chahein to hum aapko phir call kar sakte hain. Aap kabhi bhi 'baad mein call karo' keh sakte hain."),
+        "kn": ("ಹೌದು, ನೀವು ಬಯಸಿದರೆ ನಾವು ಮತ್ತೆ ಕರೆ ಮಾಡಬಹುದು. ನೀವು ಯಾವಾಗ ಬೇಕಾದರೂ 'ಆಮೇಲೆ ಕರೆ ಮಾಡಿ' ಎಂದು ಹೇಳಬಹುದು.",
+               "Houdu, neevu bayasidare naavu matte kare maadabahudu. Neevu yaavaaga bekaadaru 'aamele kare maadi' endu helabahudu."),
+        "ta": ("ஆமாம், நீங்கள் விரும்பினால் மீண்டும் அழைக்கலாம். எப்போது வேண்டுமானாலும் 'பிறகு அழையுங்கள்' என்று சொல்லலாம்.",
+               "Aamaam, neengal virumbinaal meendum azhaikkalaam. Eppothu vendumaanaalum 'piragu azhaiyungal' endru sollalaam."),
+        "te": ("అవును, మీరు కోరుకుంటే మళ్ళీ కాల్ చేయగలము. మీరు ఎప్పుడైనా 'తర్వాత కాల్ చేయండి' అని చెప్పవచ్చు.",
+               "Avunu, meeru korukunte malli call cheyagalamu. Meeru eppudainaa 'tarvaata call cheyandi' ani cheppavachchu."),
+    },
+    "side_purpose": {
+        "en": ("This call is only to confirm your KYC details for {business}. "
+               "We will never ask for your bank OTP, PIN or password.",) * 2,
+        "hi": ("यह कॉल सिर्फ़ {business} के लिए आपकी KYC जानकारी की पुष्टि के लिए है। हम कभी भी आपका बैंक OTP, PIN या पासवर्ड नहीं माँगेंगे।",
+               "Yeh call sirf {business} ke liye aapki KYC jaankari ki pushti ke liye hai. Hum kabhi bhi aapka bank OTP, PIN ya password nahin maangenge."),
+        "kn": ("ಈ ಕರೆ {business} ಗಾಗಿ ನಿಮ್ಮ KYC ವಿವರಗಳನ್ನು ದೃಢೀಕರಿಸಲು ಮಾತ್ರ. ನಾವು ನಿಮ್ಮ ಬ್ಯಾಂಕ್ OTP, PIN ಅಥವಾ ಪಾಸ್‌ವರ್ಡ್ ಅನ್ನು ಎಂದಿಗೂ ಕೇಳುವುದಿಲ್ಲ.",
+               "Ee kare {business} gaagi nimma KYC vivaragalannu dhrudheekarisalu maatra. Naavu nimma bank OTP, PIN athava password annu endigu keluvudilla."),
+        "ta": ("இந்த அழைப்பு {business} க்காக உங்கள் KYC விவரங்களை உறுதிப்படுத்த மட்டுமே. உங்கள் வங்கி OTP, PIN அல்லது கடவுச்சொல்லை நாங்கள் ஒருபோதும் கேட்க மாட்டோம்.",
+               "Indha azhaippu {business} kkaaga ungal KYC vivarangalai urudhippaduththa mattume. Ungal vangi OTP, PIN allathu kadavuchollai naangal orupothum ketka maattom."),
+        "te": ("ఈ కాల్ {business} కోసం మీ KYC వివరాలను నిర్ధారించడానికి మాత్రమే. మేము మీ బ్యాంక్ OTP, PIN లేదా పాస్‌వర్డ్ ఎప్పుడూ అడగము.",
+               "Ee call {business} kosam mee KYC vivaraalanu nirdhaarinchadaaniki maatrame. Memu mee bank OTP, PIN leda password eppudoo adagamu."),
+    },
+    "side_identity": {
+        "en": ("I am Astra, an automated voice assistant from {business}. You can ask for a person at any time.",) * 2,
+        "hi": ("मैं Astra हूँ, {business} की स्वचालित वॉइस असिस्टेंट। आप कभी भी किसी इंसान से बात करने को कह सकते हैं।",
+               "Main Astra hoon, {business} ki swachalit voice assistant. Aap kabhi bhi kisi insaan se baat karne ko keh sakte hain."),
+        "kn": ("ನಾನು Astra, {business} ನ ಸ್ವಯಂಚಾಲಿತ ಧ್ವನಿ ಸಹಾಯಕಿ. ನೀವು ಯಾವಾಗ ಬೇಕಾದರೂ ವ್ಯಕ್ತಿಯೊಂದಿಗೆ ಮಾತನಾಡಲು ಕೇಳಬಹುದು.",
+               "Naanu Astra, {business} na swayamchaalita dhwani sahaayaki. Neevu yaavaaga bekaadaru vyaktiyondige maatanaadalu kelabahudu."),
+        "ta": ("நான் Astra, {business} இன் தானியங்கி குரல் உதவியாளர். எப்போது வேண்டுமானாலும் ஒரு நபரிடம் பேசக் கேட்கலாம்.",
+               "Naan Astra, {business} in thaaniyangi kural udhaviyaalar. Eppothu vendumaanaalum oru nabaridam pesa ketkalaam."),
+        "te": ("నేను Astra, {business} యొక్క ఆటోమేటెడ్ వాయిస్ అసిస్టెంట్. మీరు ఎప్పుడైనా ఒక వ్యక్తితో మాట్లాడాలని అడగవచ్చు.",
+               "Nenu Astra, {business} yokka automated voice assistant. Meeru eppudainaa oka vyaktito maatlaadaalani adagavachchu."),
+    },
+    "side_how_long": {
+        "en": ("It takes about two minutes.",) * 2,
+        "hi": ("इसमें लगभग दो मिनट लगते हैं।", "Ismein lagbhag do minute lagte hain."),
+        "kn": ("ಇದಕ್ಕೆ ಸುಮಾರು ಎರಡು ನಿಮಿಷ ಬೇಕಾಗುತ್ತದೆ.", "Idakke sumaaru eradu nimisha bekaaguttade."),
+        "ta": ("இதற்கு சுமார் இரண்டு நிமிடங்கள் ஆகும்.", "Idharku sumaar irandu nimidangal aagum."),
+        "te": ("దీనికి సుమారు రెండు నిమిషాలు పడుతుంది.", "Deeniki sumaaru rendu nimishaalu padutundi."),
+    },
+    "side_wait": {
+        "en": ("Sure, take your time. Say continue when you are ready.",) * 2,
+        "hi": ("ज़रूर, आराम से। तैयार हों तो 'आगे बढ़िए' कहिए।", "Zaroor, aaraam se. Taiyaar hon to 'aage badhiye' kahiye."),
+        "kn": ("ಖಂಡಿತ, ಆರಾಮವಾಗಿ. ಸಿದ್ಧರಾದಾಗ 'ಮುಂದುವರಿಸಿ' ಎಂದು ಹೇಳಿ.", "Khanditha, aaraamavaagi. Siddharaadaaga 'munduvarisi' endu heli."),
+        "ta": ("நிச்சயமாக, நிதானமாக. தயாரானதும் 'தொடருங்கள்' என்று சொல்லுங்கள்.", "Nichchayamaaga, nidhaanamaaga. Thayaaraanadhum 'thodarungal' endru sollungal."),
+        "te": ("తప్పకుండా, తీరికగా. సిద్ధమైనప్పుడు 'కొనసాగించండి' అని చెప్పండి.", "Tappakundaa, teerikagaa. Siddhamainappudu 'konasaaginchandi' ani cheppandi."),
+    },
+    "side_other": {
+        "en": ("On this call I can only help with confirming your KYC details. For anything else, you can ask for a person.",) * 2,
+        "hi": ("इस कॉल पर मैं सिर्फ़ आपकी KYC जानकारी की पुष्टि में मदद कर सकती हूँ। बाकी किसी बात के लिए आप किसी इंसान से बात करने को कह सकते हैं।",
+               "Is call par main sirf aapki KYC jaankari ki pushti mein madad kar sakti hoon. Baaki kisi baat ke liye aap kisi insaan se baat karne ko keh sakte hain."),
+        "kn": ("ಈ ಕರೆಯಲ್ಲಿ ನಾನು ನಿಮ್ಮ KYC ವಿವರಗಳ ದೃಢೀಕರಣಕ್ಕೆ ಮಾತ್ರ ಸಹಾಯ ಮಾಡಬಲ್ಲೆ. ಬೇರೆ ವಿಷಯಕ್ಕಾಗಿ ವ್ಯಕ್ತಿಯೊಂದಿಗೆ ಮಾತನಾಡಲು ಕೇಳಬಹುದು.",
+               "Ee kareyalli naanu nimma KYC vivaragala dhrudheekaranakke maatra sahaaya maadaballe. Bere vishayakkaagi vyaktiyondige maatanaadalu kelabahudu."),
+        "ta": ("இந்த அழைப்பில் உங்கள் KYC விவரங்களை உறுதிப்படுத்த மட்டுமே என்னால் உதவ முடியும். வேறு எதற்கும் ஒரு நபரிடம் பேசக் கேட்கலாம்.",
+               "Indha azhaippil ungal KYC vivarangalai urudhippaduththa mattume ennaal udhava mudiyum. Veru edharkum oru nabaridam pesa ketkalaam."),
+        "te": ("ఈ కాల్‌లో మీ KYC వివరాలను నిర్ధారించడంలో మాత్రమే నేను సహాయం చేయగలను. వేరే విషయానికి ఒక వ్యక్తితో మాట్లాడాలని అడగవచ్చు.",
+               "Ee call lo mee KYC vivaraalanu nirdhaarinchadamlo maatrame nenu sahaayam cheyagalanu. Vere vishayaaniki oka vyaktito maatlaadaalani adagavachchu."),
+    },
+    "resume_declined": {
+        "en": ("No problem. Would you like us to call you back later instead?",) * 2,
+        "hi": ("कोई बात नहीं। क्या हम आपको बाद में कॉल करें?", "Koi baat nahin. Kya hum aapko baad mein call karein?"),
+        "kn": ("ಪರವಾಗಿಲ್ಲ. ನಾವು ನಿಮಗೆ ಆಮೇಲೆ ಕರೆ ಮಾಡಬೇಕೆ?", "Paravaagilla. Naavu nimage aamele kare maadabeke?"),
+        "ta": ("பரவாயில்லை. பிறகு உங்களை அழைக்கட்டுமா?", "Paravaayillai. Piragu ungalai azhaikkattumaa?"),
+        "te": ("పర్వాలేదు. తర్వాత మీకు కాల్ చేయమంటారా?", "Parvaaledu. Tarvaata meeku call cheyamantaaraa?"),
+    },
+    # ---- talking like a person: empathy, choices, varied check-ins, everyday knowledge
+    "emp_angry": {
+        "en": ("I'm really sorry for the trouble. I'll keep this quick.",) * 2,
+        "hi": ("परेशानी के लिए सच में माफ़ी चाहती हूँ। मैं जल्दी ख़त्म करूँगी।", "Pareshani ke liye sach mein maafi chahti hoon. Main jaldi khatam karungi."),
+        "kn": ("ತೊಂದರೆಗಾಗಿ ನಿಜವಾಗಿಯೂ ಕ್ಷಮಿಸಿ. ನಾನು ಬೇಗ ಮುಗಿಸುತ್ತೇನೆ.", "Tondaregaagi nijavaagiyoo kshamisi. Naanu bega mugisuttene."),
+        "ta": ("சிரமத்துக்கு உண்மையிலேயே மன்னிக்கவும். நான் சீக்கிரம் முடிக்கிறேன்.", "Siramaththukku unmaiyileye mannikkavum. Naan seekkiram mudikkiren."),
+        "te": ("ఇబ్బందికి నిజంగా క్షమించండి. నేను త్వరగా ముగిస్తాను.", "Ibbandiki nijamgaa kshaminchandi. Nenu twaragaa mugistaanu."),
+    },
+    "emp_worried": {
+        "en": ("I completely understand. It is good to be careful on calls like this.",) * 2,
+        "hi": ("मैं पूरी तरह समझती हूँ। ऐसी कॉल पर सावधान रहना अच्छी बात है।", "Main poori tarah samajhti hoon. Aisi call par saavdhaan rehna achhi baat hai."),
+        "kn": ("ನನಗೆ ಸಂಪೂರ್ಣ ಅರ್ಥವಾಗುತ್ತದೆ. ಇಂತಹ ಕರೆಗಳಲ್ಲಿ ಎಚ್ಚರವಾಗಿರುವುದು ಒಳ್ಳೆಯದು.", "Nanage sampoorna arthavaaguttade. Intaha karegalalli echcharavaagiruvudu olleyadu."),
+        "ta": ("எனக்கு முழுமையாகப் புரிகிறது. இப்படிப்பட்ட அழைப்புகளில் கவனமாக இருப்பது நல்லது.", "Enakku muzhumaiyaaga purigiradhu. Ippadippatta azhaippugalil kavanamaaga iruppadhu nalladhu."),
+        "te": ("నాకు పూర్తిగా అర్థమైంది. ఇలాంటి కాల్స్‌లో జాగ్రత్తగా ఉండటం మంచిదే.", "Naaku poortigaa arthamaindi. Ilaanti calls lo jaagrattagaa undatam manchide."),
+    },
+    "emp_confused": {
+        "en": ("No problem, let me put it more simply.",) * 2,
+        "hi": ("कोई बात नहीं, मैं आसान तरीके से बताती हूँ।", "Koi baat nahin, main aasaan tareeke se batati hoon."),
+        "kn": ("ಪರವಾಗಿಲ್ಲ, ನಾನು ಸುಲಭವಾಗಿ ಹೇಳುತ್ತೇನೆ.", "Paravaagilla, naanu sulabhavaagi heluttene."),
+        "ta": ("பரவாயில்லை, நான் எளிமையாகச் சொல்கிறேன்.", "Paravaayillai, naan elimaiyaaga solgiren."),
+        "te": ("పర్వాలేదు, నేను సులభంగా చెబుతాను.", "Parvaaledu, nenu sulabhamgaa chebutaanu."),
+    },
+    "emp_busy": {
+        "en": ("Sure, I will keep it short.",) * 2,
+        "hi": ("ज़रूर, मैं छोटा रखूँगी।", "Zaroor, main chhota rakhungi."),
+        "kn": ("ಖಂಡಿತ, ನಾನು ಚಿಕ್ಕದಾಗಿ ಮುಗಿಸುತ್ತೇನೆ.", "Khanditha, naanu chikkadaagi mugisuttene."),
+        "ta": ("நிச்சயமாக, சுருக்கமாக முடிக்கிறேன்.", "Nichchayamaaga, surukkamaaga mudikkiren."),
+        "te": ("తప్పకుండా, చిన్నగా ముగిస్తాను.", "Tappakundaa, chinnagaa mugistaanu."),
+    },
+    "emp_sad": {
+        "en": ("I am so sorry to hear that. We can do this another time. Would you like me to call you back later?",) * 2,
+        "hi": ("यह सुनकर बहुत दुख हुआ। हम यह किसी और समय कर सकते हैं। क्या मैं आपको बाद में कॉल करूँ?",
+               "Yeh sunkar bahut dukh hua. Hum yeh kisi aur samay kar sakte hain. Kya main aapko baad mein call karoon?"),
+        "kn": ("ಅದನ್ನು ಕೇಳಿ ತುಂಬಾ ಬೇಸರವಾಯಿತು. ಇದನ್ನು ಬೇರೆ ಸಮಯದಲ್ಲಿ ಮಾಡಬಹುದು. ನಿಮಗೆ ಆಮೇಲೆ ಕರೆ ಮಾಡಲೇ?",
+               "Adannu keli tumbaa besaravaayitu. Idannu bere samayadalli maadabahudu. Nimage aamele kare maadale?"),
+        "ta": ("அதைக் கேட்டு மிகவும் வருத்தமாக இருக்கிறது. இதை வேறொரு நேரத்தில் செய்யலாம். உங்களைப் பிறகு அழைக்கட்டுமா?",
+               "Adhai kettu migavum varuththamaaga irukkiradhu. Idhai veroru nerathil seyyalaam. Ungalai piragu azhaikkattumaa?"),
+        "te": ("అది విని చాలా బాధగా ఉంది. దీన్ని మరో సమయంలో చేయవచ్చు. తర్వాత మీకు కాల్ చేయమంటారా?",
+               "Adi vini chaalaa baadhagaa undi. Deenni maro samayamlo cheyavachchu. Tarvaata meeku call cheyamantaaraa?"),
+    },
+    "still_there": {
+        "en": ("Are you still there? Take your time, I am listening.",) * 2,
+        "hi": ("क्या आप लाइन पर हैं? आराम से बोलिए, मैं सुन रही हूँ।", "Kya aap line par hain? Aaraam se boliye, main sun rahi hoon."),
+        "kn": ("ನೀವು ಲೈನ್‌ನಲ್ಲಿ ಇದ್ದೀರಾ? ಆರಾಮವಾಗಿ ಹೇಳಿ, ನಾನು ಕೇಳುತ್ತಿದ್ದೇನೆ.", "Neevu line nalli iddeeraa? Aaraamavaagi heli, naanu keluttiddene."),
+        "ta": ("நீங்கள் லைனில் இருக்கிறீர்களா? நிதானமாகச் சொல்லுங்கள், நான் கேட்கிறேன்.", "Neengal linil irukkireergalaa? Nidhaanamaaga sollungal, naan ketkiren."),
+        "te": ("మీరు లైన్‌లో ఉన్నారా? తీరికగా చెప్పండి, నేను వింటున్నాను.", "Meeru line lo unnaaraa? Teerikagaa cheppandi, nenu vintunnaanu."),
+    },
+    "options_offer": {
+        "en": ("I want to make sure I help you properly. We can continue with your KYC, I can ask a staff member to call you, "
+               "or I can call you back later. What would you like?",) * 2,
+        "hi": ("मैं ठीक से आपकी मदद करना चाहती हूँ। हम KYC जारी रख सकते हैं, कोई कर्मचारी आपको कॉल कर सकता है, या मैं बाद में कॉल कर सकती हूँ। आप क्या चाहेंगे?",
+               "Main theek se aapki madad karna chahti hoon. Hum KYC jaari rakh sakte hain, koi karmachaari aapko call kar sakta hai, ya main baad mein call kar sakti hoon. Aap kya chahenge?"),
+        "kn": ("ನಿಮಗೆ ಸರಿಯಾಗಿ ಸಹಾಯ ಮಾಡಲು ಬಯಸುತ್ತೇನೆ. ನಾವು KYC ಮುಂದುವರಿಸಬಹುದು, ಸಿಬ್ಬಂದಿಯೊಬ್ಬರು ನಿಮಗೆ ಕರೆ ಮಾಡಬಹುದು, ಅಥವಾ ನಾನು ಆಮೇಲೆ ಕರೆ ಮಾಡಬಹುದು. ನಿಮಗೆ ಯಾವುದು ಬೇಕು?",
+               "Nimage sariyaagi sahaaya maadalu bayasuttene. Naavu KYC munduvarisabahudu, sibbandiyobbaru nimage kare maadabahudu, athava naanu aamele kare maadabahudu. Nimage yaavudu beku?"),
+        "ta": ("உங்களுக்குச் சரியாக உதவ விரும்புகிறேன். KYC-ஐத் தொடரலாம், ஊழியர் ஒருவர் உங்களை அழைக்கலாம், அல்லது நான் பிறகு அழைக்கலாம். உங்களுக்கு எது வேண்டும்?",
+               "Ungalukku sariyaaga udhava virumbugiren. KYC-ai thodaralaam, oozhiyar oruvar ungalai azhaikkalaam, allathu naan piragu azhaikkalaam. Ungalukku edhu vendum?"),
+        "te": ("మీకు సరిగ్గా సహాయం చేయాలనుకుంటున్నాను. మనం KYC కొనసాగించవచ్చు, సిబ్బంది ఒకరు మీకు కాల్ చేయవచ్చు, లేదా నేను తర్వాత కాల్ చేయవచ్చు. మీకు ఏది కావాలి?",
+               "Meeku sariggaa sahaayam cheyaalanukuntunnaanu. Manam KYC konasaaginchavachchu, sibbandi okaru meeku call cheyavachchu, leda nenu tarvaata call cheyavachchu. Meeku edi kaavaali?"),
+    },
+    "continue_check_2": {
+        "en": ("Shall we go back to your KYC now?",) * 2,
+        "hi": ("क्या अब हम आपकी KYC पर वापस चलें?", "Kya ab hum aapki KYC par wapas chalein?"),
+        "kn": ("ಈಗ ನಿಮ್ಮ KYC ಗೆ ವಾಪಸ್ ಹೋಗೋಣವೇ?", "Eega nimma KYC ge vaapas hogonave?"),
+        "ta": ("இப்போது உங்கள் KYC-க்குத் திரும்பலாமா?", "Ippodhu ungal KYC-kku thirumbalaamaa?"),
+        "te": ("ఇప్పుడు మీ KYC కి తిరిగి వెళ్దామా?", "Ippudu mee KYC ki tirigi veldaamaa?"),
+    },
+    "continue_check_3": {
+        "en": ("Can we carry on from where we stopped?",) * 2,
+        "hi": ("क्या हम वहीं से आगे बढ़ें जहाँ रुके थे?", "Kya hum wahin se aage badhein jahaan ruke the?"),
+        "kn": ("ನಿಲ್ಲಿಸಿದ ಕಡೆಯಿಂದ ಮುಂದುವರಿಸೋಣವೇ?", "Nillisida kadeyinda munduvarisonave?"),
+        "ta": ("நிறுத்திய இடத்திலிருந்து தொடரலாமா?", "Niruththiya idaththilirundhu thodaralaamaa?"),
+        "te": ("ఆపిన చోటు నుండి కొనసాగిద్దామా?", "Aapina chotu nundi konasaagiddaamaa?"),
+    },
+    "take_your_time": {
+        "en": ("No problem, take your time. Just say continue whenever you are ready.",) * 2,
+        "hi": ("कोई बात नहीं, आराम से। जब तैयार हों तो 'आगे बढ़िए' कहिए।", "Koi baat nahin, aaraam se. Jab taiyaar hon to 'aage badhiye' kahiye."),
+        "kn": ("ಪರವಾಗಿಲ್ಲ, ಆರಾಮವಾಗಿ. ಸಿದ್ಧರಾದಾಗ 'ಮುಂದುವರಿಸಿ' ಎಂದು ಹೇಳಿ.", "Paravaagilla, aaraamavaagi. Siddharaadaaga 'munduvarisi' endu heli."),
+        "ta": ("பரவாயில்லை, நிதானமாக. தயாரானதும் 'தொடருங்கள்' என்று சொல்லுங்கள்.", "Paravaayillai, nidhaanamaaga. Thayaaraanadhum 'thodarungal' endru sollungal."),
+        "te": ("పర్వాలేదు, తీరికగా. సిద్ధమైనప్పుడు 'కొనసాగించండి' అని చెప్పండి.", "Parvaaledu, teerikagaa. Siddhamainappudu 'konasaaginchandi' ani cheppandi."),
+    },
+    "kb_which_details": {
+        "en": ("Just a few quick things: your date of birth, a 4-digit code we send by SMS, and a check of your name and address. "
+               "Nothing else, and never your bank details.",) * 2,
+        "hi": ("बस कुछ छोटी बातें: आपकी जन्म तिथि, SMS से भेजा गया 4 अंकों का कोड, और आपके नाम व पते की जाँच। इसके अलावा कुछ नहीं, और बैंक की जानकारी कभी नहीं।",
+               "Bas kuch chhoti baatein: aapki janm tithi, SMS se bheja gaya 4 ankon ka code, aur aapke naam va pate ki jaanch. Iske alaawa kuch nahin, aur bank ki jaankari kabhi nahin."),
+        "kn": ("ಕೆಲವೇ ಸಣ್ಣ ವಿಷಯಗಳು: ನಿಮ್ಮ ಹುಟ್ಟಿದ ದಿನಾಂಕ, SMS ಮೂಲಕ ಕಳುಹಿಸುವ 4 ಅಂಕೆಯ ಕೋಡ್, ಮತ್ತು ನಿಮ್ಮ ಹೆಸರು ಹಾಗೂ ವಿಳಾಸದ ಪರಿಶೀಲನೆ. ಇನ್ನೇನೂ ಇಲ್ಲ, ಬ್ಯಾಂಕ್ ವಿವರಗಳನ್ನು ಎಂದಿಗೂ ಕೇಳುವುದಿಲ್ಲ.",
+               "Kelave sanna vishayagalu: nimma huttida dinaanka, SMS moolaka kaluhisuva 4 ankeya code, mattu nimma hesaru haagoo vilaasada parisheelane. Innenoo illa, bank vivaragalannu endigu keluvudilla."),
+        "ta": ("சில சிறிய விஷயங்கள் மட்டும்: உங்கள் பிறந்த தேதி, SMS-இல் அனுப்பும் 4 இலக்கக் குறியீடு, மற்றும் உங்கள் பெயர், முகவரி சரிபார்ப்பு. வேறு எதுவும் இல்லை, வங்கி விவரங்களை ஒருபோதும் கேட்க மாட்டோம்.",
+               "Sila siriya vishayangal mattum: ungal pirandha thethi, SMS-il anuppum 4 ilakka kuriyeedu, matrum ungal peyar, mugavari saripaarppu. Veru edhuvum illai, vangi vivarangalai orupothum ketka maattom."),
+        "te": ("కొన్ని చిన్న విషయాలు మాత్రమే: మీ పుట్టిన తేదీ, SMS ద్వారా పంపే 4 అంకెల కోడ్, మరియు మీ పేరు, చిరునామా తనిఖీ. ఇంకేమీ లేదు, బ్యాంక్ వివరాలు ఎప్పుడూ అడగము.",
+               "Konni chinna vishayaalu maatrame: mee puttina tedee, SMS dwaaraa pampe 4 ankela code, mariyu mee peru, chirunaamaa tanikhee. Inkemee ledu, bank vivaraalu eppudoo adagamu."),
+    },
+    "kb_why_kyc": {
+        "en": ("Financial companies have to keep customer details up to date under KYC rules. It keeps your account active and safe from misuse.",) * 2,
+        "hi": ("KYC नियमों के तहत वित्तीय कंपनियों को ग्राहकों की जानकारी अपडेट रखनी होती है। इससे आपका खाता चालू और सुरक्षित रहता है।",
+               "KYC niyamon ke tahat vittiya companiyon ko graahakon ki jaankari update rakhni hoti hai. Isse aapka khaata chaalu aur surakshit rehta hai."),
+        "kn": ("KYC ನಿಯಮಗಳ ಪ್ರಕಾರ ಹಣಕಾಸು ಸಂಸ್ಥೆಗಳು ಗ್ರಾಹಕರ ವಿವರಗಳನ್ನು ನವೀಕರಿಸಿ ಇಡಬೇಕು. ಇದರಿಂದ ನಿಮ್ಮ ಖಾತೆ ಚಾಲ್ತಿಯಲ್ಲಿ ಮತ್ತು ಸುರಕ್ಷಿತವಾಗಿರುತ್ತದೆ.",
+               "KYC niyamagala prakaara hanakaasu samsthegalu graahakara vivaragalannu naveekarisi idabeku. Idarinda nimma khaate chaaltiyalli mattu surakshitavaagiruttade."),
+        "ta": ("KYC விதிகளின்படி நிதி நிறுவனங்கள் வாடிக்கையாளர் விவரங்களைப் புதுப்பித்து வைக்க வேண்டும். இதனால் உங்கள் கணக்கு செயலிலும் பாதுகாப்பாகவும் இருக்கும்.",
+               "KYC vidhigalinpadi nidhi niruvanangal vaadikkaiyaalar vivarangalai pudhuppiththu vaikka vendum. Idhanaal ungal kanakku seyalilum paadhukaappaagavum irukkum."),
+        "te": ("KYC నిబంధనల ప్రకారం ఆర్థిక సంస్థలు కస్టమర్ వివరాలను తాజాగా ఉంచాలి. దీని వల్ల మీ ఖాతా చురుకుగా, సురక్షితంగా ఉంటుంది.",
+               "KYC nibandhanala prakaaram aarthika samsthalu customer vivaraalanu taajaagaa unchaali. Deeni valla mee khaataa churukugaa, surakshitamgaa untundi."),
+    },
+    "kb_if_not_done": {
+        "en": ("If the details are not confirmed, your account may be put on hold until they are updated. It only takes about two minutes now.",) * 2,
+        "hi": ("अगर जानकारी की पुष्टि नहीं होती, तो अपडेट होने तक खाता रोका जा सकता है। अभी इसमें सिर्फ़ दो मिनट लगेंगे।",
+               "Agar jaankari ki pushti nahin hoti, to update hone tak khaata roka ja sakta hai. Abhi ismein sirf do minute lagenge."),
+        "kn": ("ವಿವರಗಳು ದೃಢೀಕರಣವಾಗದಿದ್ದರೆ, ನವೀಕರಿಸುವವರೆಗೆ ಖಾತೆಯನ್ನು ತಡೆಹಿಡಿಯಬಹುದು. ಈಗ ಕೇವಲ ಎರಡು ನಿಮಿಷ ಬೇಕು.",
+               "Vivaragalu dhrudheekaranavaagadiddare, naveekarisuvavarege khaateyannu tadehidiyabahudu. Eega keval eradu nimisha beku."),
+        "ta": ("விவரங்கள் உறுதிப்படுத்தப்படாவிட்டால், புதுப்பிக்கும் வரை கணக்கு நிறுத்தி வைக்கப்படலாம். இப்போது இரண்டு நிமிடங்கள் மட்டுமே ஆகும்.",
+               "Vivarangal urudhippaduththappadaavittaal, pudhuppikkum varai kanakku niruththi vaikkappadalaam. Ippodhu irandu nimidangal mattume aagum."),
+        "te": ("వివరాలు నిర్ధారించకపోతే, నవీకరించే వరకు ఖాతా నిలిపివేయబడవచ్చు. ఇప్పుడు కేవలం రెండు నిమిషాలు పడుతుంది.",
+               "Vivaraalu nirdhaarinchakapote, naveekarinche varaku khaataa nilipiveyabadavachchu. Ippudu kevalam rendu nimishaalu padutundi."),
+    },
+    "kb_cost": {
+        "en": ("There is no charge at all. We will never ask you to pay anything on this call.",) * 2,
+        "hi": ("इसका कोई शुल्क नहीं है। इस कॉल पर हम आपसे कभी कोई पैसा नहीं माँगेंगे।", "Iska koi shulk nahin hai. Is call par hum aapse kabhi koi paisa nahin maangenge."),
+        "kn": ("ಇದಕ್ಕೆ ಯಾವುದೇ ಶುಲ್ಕವಿಲ್ಲ. ಈ ಕರೆಯಲ್ಲಿ ನಾವು ಎಂದಿಗೂ ಹಣ ಕೇಳುವುದಿಲ್ಲ.", "Idakke yaavude shulkavilla. Ee kareyalli naavu endigu hana keluvudilla."),
+        "ta": ("இதற்கு எந்தக் கட்டணமும் இல்லை. இந்த அழைப்பில் நாங்கள் ஒருபோதும் பணம் கேட்க மாட்டோம்.", "Idharku endha kattanamum illai. Indha azhaippil naangal orupothum panam ketka maattom."),
+        "te": ("దీనికి ఎలాంటి రుసుము లేదు. ఈ కాల్‌లో మేము ఎప్పుడూ డబ్బు అడగము.", "Deeniki elaanti rusumu ledu. Ee call lo memu eppudoo dabbu adagamu."),
+    },
+    "kb_number_source": {
+        "en": ("This is the mobile number registered with your {business} account.",) * 2,
+        "hi": ("यह वही मोबाइल नंबर है जो आपके {business} खाते में रजिस्टर्ड है।", "Yeh wahi mobile number hai jo aapke {business} khaate mein registered hai."),
+        "kn": ("ಇದು ನಿಮ್ಮ {business} ಖಾತೆಯಲ್ಲಿ ನೋಂದಾಯಿತ ಮೊಬೈಲ್ ಸಂಖ್ಯೆ.", "Idu nimma {business} khaateyalli nondaayita mobile sankhye."),
+        "ta": ("இது உங்கள் {business} கணக்கில் பதிவு செய்யப்பட்ட மொபைல் எண்.", "Idhu ungal {business} kanakkil pathivu seyyappatta mobile en."),
+        "te": ("ఇది మీ {business} ఖాతాలో నమోదైన మొబైల్ నంబర్.", "Idi mee {business} khaataalo namodaina mobile number."),
+    },
+    "kb_branch": {
+        "en": ("Yes, you can also visit the branch with your ID proof. This call just saves you the trip.",) * 2,
+        "hi": ("जी हाँ, आप पहचान पत्र लेकर शाखा भी जा सकते हैं। यह कॉल बस आपका आना-जाना बचाती है।", "Ji haan, aap pehchaan patra lekar shaakha bhi ja sakte hain. Yeh call bas aapka aana-jaana bachaati hai."),
+        "kn": ("ಹೌದು, ಗುರುತಿನ ಚೀಟಿಯೊಂದಿಗೆ ಶಾಖೆಗೂ ಬರಬಹುದು. ಈ ಕರೆ ನಿಮ್ಮ ಓಡಾಟವನ್ನು ಉಳಿಸುತ್ತದೆ.", "Houdu, gurutina cheetiyondige shaakhegoo barabahudu. Ee kare nimma odaatavannu ulisuttade."),
+        "ta": ("ஆமாம், அடையாளச் சான்றுடன் கிளைக்கும் வரலாம். இந்த அழைப்பு உங்கள் அலைச்சலைச் சேமிக்கிறது.", "Aamaam, adaiyaala saandrudan kilaikkum varalaam. Indha azhaippu ungal alaichchalai semikkiradhu."),
+        "te": ("అవును, గుర్తింపు పత్రంతో బ్రాంచ్‌కి కూడా రావచ్చు. ఈ కాల్ మీ ప్రయాణాన్ని ఆదా చేస్తుంది.", "Avunu, gurtimpu patramto branch ki kooda raavachchu. Ee call mee prayaanaanni aadaa chestundi."),
+    },
+    "kb_data_safety": {
+        "en": ("Your details stay only with {business}, they are stored encrypted, and the recording is deleted after the retention period.",) * 2,
+        "hi": ("आपकी जानकारी सिर्फ़ {business} के पास रहती है, एन्क्रिप्ट करके रखी जाती है, और तय समय के बाद रिकॉर्डिंग मिटा दी जाती है।",
+               "Aapki jaankari sirf {business} ke paas rehti hai, encrypt karke rakhi jaati hai, aur tay samay ke baad recording mita di jaati hai."),
+        "kn": ("ನಿಮ್ಮ ವಿವರಗಳು {business} ಬಳಿ ಮಾತ್ರ ಇರುತ್ತವೆ, ಎನ್‌ಕ್ರಿಪ್ಟ್ ಮಾಡಿ ಇಡಲಾಗುತ್ತದೆ, ಮತ್ತು ನಿಗದಿತ ಅವಧಿಯ ನಂತರ ರೆಕಾರ್ಡಿಂಗ್ ಅಳಿಸಲಾಗುತ್ತದೆ.",
+               "Nimma vivaragalu {business} bali maatra iruttave, encrypt maadi idalaaguttade, mattu nigadita avadhiya nantara recording alisalaaguttade."),
+        "ta": ("உங்கள் விவரங்கள் {business} இடம் மட்டுமே இருக்கும், மறைகுறியாக்கம் செய்து வைக்கப்படும், குறிப்பிட்ட காலத்துக்குப் பிறகு பதிவு நீக்கப்படும்.",
+               "Ungal vivarangal {business} idam mattume irukkum, maraikuriyaakkam seydhu vaikkappadum, kurippitta kaalaththukku piragu pathivu neekkappadum."),
+        "te": ("మీ వివరాలు {business} దగ్గర మాత్రమే ఉంటాయి, ఎన్‌క్రిప్ట్ చేసి ఉంచబడతాయి, నిర్ణీత కాలం తర్వాత రికార్డింగ్ తొలగించబడుతుంది.",
+               "Mee vivaraalu {business} daggara maatrame untaayi, encrypt chesi unchabadataayi, nirneeta kaalam tarvaata recording tolaginchabadutundi."),
+    },
+    "kb_sms_code": {
+        "en": ("The code is a 4-digit number in an SMS from {business}, sent during this call. It only proves this phone is yours. "
+               "If it has not arrived, please wait a few seconds.",) * 2,
+        "hi": ("कोड {business} के SMS में 4 अंकों का नंबर है, जो इसी कॉल के दौरान भेजा जाता है। इससे बस यह पता चलता है कि यह फ़ोन आपका है। अगर नहीं आया है, तो कुछ सेकंड रुकिए।",
+               "Code {business} ke SMS mein 4 ankon ka number hai, jo isi call ke dauraan bheja jaata hai. Isse bas yeh pata chalta hai ki yeh phone aapka hai. Agar nahin aaya hai, to kuch second rukiye."),
+        "kn": ("ಕೋಡ್ ಎಂದರೆ ಈ ಕರೆಯ ಸಮಯದಲ್ಲಿ {business} ನಿಂದ ಬರುವ SMS ನಲ್ಲಿರುವ 4 ಅಂಕೆಯ ಸಂಖ್ಯೆ. ಈ ಫೋನ್ ನಿಮ್ಮದೇ ಎಂದು ಅದು ತೋರಿಸುತ್ತದೆ. ಇನ್ನೂ ಬಂದಿಲ್ಲದಿದ್ದರೆ, ಕೆಲವು ಸೆಕೆಂಡು ಕಾಯಿರಿ.",
+               "Code endare ee kareya samayadalli {business} ninda baruva SMS nalliruva 4 ankeya sankhye. Ee phone nimmade endu adu toruttade. Innoo bandilladiddare, kelavu second kaayiri."),
+        "ta": ("குறியீடு என்பது இந்த அழைப்பின் போது {business} அனுப்பும் SMS-இல் உள்ள 4 இலக்க எண். இந்த போன் உங்களுடையது என்பதை அது காட்டுகிறது. இன்னும் வரவில்லை என்றால், சில வினாடிகள் காத்திருங்கள்.",
+               "Kuriyeedu enbadhu indha azhaippin pothu {business} anuppum SMS-il ulla 4 ilakka en. Indha phone ungaludaiyadhu enbadhai adhu kaattugiradhu. Innum varavillai endraal, sila vinaadigal kaaththirungal."),
+        "te": ("కోడ్ అంటే ఈ కాల్ సమయంలో {business} నుండి వచ్చే SMS లోని 4 అంకెల నంబర్. ఈ ఫోన్ మీదేనని అది చూపిస్తుంది. ఇంకా రాకపోతే, కొన్ని సెకన్లు ఆగండి.",
+               "Code ante ee call samayamlo {business} nundi vachche SMS loni 4 ankela number. Ee phone meedenani adi choopistundi. Inkaa raakapote, konni secondlu aagandi."),
+    },
+    "kb_how_are_you": {
+        "en": ("I am doing well, thank you for asking!",) * 2,
+        "hi": ("मैं ठीक हूँ, पूछने के लिए धन्यवाद!", "Main theek hoon, poochhne ke liye dhanyavaad!"),
+        "kn": ("ನಾನು ಚೆನ್ನಾಗಿದ್ದೇನೆ, ಕೇಳಿದ್ದಕ್ಕೆ ಧನ್ಯವಾದಗಳು!", "Naanu chennaagiddene, keliddakke dhanyavaadagalu!"),
+        "ta": ("நான் நன்றாக இருக்கிறேன், கேட்டதற்கு நன்றி!", "Naan nandraaga irukkiren, kettadharku nandri!"),
+        "te": ("నేను బాగున్నాను, అడిగినందుకు ధన్యవాదాలు!", "Nenu baagunnaanu, adiginanduku dhanyavaadaalu!"),
+    },
+    "kb_thanks": {
+        "en": ("You are most welcome!",) * 2,
+        "hi": ("आपका स्वागत है!", "Aapka swaagat hai!"),
+        "kn": ("ಪರವಾಗಿಲ್ಲ, ಸಂತೋಷ!", "Paravaagilla, santosha!"),
+        "ta": ("பரவாயில்லை, மகிழ்ச்சி!", "Paravaayillai, magizhchi!"),
+        "te": ("పర్వాలేదు, సంతోషం!", "Parvaaledu, santosham!"),
+    },
+    "kb_time": {
+        "en": ("It is {value} right now.",) * 2,
+        "hi": ("अभी समय है {value}।", "Abhi samay hai {value}."),
+        "kn": ("ಈಗ ಸಮಯ {value}.", "Eega samaya {value}."),
+        "ta": ("இப்போது நேரம் {value}.", "Ippodhu neram {value}."),
+        "te": ("ఇప్పుడు సమయం {value}.", "Ippudu samayam {value}."),
+    },
+    "kb_unknown": {
+        "en": ("That is a good question, but I cannot look that up on this call. I am only here to help with your KYC today.",) * 2,
+        "hi": ("अच्छा सवाल है, पर इस कॉल पर मैं यह देख नहीं सकती। आज मैं सिर्फ़ आपकी KYC में मदद के लिए हूँ।",
+               "Achha sawaal hai, par is call par main yeh dekh nahin sakti. Aaj main sirf aapki KYC mein madad ke liye hoon."),
+        "kn": ("ಒಳ್ಳೆಯ ಪ್ರಶ್ನೆ, ಆದರೆ ಈ ಕರೆಯಲ್ಲಿ ನಾನು ಅದನ್ನು ನೋಡಲು ಆಗುವುದಿಲ್ಲ. ಇವತ್ತು ನಾನು ನಿಮ್ಮ KYC ಗೆ ಸಹಾಯ ಮಾಡಲು ಮಾತ್ರ ಇದ್ದೇನೆ.",
+               "Olleya prashne, aadare ee kareyalli naanu adannu nodalu aaguvudilla. Ivattu naanu nimma KYC ge sahaaya maadalu maatra iddene."),
+        "ta": ("நல்ல கேள்வி, ஆனால் இந்த அழைப்பில் அதைப் பார்க்க முடியாது. இன்று உங்கள் KYC-க்கு உதவ மட்டுமே இருக்கிறேன்.",
+               "Nalla kelvi, aanaal indha azhaippil adhai paarkka mudiyaadhu. Indru ungal KYC-kku udhava mattume irukkiren."),
+        "te": ("మంచి ప్రశ్న, కానీ ఈ కాల్‌లో నేను దాన్ని చూడలేను. ఈరోజు నేను మీ KYC కి సహాయం చేయడానికి మాత్రమే ఉన్నాను.",
+               "Manchi prashna, kaanee ee call lo nenu daanni choodalenu. Eeroju nenu mee KYC ki sahaayam cheyadaaniki maatrame unnaanu."),
     },
 }
 
@@ -470,11 +760,48 @@ MONTHS = {
 }
 
 
+# ---- the languages in server/langs/ (one reviewable file each) are merged in here
+from . import langs as _langs  # noqa: E402
+
+for _m in _langs.MODULES:
+    LANG_NAMES[_m.CODE] = _m.NAME
+    SPEECH_LOCALES[_m.CODE] = _m.LOCALE
+    REVIEW[_m.CODE] = _m.REVIEW
+    MONTHS[_m.CODE] = _m.MONTHS
+    for _k in P:
+        P[_k][_m.CODE] = _m.LINES[_k]
+LANGS = LANGS + _langs.CODES
+NATIVE_NAMES = {"en": "English", "hi": "हिन्दी", "kn": "ಕನ್ನಡ", "ta": "தமிழ்", "te": "తెలుగు",
+                **{_m.CODE: _m.NATIVE_NAME for _m in _langs.MODULES}}
+SARVAM_CODES = {**SPEECH_LOCALES, **{_m.CODE: _m.SARVAM_CODE for _m in _langs.MODULES}}
+
+
+_SENTENCE = re.compile(r"(?<=[.?!।])\s+")
+TEXT_KEYS = ("text", "roman", "en")
+
+
+def _clauses(text: str, roman: str, en: str) -> list[dict]:
+    """Split one line into sentence-sized clauses, aligned across native/roman/English.
+
+    Clauses are the unit of barge-in resume: if the customer interrupts, Astra
+    replays the clause that was cut from its start, never a fragment of it. If
+    the three versions don't have the same number of sentences, the whole line
+    is one clause (safe: a complete statement is always replayed).
+    """
+    parts = [_SENTENCE.split(t.strip()) for t in (text, roman, en)]
+    if len({len(p) for p in parts}) != 1:
+        return [{"text": text, "roman": roman, "en": en}]
+    return [{"text": a, "roman": b, "en": c} for a, b, c in zip(*parts)]
+
+
 def line(key: str, lang: str, **kw) -> dict:
-    """Return {'text', 'roman', 'en'} for one prompt key, with values filled in.
+    """Return {'text', 'roman', 'en', 'clauses', 'src'} for one prompt key, with values filled in.
 
     `value` may be a dict {lang: str, 'roman': str} for language-aware values
-    such as dates; plain strings are used as-is.
+    such as dates; plain strings are used as-is. `clauses` are the sentence-level
+    pieces (each tagged with `src`, the index of the line it came from) and `src`
+    lists the (key, value) of each line, so an interrupted utterance can be
+    regenerated in another language when the customer switches mid-digression.
     """
     lang = lang if lang in LANGS else "en"
     native, roman = P[key][lang]
@@ -486,16 +813,45 @@ def line(key: str, lang: str, **kw) -> dict:
         v_native, v_roman, v_en = v.get(lang, v["en"]), v.get("roman", v["en"]), v["en"]
     else:
         v_native = v_roman = v_en = v
-    return {
+    out = {
         "text": native.format(value=v_native, **kw),
         "roman": roman.format(value=v_roman, **kw),
         "en": en.format(value=v_en, **kw),
     }
+    out["clauses"] = [{**c, "src": 0} for c in _clauses(out["text"], out["roman"], out["en"])]
+    out["src"] = [{"key": key, "value": v}]
+    return out
 
 
 def join(*parts: dict) -> dict:
-    """Concatenate several `line()` results into one utterance."""
-    return {k: " ".join(p[k] for p in parts) for k in ("text", "roman", "en")}
+    """Concatenate several `line()` results into one utterance (clauses and sources too)."""
+    out = {k: " ".join(p[k] for p in parts if p.get(k)) for k in TEXT_KEYS}
+    out["clauses"], out["src"] = [], []
+    for p in parts:
+        base = len(out["src"])
+        out["clauses"] += [{**c, "src": c["src"] + base} for c in p.get("clauses", [])]
+        out["src"] += p.get("src", [])
+    return out
+
+
+def free(text: str, roman: str | None = None, en: str | None = None) -> dict:
+    """An utterance that is not a reviewed prompt line (written live by the conversation model)."""
+    roman = roman or text
+    en = en or text
+    return {"text": text, "roman": roman, "en": en,
+            "clauses": [{**c, "src": 0} for c in _clauses(text, roman, en)],
+            "src": [{"key": "_free", "value": ""}]}
+
+
+def from_clauses(clauses: list[dict], src: list[dict]) -> dict:
+    """Rebuild an utterance from a slice of clauses (used to resume after an interruption)."""
+    used = sorted({c["src"] for c in clauses})
+    remap = {old: new for new, old in enumerate(used)}
+    return {
+        **{k: " ".join(c[k] for c in clauses) for k in TEXT_KEYS},
+        "clauses": [{**c, "src": remap[c["src"]]} for c in clauses],
+        "src": [src[i] for i in used],
+    }
 
 
 def format_date(day: int, month: int, year: int) -> dict:

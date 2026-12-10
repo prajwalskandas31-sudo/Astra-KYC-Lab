@@ -16,10 +16,10 @@ from pathlib import Path
 from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Request, Response, UploadFile
 from fastapi.responses import JSONResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
-from . import anchors, audit, dialogue, jobs, metrics, nlu, providers, review, security, sms, telephony
+from . import anchors, audit, dialogue, jobs, llm, locality, metrics, nlu, providers, review, security, sms, telephony
 from .db import _id as _new_id
 from .db import Call, Callback, Customer, SessionLocal, SmsLog, StaffEvent, Turn, User, init_db, log_event, reset
 from .prompts import LANG_NAMES, LANGS, REVIEW, SPEECH_LOCALES, review_sheet
@@ -35,6 +35,8 @@ BUSINESS = {
     "otp": os.getenv("SMS_CALL_CODE", "on").lower() not in ("off", "0", "false", "no"),
     "helper_check": os.getenv("HELPER_CHECK", "on").lower() not in ("off", "0", "false", "no"),
 }
+# Optional conversation model (ASTRA_LLM=claude): free, human replies to off-script talk. None = offline only.
+BRAIN = llm.from_env(BUSINESS_NAME)
 DEMO_MODE = os.getenv("DEMO_MODE", "true").lower() in ("1", "true", "yes", "on")
 WEB_DIR = Path(__file__).resolve().parent.parent / "web"
 COOKIE = "astra_session"
@@ -84,7 +86,7 @@ def bootstrap_admin(db: Session) -> None:
 
 def system_warnings() -> list[str]:
     return (providers.status()["warnings"] + security.key_warnings() + anchors.warnings()
-            + sms.status()["warnings"] + telephony.status()["warnings"])
+            + sms.status()["warnings"] + telephony.status()["warnings"] + llm.status()["warnings"])
 
 
 @asynccontextmanager
@@ -296,6 +298,8 @@ def config():
         "provider": providers.status(),
         "sms": sms.status(),
         "telephony": telephony.status(),
+        "conversation_model": {**{k: v for k, v in llm.status().items() if k != "warnings"},
+                               "usage": BRAIN.usage() if hasattr(BRAIN, "usage") else None},
         "retention_days": jobs.RETENTION_DAYS,
         "languages": [{"code": c, "name": LANG_NAMES[c], "locale": SPEECH_LOCALES[c], "review": REVIEW[c]} for c in LANGS],
     }
@@ -351,7 +355,10 @@ def erase_customer(customer_id: str, staff: Staff = Depends(require("admin")), d
     return {"ok": True, "calls_deleted": n}
 
 
-_LANG_ALIASES = {"kannada": "kn", "hindi": "hi", "english": "en", "tamil": "ta", "telugu": "te", **{c: c for c in LANGS}}
+AUTO = "auto"   # customer language "auto" = pick by location (server/locality.py)
+_LANG_ALIASES = {"kannada": "kn", "hindi": "hi", "english": "en", "tamil": "ta", "telugu": "te", "marathi": "mr",
+                 "bengali": "bn", "bangla": "bn", "gujarati": "gu", "malayalam": "ml", "punjabi": "pa", "panjabi": "pa",
+                 "odia": "or", "oriya": "or", "od": "or", "auto": "auto", "location": "auto", **{c: c for c in LANGS}}
 
 
 def _parse_dob(value: str) -> str | None:
@@ -392,7 +399,7 @@ async def upload_customers(file: UploadFile = File(...), staff: Staff = Depends(
         dob = _parse_dob(row["date_of_birth"])
         pan = re.sub(r"\D", "", row["pan_last4"])[-4:]
         if not row["name"] or not lang or not dob or len(pan) != 4 or not row["address"]:
-            errors.append(f"Row {i}: check name, language (kn/hi/en/ta/te), date_of_birth (YYYY-MM-DD) and 4-digit pan_last4")
+            errors.append(f"Row {i}: check name, language (en/hi/kn/ta/te/mr/bn/gu/ml/pa/or or auto), date_of_birth (YYYY-MM-DD) and 4-digit pan_last4")
             continue
         address, red = nlu.redact(row["address"])
         if red:
@@ -428,6 +435,9 @@ class TurnIn(BaseModel):
     text: str = ""
     confidence: float | None = None
     silence: bool = False
+    # Barge-in: index of the clause (say.clauses) Astra was speaking when the customer
+    # talked over it. None = Astra finished speaking before the customer answered.
+    interrupted_at: int | None = Field(default=None, ge=0, le=500)
 
 
 def _reply(call: Call, utt: dict, note: str | None = None) -> dict:
@@ -435,7 +445,7 @@ def _reply(call: Call, utt: dict, note: str | None = None) -> dict:
     return {
         "note": note,
         "call_id": call.id,
-        "say": utt,
+        "say": _say_out(utt),
         "lang": s["lang"],
         "locale": SPEECH_LOCALES[s["lang"]],
         "step": s["step"],
@@ -443,18 +453,27 @@ def _reply(call: Call, utt: dict, note: str | None = None) -> dict:
         "status": s["status"],
         "slow": bool(s.get("slow")),
         "assisted": bool(s.get("assisted")),
+        "digression": bool((s.get("digression") or {}).get("active")),
+        "barge_in": bool(s.get("barge_in_ok", True)),
+        "lang_source": s.get("lang_source"),
     }
 
 
+def _say_out(utt: dict) -> dict:
+    """What the client needs to speak a line: the text versions plus clause boundaries."""
+    return {"text": utt["text"], "roman": utt["roman"], "en": utt["en"],
+            "clauses": [{k: c[k] for k in ("text", "roman", "en")} for c in utt.get("clauses", [])]}
+
+
 def _add_turn(call: Call, speaker: str, text: str, text_en: str | None,
-              lang: str, step: str | None, confidence: float | None = None) -> None:
+              lang: str, step: str | None, confidence: float | None = None, kind: str = "kyc") -> None:
     seq = len(call.turns) + 1
     prev = call.turns[-1].hash if call.turns and call.turns[-1].hash else audit.GENESIS
     at = datetime.now(timezone.utc).isoformat(timespec="microseconds")
     h = audit.turn_hash(prev, call.id, seq, speaker, text, at)
     call.turns.append(Turn(seq=seq, speaker=speaker, text=text, text_en=text_en, lang=lang, step=step,
                            confidence=None if confidence is None else f"{confidence:.2f}",
-                           at_iso=at, prev_hash=prev, hash=h))
+                           at_iso=at, prev_hash=prev, hash=h, kind=kind))
 
 
 def _chain(call: Call) -> dict:
@@ -505,8 +524,12 @@ def new_call(db: Session, cust: Customer, channel: str, by: str, language: str |
 
 def _start(db: Session, cust: Customer, channel: str, by: str, language: str | None = None) -> tuple[Call, dict]:
     info = cust.as_engine_dict()
-    if language in LANGS:
-        info["language"] = language
+    want = language if (language in LANGS or language == AUTO) else cust.language
+    if want == AUTO:   # "Auto (by location)": the language of the customer's area
+        info["language"], why = locality.guess(cust.address, cust.phone)
+        info.update(lang_auto=True, lang_source=f"{LANG_NAMES[info['language']]}, chosen automatically {why}")
+    else:
+        info["language"] = want if want in LANGS else "en"
     state, utt = dialogue.start(info, BUSINESS)
     # id must exist before the first turn is hashed (the default is only applied on flush)
     call = Call(id=_new_id(), customer=cust, provider=providers.status()["active"], channel=channel, started_by=by)
@@ -562,14 +585,16 @@ def start_call(body: StartCall, staff: Staff = Depends(require("calls")), db: Se
     return _reply(call, first)
 
 
-def _process_turn(db: Session, call: Call, text: str, confidence: float | None, silence: bool) -> tuple[dict, str]:
+def _process_turn(db: Session, call: Call, text: str, confidence: float | None, silence: bool,
+                  interrupted_at: int | None = None) -> tuple[dict, str]:
     state = call.state
     if state.get("ended"):
         raise HTTPException(409, "Call has already ended")
     lang_before, step_before = state["lang"], state["step"]
     raw = (text or "").strip()
     state, utt, note = dialogue.handle(state, call.customer.as_engine_dict(), BUSINESS, raw, confidence, silence,
-                                       otp_sender=_otp_sender(db, call))
+                                       otp_sender=_otp_sender(db, call), interrupted_at=interrupted_at,
+                                       model=BRAIN)
     if silence or not raw:
         heard = "(silence)"
     elif step_before == "otp":
@@ -579,8 +604,10 @@ def _process_turn(db: Session, call: Call, text: str, confidence: float | None, 
         if red:
             state.setdefault("redactions", []).extend(red)
             note = f"{note} (redacted {', '.join(sorted(set(red)))})"
-    _add_turn(call, "customer", heard, note, lang_before, step_before, confidence)
-    _add_turn(call, "agent", utt["text"], utt["en"], state["lang"], state["step"])
+    # Side-conversation turns are tagged so reviewers can tell them from the KYC flow.
+    _add_turn(call, "customer", heard, note, lang_before, step_before, confidence, kind=state.get("turn_kind", "kyc"))
+    agent_kind = "digression" if (state.get("digression") or {}).get("active") else "kyc"
+    _add_turn(call, "agent", utt["text"], utt["en"], state["lang"], state["step"], kind=agent_kind)
     call.state = state
     _finish(db, call)
     return utt, note
@@ -589,7 +616,7 @@ def _process_turn(db: Session, call: Call, text: str, confidence: float | None, 
 @app.post("/api/calls/{call_id}/turn")
 def call_turn(call_id: str, body: TurnIn, staff: Staff = Depends(require("calls")), db: Session = Depends(get_db)):
     call = _get_call(db, call_id)
-    utt, note = _process_turn(db, call, body.text, body.confidence, body.silence)
+    utt, note = _process_turn(db, call, body.text, body.confidence, body.silence, body.interrupted_at)
     db.commit()
     return _reply(call, utt, note)
 
@@ -659,6 +686,7 @@ def _record(call: Call) -> dict:
         "channel": call.channel,
         "started_by": call.started_by,
         "final_language": s.get("lang"),
+        "language_source": s.get("lang_source"),
         "consent": {"given": bool(s.get("consent_at")), "at": s.get("consent_at"),
                     "notice": "purpose, retention, grievance contact and right to stop were read out"},
         "verification": {"result": s.get("verification"), "dob_heard": s.get("dob_heard"),
@@ -669,7 +697,11 @@ def _record(call: Call) -> dict:
         "fields": {"name": field("name"), "address": field("address")},
         "corrections": s.get("corrections", []),
         "transcript": [{"seq": t.seq, "at": _iso(t.at), "speaker": t.speaker, "lang": t.lang, "step": t.step,
+                        "kind": t.kind or "kyc",
                         "text": t.text, "english": t.text_en, "confidence": t.confidence} for t in call.turns],
+        "turn_taking": {"barge_ins": s.get("barge_ins", 0), "side_conversations": s.get("side_turns_total", 0),
+                        "model_turns": s.get("model_turns", 0)},
+        "moods": s.get("moods", []),
         "audit": {**chain, "anchor": anchor, "integrity": integrity},
         "disclaimer": "Recorded confirmation and follow-up layer. Does not replace SEBI in-person verification (IPV) or official KYC.",
     }
@@ -915,7 +947,8 @@ async def tel_turn(kind: str, request: Request, call_id: str, t: str = "", db: S
     if call.state.get("ended"):
         return Response(telephony.response_xml(kind, "", call.state["lang"], call.id, True), media_type="application/xml")
     text, conf = telephony.parse_speech(kind, form)
-    utt, _ = _process_turn(db, call, text, conf, not text)
+    # the conversation model may take a few seconds: keep the event loop free
+    utt, _ = await asyncio.to_thread(_process_turn, db, call, text, conf, not text)
     db.commit()
     s = call.state
     return Response(telephony.response_xml(kind, utt["text"], s["lang"], call.id, s["ended"], bool(s.get("slow"))),

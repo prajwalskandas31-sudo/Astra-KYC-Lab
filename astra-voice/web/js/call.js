@@ -1,5 +1,6 @@
 import { api, esc, pill, param, loadConfig, providerBanner, staffNav, fmtTime } from "./common.js";
 import { Voice, canRecognise } from "./voice.js";
+import { BargeInDetector, BARGE_MODES } from "./bargein.js";
 
 const $ = (id) => document.getElementById(id);
 const STEP_GROUP = {
@@ -8,13 +9,39 @@ const STEP_GROUP = {
   ended: "done",
 };
 const ORDER = ["consent", "identity", "name", "address", "done"];
-const LANG_NAME = { kn: "Kannada", hi: "Hindi", en: "English", ta: "Tamil", te: "Telugu" };
+// Yes/no questions: a short pause means the customer has finished.
+const QUICK_STEPS = new Set(["consent", "helper_check", "confirm_name", "confirm_address", "confirm_correction"]);
+// What a person says while thinking about a reply. Spoken only when the server takes
+// longer than FILLER_AFTER_MS (in practice: a conversation-model turn), so Astra is never
+// silent for long. Needs the same native-speaker review as the other lines.
+const FILLER_AFTER_MS = 900;
+const FILLER = {
+  en: { text: "Hmm, okay…", roman: "Hmm, okay…" },
+  hi: { text: "हम्म, अच्छा…", roman: "Hmm, achha…" },
+  kn: { text: "ಹ್ಮ್, ಸರಿ…", roman: "Hmm, sari…" },
+  ta: { text: "ம்ம், சரி…", roman: "Mm, sari…" },
+  te: { text: "అలాగా, సరే…", roman: "Alaaga, sare…" },
+  mr: { text: "हं, बरं…", roman: "Hm, bara…" },
+  bn: { text: "হুম, আচ্ছা…", roman: "Hum, achchha…" },
+  gu: { text: "હમ્મ, બરાબર…", roman: "Hmm, barabar…" },
+  ml: { text: "ഉം, ശരി…", roman: "Um, shari…" },
+  pa: { text: "ਹਮ, ਅੱਛਾ…", roman: "Hm, achha…" },
+  or: { text: "ହଁ, ଆଚ୍ଛା…", roman: "Han, achha…" },
+};
+const LANG_NAME = { kn: "Kannada", hi: "Hindi", en: "English", ta: "Tamil", te: "Telugu",
+                    mr: "Marathi", bn: "Bengali", gu: "Gujarati", ml: "Malayalam", pa: "Punjabi", or: "Odia" };
 const TRY = {
   kn: ["ಹೌದು", "ಇಲ್ಲ, 21 MG Road, Hubli", "ಮನುಷ್ಯರ ಜೊತೆ ಮಾತಾಡಬೇಕು", "Hindi mein baat karo"],
   hi: ["हाँ जी", "नहीं, मेरा पता 21 MG Road है", "किसी इंसान से बात कराइए", "ಕನ್ನಡದಲ್ಲಿ ಮಾತಾಡಿ"],
   en: ["Yes", "No, it's 21 MG Road, Hubli", "Talk to a person", "Speak in Kannada"],
   ta: ["ஆமாம்", "இல்லை, 21 MG Road, Chennai", "ஒரு மனிதரிடம் பேச வேண்டும்", "English please"],
   te: ["అవును", "కాదు, 21 MG Road, Hyderabad", "మనిషితో మాట్లాడాలి", "English please"],
+  mr: ["होय", "नाही, माझा पत्ता 21 MG Road, Pune आहे", "माणसाशी बोलायचे आहे", "Hindi mein baat karo"],
+  bn: ["হ্যাঁ", "না, আমার ঠিকানা 21 MG Road, Kolkata", "একজন মানুষের সাথে কথা বলতে চাই", "English please"],
+  gu: ["હા", "ના, મારું સરનામું 21 MG Road, Ahmedabad છે", "કોઈ માણસ સાથે વાત કરવી છે", "Hindi mein baat karo"],
+  ml: ["അതെ", "അല്ല, എന്റെ വിലാസം 21 MG Road, Kochi ആണ്", "ഒരു ജീവനക്കാരനോട് സംസാരിക്കണം", "English please"],
+  pa: ["ਹਾਂ ਜੀ", "ਨਹੀਂ, ਮੇਰਾ ਪਤਾ 21 MG Road, Ludhiana ਹੈ", "ਕਿਸੇ ਬੰਦੇ ਨਾਲ ਗੱਲ ਕਰਾਓ", "Hindi mein baat karo"],
+  or: ["ହଁ", "ନା, ମୋ ଠିକଣା 21 MG Road, Bhubaneswar", "ଜଣେ କର୍ମଚାରୀଙ୍କ ସହ କଥା ହେବି", "English please"],
 };
 const MORE = {
   kn: ["ನಿಲ್ಲಿಸಿ", "ಆಮೇಲೆ ಕರೆ ಮಾಡಿ", "ನಿಧಾನವಾಗಿ ಹೇಳಿ", "ಹೌದು, ನನ್ನ ಮಗ"],
@@ -22,10 +49,17 @@ const MORE = {
   en: ["Stop", "Call me later", "Please speak slowly", "Yes, my son is helping"],
   ta: ["நிறுத்துங்கள்", "பிறகு அழையுங்கள்", "மெதுவாக பேசுங்கள்", "ஆமாம், என் மகன்"],
   te: ["ఆపండి", "తర్వాత కాల్ చేయండి", "నెమ్మదిగా మాట్లాడండి", "అవును, నా కొడుకు"],
+  mr: ["कॉल बंद करा", "नंतर कॉल करा", "हळू बोला", "होय, माझा मुलगा"],
+  bn: ["কল বন্ধ করুন", "পরে ফোন করুন", "আস্তে বলুন", "হ্যাঁ, আমার ছেলে"],
+  gu: ["બંધ કરો", "પછી કૉલ કરો", "ધીમે બોલો", "હા, મારો દીકરો"],
+  ml: ["നിർത്തൂ", "പിന്നെ വിളിക്കൂ", "പതുക്കെ പറയൂ", "അതെ, എന്റെ മകൻ"],
+  pa: ["ਕਾਲ ਬੰਦ ਕਰੋ", "ਬਾਅਦ ਵਿੱਚ ਕਾਲ ਕਰੋ", "ਹੌਲੀ ਬੋਲੋ", "ਹਾਂ, ਮੇਰਾ ਪੁੱਤ"],
+  or: ["ବନ୍ଦ କରନ୍ତୁ", "ପରେ କଲ୍ କରନ୍ତୁ", "ଧୀରେ କୁହନ୍ତୁ", "ହଁ, ମୋ ପୁଅ"],
 };
 
-let customer = null, cfg = null, voice = null, callId = null;
+let customer = null, cfg = null, voice = null, callId = null, detector = null;
 let active = false, ended = false, typedOnly = false, typedResolve = null;
+let pendingTyped = null; // answer typed while Astra was still talking (typed barge-in)
 let startedAt = 0, tick = 0;
 const notified = new Set();
 
@@ -59,9 +93,26 @@ function addBubble(who, html) {
   return div;
 }
 
-function agentBubble({ say, lang }) {
+function agentBubble({ say, lang, digression }) {
   const showEn = lang !== "en" && say.en && say.en !== say.text;
-  addBubble("agent", `<div class="meta">Astra · ${esc(LANG_NAME[lang] || lang)}</div><div>${esc(say.text)}</div>${showEn ? `<div class="en">EN: ${esc(say.en)}</div>` : ""}`);
+  const clauses = say.clauses && say.clauses.length ? say.clauses : [say];
+  const body = clauses.map((c, i) => `<span class="said" data-i="${i}">${esc(c.text)}</span>`).join(" ");
+  const tag = digression ? " · <span class=\"kind-tag\">side conversation</span>" : "";
+  return addBubble("agent", `<div class="meta">Astra · ${esc(LANG_NAME[lang] || lang)}${tag}</div><div>${body}</div>${showEn ? `<div class="en">EN: ${esc(say.en)}</div>` : ""}`);
+}
+
+// The customer talked over Astra at clause `at`: show what they never heard.
+function markCut(bubble, at) {
+  bubble.classList.add("cut");
+  bubble.querySelectorAll("span[data-i]").forEach((el) => {
+    const i = Number(el.dataset.i);
+    if (i > at) el.className = "unsaid";
+    if (i === at) el.insertAdjacentHTML("afterend", ` <span class="cut-mark">✋ interrupted</span>`);
+  });
+}
+
+function bargeEnabled() {
+  return detector?.ready && detector.mode !== "off";
 }
 
 function warnIfNoNativeVoice(lang) {
@@ -93,16 +144,17 @@ const MIC_HELP = {
   "service-not-allowed": "The browser blocked its speech service. Use Chrome or Edge on http://localhost:3000, or type answers below.",
 };
 
-async function getAnswer(reply) {
+async function getAnswer(reply, afterBargeIn = false) {
   $("interim").textContent = "";
   const typed = typedAnswer();
   if (typedOnly) {
     setOrb("listening", "Waiting for the typed answer…");
     return typed;
   }
-  setOrb("listening", "Listening… speak now");
+  setOrb("listening", afterBargeIn ? "Astra stopped. Go ahead, I'm listening…" : "Listening… speak now");
   const typedWins = typed.then((r) => { voice.cancelListening(); return r; });
-  const spoken = voice.listen(reply.lang, reply.locale, (t) => { $("interim").textContent = t; })
+  const opts = { quick: QUICK_STEPS.has(reply.step) && !reply.digression, afterBargeIn };
+  const spoken = voice.listen(reply.lang, reply.locale, (t) => { $("interim").textContent = t; }, opts)
     .catch((err) => {
       banner(MIC_HELP[err.message] || `Speech recognition error (${esc(err.message)}). Type the customer's answers below.`, "bad", "mic");
       typedOnly = true;
@@ -116,32 +168,56 @@ async function getAnswer(reply) {
 
 async function runCall(reply) {
   let group = "consent";
+  if (reply.lang_source) banner(`🌐 ${esc(reply.lang_source)}. The customer can switch by saying a language's name.`, "info", "lang-auto");
   while (!ended) {
-    agentBubble(reply);
+    const bubbleA = agentBubble(reply);
     voice.slow = Boolean(reply.slow);
     group = setStep(reply.step, group);
     if (reply.step === "otp") showSms();
     warnIfNoNativeVoice(reply.lang);
-    setOrb("speaking", "Astra is speaking…");
-    await voice.speak(reply.say, reply.lang);
+    if (reply.barge_in === false && detector && detector.mode !== "off") {
+      detector.mode = "off";
+      banner("Background noise kept interrupting Astra, so interruptions are switched off for the rest of this call. The customer can still answer after each question.", "info", "barge-off");
+    }
+    setOrb("speaking", reply.digression ? "Astra is speaking (side conversation)…" : bargeEnabled() ? "Astra is speaking… (the customer can interrupt)" : "Astra is speaking…");
+    if (bargeEnabled() && !reply.ended) detector.arm();
+    const spoken = await voice.speak(reply.say, reply.lang);
+    detector?.disarm();
     if (ended) return;
     if (reply.ended) return finishCall(reply.status);
+    if (spoken.interrupted) markCut(bubbleA, spoken.at);
 
-    const ans = await getAnswer(reply);
+    let ans;
+    if (pendingTyped) {
+      ans = pendingTyped;
+      pendingTyped = null;
+    } else {
+      ans = await getAnswer(reply, spoken.interrupted);
+    }
     if (ended) return;
     const text = (ans.text || "").trim();
     const bubble = addBubble("customer", `<div class="meta">Customer</div><div>${text ? esc(text) : "<em>(silence)</em>"}</div>`);
     setOrb("thinking", "Understanding…");
     $("interim").textContent = "";
+    const lang = reply.lang;
+    let filler = null;
+    const fillerTimer = text && !voice.captionsOnly
+      ? setTimeout(() => { filler = voice.speak(FILLER[lang] || FILLER.en, lang).catch(() => {}); }, FILLER_AFTER_MS)
+      : null;
     try {
       reply = await api(`/calls/${callId}/turn`, {
         method: "POST",
-        body: { text, confidence: ans.confidence ?? null, silence: !text },
+        body: { text, confidence: ans.confidence ?? null, silence: !text,
+                interrupted_at: spoken.interrupted ? spoken.at : null },
       });
     } catch (e) {
+      clearTimeout(fillerTimer);
       banner(`The server could not process that answer (${esc(e.message)}). The call record so far is saved.`, "bad", "server");
       return finishCall();
+    } finally {
+      clearTimeout(fillerTimer);
     }
+    if (filler) await filler; // let "hmm, okay…" finish before the reply
     if (ended) return;
     if (reply.note) bubble.insertAdjacentHTML("beforeend", `<div class="note">→ ${esc(reply.note)}</div>`);
   }
@@ -151,6 +227,7 @@ function finishCall(status) {
   ended = true;
   active = false;
   clearInterval(tick);
+  detector?.stop();
   voice.stopSpeaking();
   voice.cancelListening();
   typedResolve?.({ cancelled: true });
@@ -166,6 +243,7 @@ function finishCall(status) {
 async function start() {
   $("start").disabled = true;
   $("lang").disabled = true;
+  $("barge").disabled = true;
   // Ask for the mic up front so permission problems show before the call starts.
   if (!typedOnly && navigator.mediaDevices?.getUserMedia) {
     try {
@@ -177,6 +255,12 @@ async function start() {
     }
   }
   await voice.voicesReady();
+  // Barge-in: keep the mic open while Astra speaks so the customer can interrupt her.
+  detector.mode = $("barge").value;
+  localStorage.setItem("astra.barge", detector.mode);
+  if (!typedOnly && detector.mode !== "off" && !(await detector.start())) {
+    banner("Could not keep the microphone open while Astra speaks, so the customer can't interrupt her by voice. Typing an answer while she talks still interrupts.", "warn", "barge");
+  }
   let reply;
   try {
     reply = await api("/calls", { method: "POST", body: { customer_id: customer.id, language: $("lang").value } });
@@ -208,8 +292,8 @@ async function hangUp() {
 }
 
 function renderCheat() {
-  const t = TRY[$("lang").value];
-  const m = MORE[$("lang").value];
+  const t = TRY[$("lang").value] || TRY.en;
+  const m = MORE[$("lang").value] || MORE.en;
   $("cheatBody").innerHTML = `
     <dl class="kv">
       <dt>Date of birth</dt><dd>${esc(customer.date_of_birth)}</dd>
@@ -224,11 +308,22 @@ function renderCheat() {
       <li>A correction at the address step: “${esc(t[1])}”</li>
       <li>Handoff at any time: “${esc(t[2])}”</li>
       <li>Switch language: “${esc(t[3])}”</li>
-      <li>“Can you repeat that?” repeats the question; gibberish gets a simpler question, then yes/no options</li>
-      <li>Stay silent for 6 s twice in a row: the call ends as No answer</li>
+      <li>“Can you repeat that?” repeats the question; gibberish gets a simpler question, then yes/no options, then a choice (Astra never hangs up on you)</li>
+      <li>Ask like a person would: “What details do you need?” · “Is there any fee?” · “Where did you get my number?” · “How are you?”</li>
+      <li>Say how you feel: “How many times will you call me?” · “I'm driving” · “My father passed away” (she offers another time)</li>
+      <li>End the call only when you want: “Cut the call” · “Phone rakh do” · “ಕಾಲ್ ಕಟ್ ಮಾಡಿ”</li>
+      <li>Stay silent three times in a row: “Are you still there?”, then the call ends as No answer</li>
       <li>Any time: “${esc(m[0])}” (stop) · “${esc(m[1])}” (callback) · “${esc(m[2])}” (slower)</li>
       <li>Helper question: “${esc(m[3])}” records an assisted call</li>
       <li>After the date of birth, read the 4-digit code from the <strong>Customer's phone</strong> panel</li>
+    </ul>
+    <p style="margin:10px 0 4px"><strong>Interrupt Astra (barge-in) and side conversations:</strong></p>
+    <ul style="margin:0;padding-left:18px">
+      <li>Just start talking while Astra is speaking: she stops at once and listens</li>
+      <li>“Mm-hmm” / “okay” while she talks: she carries on from the sentence she was on</li>
+      <li>A side question: “Will you call me tomorrow?” → “okay” → she asks “Shall we continue?” → “yes” → she resumes exactly where she stopped</li>
+      <li>Also try “Who are you?”, “Why are you calling?”, “How long will this take?”, “Wait, one minute”</li>
+      <li>Saying “yes” over the privacy notice doesn't count as consent: she finishes the notice first</li>
     </ul>`;
 }
 
@@ -240,6 +335,13 @@ $("skip").addEventListener("click", () => voice.stopSpeaking());
 $("typebox").addEventListener("submit", (e) => {
   e.preventDefault();
   const v = $("typed").value.trim();
+  if (v && voice?.speaking) {
+    // Typed while Astra is talking: that's a barge-in too.
+    $("typed").value = "";
+    pendingTyped = { text: v, confidence: null };
+    voice.interrupt();
+    return;
+  }
   if (!v || !typedResolve) return;
   $("typed").value = "";
   const r = typedResolve;
@@ -280,6 +382,12 @@ async function phoneCall() {
   providerBanner(cfg, $("banners"));
   voice = new Voice(cfg.provider.active);
   voice.onNotice = (msg) => banner(esc(msg), "info", msg);
+  detector = new BargeInDetector();
+  detector.onBargeIn = () => {
+    if (voice.interrupt()) setOrb("listening", "Customer is talking: Astra stopped. Listening…");
+  };
+  $("barge").innerHTML = Object.entries(BARGE_MODES).map(([k, v]) => `<option value="${k}">${esc(v)}</option>`).join("");
+  $("barge").value = BARGE_MODES[localStorage.getItem("astra.barge")] ? localStorage.getItem("astra.barge") : "speaker";
   if (!window.isSecureContext) {
     banner(`The microphone only works on <strong>http://localhost:3000</strong> or HTTPS. This page is open on <code>${esc(location.origin)}</code>, so answers must be typed. Open it on localhost for voice.`, "bad", "insecure");
     typedOnly = true;
