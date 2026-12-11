@@ -7,6 +7,7 @@
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='8' fill='%234f46e5'/><path d='M10 22V12m6 13V7m6 15V12' stroke='white' stroke-width='3' stroke-linecap='round'/></svg>">
   <link rel="stylesheet" href="/css/app.css">
   <link rel="stylesheet" href="/css/immersive.css">
+  <link rel="stylesheet" href="/css/builder.css">
   <script type="module" src="/js/fx.js"></script>
 </head>
 <body>
@@ -14,15 +15,17 @@
     <a class="logo" href="/"><span class="logo-mark" aria-hidden="true">
       <svg width="18" height="18" viewBox="0 0 32 32"><path d="M8 22V12m8 13V7m8 15V12" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" fill="none"/></svg>
     </span>Astra Voice</a>
+    <span class="sub">Forms</span>
     <span class="spacer"></span>
   </header>
-  <main>
-    <h1>Paper forms</h1>
-    <p class="lede">Upload a blank form (PDF) with numbered boxes. A customer holding that form can call and say a number, and Astra explains in their language what to write there. Uploading a new Form A replaces the old one.</p>
+  <main id="listView">
+    <div class="toolbar"><div><h1>Forms</h1>
+    <p class="lede" style="margin:0">Design a form here, or upload a blank PDF and mark its boxes. A customer holding the form can call and say a box number, and Astra explains in their language what to write there. Saving a form with the same code (Form A…) replaces the old one.</p></div>
+    <span class="spacer"></span><button class="btn primary" id="designBtn" hidden>+ Design a form</button></div>
     <div id="msg"></div>
     <section class="card">
       <div class="toolbar">
-        <h2 style="margin:0">Simulate an incoming call</h2><span class="spacer"></span>
+        <h2 style="margin:0">Try it: a customer calls in</h2><span class="spacer"></span>
         <label class="btn" for="pdf" id="uploadLabel" hidden>Upload PDF</label>
         <input type="file" id="pdf" accept="application/pdf,.pdf" multiple hidden>
       </div>
@@ -32,6 +35,27 @@
       </form>
     </section>
     <div id="forms"><p class="sub">Loading...</p></div>
+  </main>
+  <main id="editView" class="wide" hidden>
+    <div class="builder-bar">
+      <button class="btn small" id="fdBack">← All forms</button>
+      <input class="input" id="fdCode" maxlength="8" placeholder="Code (A)" style="width:110px" aria-label="Form code">
+      <input class="input wf-name" id="fdTitle" maxlength="120" placeholder="Form title" aria-label="Form title">
+      <span class="spacer"></span>
+      <span class="sub" id="fdDirty"></span>
+      <button class="btn small" id="fdPrint">Print / save as PDF</button>
+      <button class="btn small primary" id="fdSave">Save</button>
+    </div>
+    <div id="fdMsg"></div>
+    <div class="designer">
+      <section class="card">
+        <div class="toolbar"><h2 style="margin:0">Boxes</h2><span class="spacer"></span>
+          <span class="sub" id="fdHint"></span>
+          <button class="btn small" id="fdAdd">+ Add box</button></div>
+        <div class="fd-boxes" id="fdBoxes"></div>
+      </section>
+      <section class="card preview" id="fdPreview" aria-label="Preview"></section>
+    </div>
   </main>
   <script type="module" src="/js/forms.js"></script>
 </body>

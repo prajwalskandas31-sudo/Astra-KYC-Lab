@@ -71,6 +71,56 @@ def kind_of(label: str) -> str:
     return next((k for rx, k in _KINDS if rx.search(label)), "generic")
 
 
+KINDS = list(dict.fromkeys([k for _, k in _KINDS] + ["generic"]))
+MAX_LABEL, MAX_HELP = 120, 400
+
+
+def clean_fields(fields, langs) -> list[dict]:
+    """Boxes typed in the form designer -> the same shape parse_pdf() produces (numbered 1, 2, 3 ...).
+
+    Each box: label, optional section, kind (blank = guessed from the label), options [{label}],
+    and optional spoken help per language {lang: text} that replaces the built-in explanation."""
+    if not isinstance(fields, list) or not fields:
+        raise FormError("Add at least one box")
+    if len(fields) > MAX_FIELDS:
+        raise FormError(f"A form can have at most {MAX_FIELDS} boxes")
+    out = []
+    for i, f in enumerate(fields, start=1):
+        if not isinstance(f, dict):
+            raise FormError(f"Box {i} is not valid")
+        label = re.sub(r"\s+", " ", str(f.get("label") or "")).strip()
+        if not label or len(label) > MAX_LABEL:
+            raise FormError(f"Box {i}: the label must be 1-{MAX_LABEL} characters")
+        kind = f.get("kind") or kind_of(label)
+        if kind not in KINDS:
+            raise FormError(f"Box {i}: unknown kind {str(kind)[:30]!r}")
+        opts = f.get("options") or []
+        if not isinstance(opts, list) or len(opts) > 12:
+            raise FormError(f"Box {i}: at most 12 choices")
+        options = []
+        for j, o in enumerate(opts):
+            text = re.sub(r"\s+", " ", str((o.get("label") if isinstance(o, dict) else o) or "")).strip()[:60]
+            if text:
+                options.append({"letter": "abcdefghijkl"[len(options)], "label": text})
+        help_ = f.get("help") or {}
+        if not isinstance(help_, dict) or set(help_) - set(langs):
+            raise FormError(f"Box {i}: help text in an unknown language")
+        help_ = {k: str(v).strip()[:MAX_HELP] for k, v in help_.items() if str(v or "").strip()}
+        box = {"n": i, "label": label, "section": str(f.get("section") or "").strip()[:80],
+               "kind": kind, "options": options}
+        if help_:
+            box["help"] = help_
+        if isinstance(f.get("box"), dict):   # where the box sits on the uploaded PDF (page, x, y, w, h in %)
+            b = f["box"]
+            try:
+                box["box"] = {"page": max(1, min(MAX_PAGES, int(b.get("page", 1)))),
+                              **{k: round(max(0.0, min(100.0, float(b[k]))), 2) for k in ("x", "y", "w", "h")}}
+            except (KeyError, TypeError, ValueError):
+                raise FormError(f"Box {i}: bad position on the page")
+        out.append(box)
+    return out
+
+
 def extract_text(data: bytes) -> str:
     from pypdf import PdfReader
 

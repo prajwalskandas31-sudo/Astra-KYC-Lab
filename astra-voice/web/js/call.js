@@ -60,6 +60,8 @@ const MORE = {
 
 // ------------------------------------------------------------------ the customer calls us (?flow=form): form help or KYC
 let FORM_MODE = param("flow") === "form";
+// ?flow=flow:<id>: the call follows a workflow built in the Workflows page.
+const WORKFLOW = (param("flow") || "").startsWith("flow:") ? param("flow") : null;
 const FORM_LANGS = ["en", "hi", "kn", "ta", "te"];
 const FORM_TRY = {
   en: ["I need help", "Option 1 (form) or Option 2 (KYC)", "Form A", "Start", "Number 18", "Where do I sign?", "Next", "I don't have email", "Give me an example", "Number 9, then say 5000"],
@@ -114,7 +116,7 @@ function switchToKyc() {
   ORDER = KYC_ORDER;
   $("formCard").hidden = true;
   $("steps").innerHTML = kycSteps;
-  $("cheatTitle").textContent = "Demo cheat sheet: record on file and things to try";
+  $("cheatTitle").textContent = "Practice sheet: the record on file and things to try";
   $("hint").textContent = "KYC call. The customer only speaks, and can interrupt, say “stop”, “call me later” or “slowly” at any time.";
   renderCheat();
 }
@@ -126,7 +128,7 @@ async function initFormMode() {
   $("steps").innerHTML = ["1 · Form or KYC?", "2 · Which form", "3 · Box by box", "4 · Close"]
     .map((t, i) => `<span data-s="${["menu", "form", "fill", "done"][i]}">${t}</span>`).join("");
   $("hint").textContent = "The customer holds the paper form and writes on it. They say a box number, the name of a box, or “next”. Astra never asks for the answers.";
-  $("cheatTitle").textContent = "Demo cheat sheet: things to say";
+  $("cheatTitle").textContent = "Practice sheet: things to say";
   forms = await api("/forms");
   renderForm({ form_id: null });
   if (!forms.length) {
@@ -347,7 +349,7 @@ async function start() {
   }
   let reply;
   try {
-    reply = await api("/calls", { method: "POST", body: { customer_id: customer.id, language: $("lang").value, flow: FORM_MODE ? "form" : "kyc" } });
+    reply = await api("/calls", { method: "POST", body: { customer_id: customer.id, language: $("lang").value, flow: FORM_MODE ? "form" : WORKFLOW || "kyc" } });
   } catch (e) {
     banner(`Could not start the call: ${esc(e.message)}`, "bad", "start");
     $("start").disabled = $("lang").disabled = false;
@@ -457,7 +459,7 @@ async function showSms() {
 async function phoneCall() {
   $("phone").disabled = true;
   try {
-    const r = await api("/calls", { method: "POST", body: { customer_id: customer.id, language: $("lang").value, channel: "phone", flow: FORM_MODE ? "form" : "kyc" } });
+    const r = await api("/calls", { method: "POST", body: { customer_id: customer.id, language: $("lang").value, channel: "phone", flow: FORM_MODE ? "form" : WORKFLOW || "kyc" } });
     banner(`Dialling ${esc(customer.phone)} via ${esc(r.channel)}. The conversation runs on the phone; <a href="/record.html?id=${encodeURIComponent(r.call_id)}">open the live record</a>.`, "info", "phone");
   } catch (e) {
     banner(`Phone call failed: ${esc(e.message)}`, "bad", "phonefail");
@@ -468,6 +470,11 @@ async function phoneCall() {
 (async function init() {
   await staffNav();
   cfg = await loadConfig();
+  if (WORKFLOW) {
+    api(`/workflows/${encodeURIComponent(WORKFLOW.slice(5))}`).then((w) => {
+      banner(`This call follows the workflow <strong>${esc(w.name)}</strong>. <a href="/workflows.html?id=${encodeURIComponent(w.id)}">Open it in the builder</a>.`, "info", "wf");
+    }).catch(() => banner("This workflow no longer exists.", "bad", "wf"));
+  }
   $("phone").hidden = !cfg.telephony?.ready;
   providerBanner(cfg, $("banners"));
   voice = new Voice(cfg.provider.active);
@@ -494,7 +501,7 @@ async function phoneCall() {
   } catch {
     $("who").textContent = "Customer not found";
     $("start").disabled = true;
-    banner(`Customer not found. <a href="/">Back to the dashboard</a>.`, "bad", "nf");
+    banner(`Customer not found. <a href="/customers.html">Back to customers</a>.`, "bad", "nf");
     return;
   }
   $("who").textContent = customer.name;

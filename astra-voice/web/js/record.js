@@ -78,6 +78,10 @@ function render(r) {
         <div class="sub">${esc(fmtTime(r.started_at))} → ${esc(fmtTime(r.ended_at))} · ${esc(r.channel)} · voice: ${esc(r.voice_provider)} · by ${esc(r.started_by || "—")}</div></div>
     </div>
     ${auditCard(r.audit)}
+    ${r.workflow ? `<section class="card" style="margin-bottom:16px"><h2>Workflow: ${esc(r.workflow.name)}</h2>
+      <p class="sub" style="margin:0 0 8px">${r.workflow.steps.map(esc).join(" → ") || "—"}</p>
+      ${Object.keys(r.workflow.answers || {}).length ? `<dl class="kv">${Object.entries(r.workflow.answers).map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join("")}</dl>` : ""}
+    </section>` : ""}
 
     ${r.form ? formCard(r.form) : `<section class="card" style="margin-bottom:16px">
       <h2>KYC fields</h2>

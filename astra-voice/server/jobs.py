@@ -55,7 +55,7 @@ def in_window(dt: datetime) -> datetime:
 
 
 def schedule_callback(db: Session, customer: Customer, source: str, now: datetime | None = None,
-                      flow: str = "kyc") -> Callback | None:
+                      flow: str = "kyc", minutes: int | None = None) -> Callback | None:
     """Create (or reuse) a pending callback. Returns None when the attempt limit is reached."""
     now = now or datetime.now(timezone.utc)
     pending = next((c for c in customer.callbacks if c.status == "scheduled" and (c.flow or "kyc") == flow), None)
@@ -65,7 +65,7 @@ def schedule_callback(db: Session, customer: Customer, source: str, now: datetim
     if source != "missed_call" and len(recent) >= MAX_CALLBACK_ATTEMPTS:
         return None
     cb = Callback(customer=customer, source=source, flow=flow,
-                  due_at=in_window(now + timedelta(minutes=DELAYS_MIN.get(source, 60))))
+                  due_at=in_window(now + timedelta(minutes=DELAYS_MIN.get(source, 60) if minutes is None else minutes)))
     db.add(cb)
     return cb
 
@@ -111,6 +111,36 @@ def send_crm(payload: dict) -> bool:
     return False
 
 
+def send_webhook(url: str, payload: dict) -> bool:
+    """POST a workflow's call summary to a staff-chosen https address. Refuses private and local
+    addresses (checked again after DNS) and does not follow redirects."""
+    from urllib.parse import urlparse
+    import ipaddress
+    import socket
+    p = urlparse(url)
+    if p.scheme != "https" or not p.hostname:
+        return False
+    try:
+        ips = {ai[4][0] for ai in socket.getaddrinfo(p.hostname, p.port or 443, proto=socket.IPPROTO_TCP)}
+    except OSError as e:
+        log.warning("Workflow webhook: cannot resolve host: %s", e)
+        return False
+    if not ips or any(not ipaddress.ip_address(ip.split("%")[0]).is_global for ip in ips):
+        log.warning("Workflow webhook refused: %s resolves to a private address", p.hostname)
+        return False
+    body = json.dumps(payload, separators=(",", ":")).encode()
+    headers = {"Content-Type": "application/json"}
+    secret = os.getenv("CRM_WEBHOOK_SECRET", "")
+    if secret:
+        headers["X-Astra-Signature"] = "sha256=" + hmac.new(secret.encode(), body, hashlib.sha256).hexdigest()
+    try:
+        r = httpx.post(url, content=body, headers=headers, timeout=5, follow_redirects=False)
+        return r.status_code < 300
+    except Exception as e:
+        log.warning("Workflow webhook failed: %s", e)
+        return False
+
+
 # ------------------------------------------------------------------ retention
 def purge(db: Session, days: int = RETENTION_DAYS, now: datetime | None = None, by: str = "system") -> dict:
     now = now or datetime.now(timezone.utc)
@@ -149,8 +179,15 @@ def dial_due_callbacks(start_call) -> int:
         for cb in due:
             cb.attempts += 1
             cb.status = "dialing"
-            extra = {"flow": "form"} if cb.flow == "form" else {}
-            call = start_call(db, cb.customer, telephony.provider(), "callback-worker", **extra)
+            extra = {"flow": cb.flow} if (cb.flow or "kyc") != "kyc" else {}
+            try:
+                call = start_call(db, cb.customer, telephony.provider(), "callback-worker", **extra)
+            except Exception as e:   # e.g. the workflow was deleted: do not block the other callbacks
+                db.rollback()
+                cb = db.get(Callback, cb.id)
+                cb.status, cb.last_error = "failed", str(getattr(e, "detail", e))[:200]
+                db.commit()
+                continue
             ok, ref = telephony.place_call(cb.customer.phone, call.id)
             call.channel_ref = ref if ok else None
             cb.call_id = call.id
@@ -170,10 +207,13 @@ def dial_due_callbacks(start_call) -> int:
     return n
 
 
-async def run_forever(start_call, interval: int = 30) -> None:
+async def run_forever(start_call, interval: int = 30, tick=None) -> None:
+    """`tick()` runs every round before dialling (workflow schedules queue their calls there)."""
     last_purge = None
     while True:
         try:
+            if tick:
+                await asyncio.to_thread(tick)
             await asyncio.to_thread(dial_due_callbacks, start_call)
             today = datetime.now(timezone.utc).date()
             if last_purge != today:

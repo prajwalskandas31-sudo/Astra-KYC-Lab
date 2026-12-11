@@ -202,7 +202,11 @@ class FormCall(Call):
 
     def _describe(self, f: dict) -> dict:
         parts = [self.F("field_is", speakable(f["label"]), n=f["n"])]
-        if not (f["kind"] == "generic" and f["options"]):
+        own = f.get("help") or {}      # help written for this box in the form designer, per language
+        own = own.get(self.s["lang"]) or own.get("en")
+        if own:
+            parts.append(free(own))
+        elif not (f["kind"] == "generic" and f["options"]):
             m = re.search(r"\d+", f["label"])
             parts.append(self.F(f"h_{f['kind']}", m.group() if m else ""))
         if f["options"]:
