@@ -73,16 +73,20 @@ def _read() -> list[dict]:
     if not p.exists():
         return []
     out = []
-    for raw in p.read_text(encoding="utf-8").splitlines():
+    for raw in p.read_text(encoding="utf-8", errors="replace").splitlines():
         if raw.strip():
-            out.append(json.loads(raw))
+            try:
+                e = json.loads(raw)
+            except ValueError:
+                e = None
+            out.append(e if isinstance(e, dict) else {"damaged": True})   # verify_log reports it; find() skips it
     return out
 
 
 def anchor(call_id: str, head: str, turns: int) -> dict:
     """Append one signed entry and (best effort) send it to the webhook."""
     with _lock:
-        entries = _read()
+        entries = [e for e in _read() if not e.get("damaged")]
         prev = entries[-1]["entry_hash"] if entries else "0" * 64
         entry = {"seq": len(entries) + 1, "at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
                  "call_id": call_id, "head": head, "turns": turns, "prev": prev}
@@ -104,6 +108,8 @@ def verify_log() -> dict:
     prev = "0" * 64
     entries = _read()
     for e in entries:
+        if e.get("damaged"):
+            return {"valid": False, "entries": len(entries), "broken_at": None, "reason": "unreadable line in the anchor file"}
         if e.get("prev") != prev or _entry_hash(e) != e.get("entry_hash"):
             return {"valid": False, "entries": len(entries), "broken_at": e.get("seq"), "reason": "anchor chain broken"}
         if not hmac.compare_digest(_sign(e["entry_hash"]), e.get("sig", "")):
@@ -116,7 +122,7 @@ def find(call_id: str) -> dict | None:
     """Latest correctly signed anchor entry for a call, or None."""
     found = None
     for e in _read():
-        if e.get("call_id") == call_id and hmac.compare_digest(_sign(e.get("entry_hash", "")), e.get("sig", "")) \
+        if not e.get("damaged") and e.get("call_id") == call_id and hmac.compare_digest(_sign(e.get("entry_hash", "")), e.get("sig", "")) \
                 and _entry_hash(e) == e.get("entry_hash"):
             found = e
     return found

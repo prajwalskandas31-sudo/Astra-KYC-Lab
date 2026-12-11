@@ -238,3 +238,13 @@ html.immersive:not(.fx-still) .w-chart .bars .col { animation: grow .7s cubic-be
 }
 .recent .empty a { display: inline; padding: 0; color: #a5a0ff; }
 .recent .empty a:hover { background: none; text-decoration: underline; }
+
+/* Long unbroken text (a 120-letter name, a pasted link, a workflow title) wraps inside its box
+   instead of stretching the table, card or page sideways. */
+main, main * { overflow-wrap: anywhere; }
+main th { overflow-wrap: normal; }
+main .recent li > *, main .card > *, main .wf-card > *, main .row > * { min-width: 0; }
+/* long addresses and purposes: a readable column, three lines at most (the full text is in the tooltip) */
+main td.addr, main td.purpose { min-width: 130px; }
+main td .clamp { display: -webkit-box; -webkit-line-clamp: 3; line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+main #rows td:first-child { min-width: 150px; }

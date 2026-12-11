@@ -348,6 +348,7 @@ class Call:
         return self.propose_correction(field, content), f"{field.title()} correction offered: {content}"
 
     def propose_correction(self, field: str, value: str) -> dict:
+        value = nlu.redact(value)[0]   # an Aadhaar or card number said with an address never reaches the record
         self.s["corr_tries"] += 1
         if self.s["corr_tries"] > MAX_FAILS:
             self.s["corr_tries"] = 0

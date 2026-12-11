@@ -812,6 +812,9 @@ for _m in _langs.MODULES:
 # ---------------------------------------------------------------- data minimisation (DPDP)
 _AADHAAR = re.compile(r"(?<!\d)(\d{4})[\s-]?(\d{4})[\s-]?(\d{4})(?!\d)")
 _FULL_PAN = re.compile(r"\b([A-Za-z]{5})(\d{4})([A-Za-z])\b")
+_LONG_NUMBER = re.compile(r"(?<!\d)\d(?:[\s-]?\d){8,}(?!\d)")
+_SECRET_CODE = re.compile(r"\b(otp|one[- ]time password|cvv|upi pin|atm pin|mpin|pin(?!\s*code)|password|passcode)\b"
+                          r"(\D{0,15}?)\d(?:[\s-]?\d){2,9}(?!\d)", re.I)
 
 
 def redact(text: str) -> tuple[str, list[str]]:
@@ -831,8 +834,19 @@ def redact(text: str) -> tuple[str, list[str]]:
         found.append("pan")
         return f"XXXXX{m.group(2)}X"
 
+    def _long(m):   # card, bank account, phone: any 9+ digit number
+        found.append("long number")
+        d = re.sub(r"\D", "", m.group(0))
+        return f"[number redacted, ends {d[-4:]}]"
+
+    def _secret(m):   # a bank OTP, CVV, PIN or password said aloud ("pin code" is a postal code, kept)
+        found.append("secret code")
+        return f"{m.group(1)} [redacted]"
+
     t = _AADHAAR.sub(_a, t)
     t = _FULL_PAN.sub(_p, t)
+    t = _LONG_NUMBER.sub(_long, t)
+    t = _SECRET_CODE.sub(_secret, t)
     if "aadhaar" not in found:
         digits = digit_string(t)
         if len(digits) >= 12 and len(re.sub(r"\D", "", t)) < 12:

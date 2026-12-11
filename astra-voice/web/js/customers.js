@@ -35,8 +35,8 @@ function renderRows(customers) {
       <td><span class="lang">${esc(LANG_LABEL[c.language] || c.language)}</span></td>
       <td class="num">${esc(c.date_of_birth)}</td>
       <td class="num">${esc(c.pan_last4)}</td>
-      <td class="addr">${esc(c.address)}</td>
-      <td>${esc(c.purpose)}</td>
+      <td class="addr"><div class="clamp" title="${esc(c.address)}">${esc(c.address)}</div></td>
+      <td class="purpose"><div class="clamp" title="${esc(c.purpose)}">${esc(c.purpose)}</div></td>
       <td>${pill(c.status)}${corr}${rec?.workflow ? `<div class="sub" style="font-size:12px">via ${esc(rec.workflow)}</div>` : ""}</td>
       <td style="text-align:right">
         ${canCall ? `<a class="btn small primary" href="/call.html?customer=${encodeURIComponent(c.id)}${flowParam()}">${rec ? "Call again" : "Start call"}</a>` : ""}

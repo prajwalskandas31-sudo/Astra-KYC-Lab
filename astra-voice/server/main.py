@@ -28,7 +28,7 @@ from . import (anchors, audit, dialogue, form_agent, forms, jobs, llm, locality,
 from .db import _id as _new_id
 from .db import (GUEST_ID, Call, Callback, Customer, Form as FormDoc, SessionLocal, guest, SmsLog, StaffEvent, Turn, User,
                  RevokedSession, Workflow, WorkflowCard, init_db, log_event, reset)
-from .prompts import LANG_NAMES, LANGS, REVIEW, SPEECH_LOCALES, join, review_sheet
+from .prompts import LANG_NAMES, LANGS, REVIEW, SPEECH_LOCALES, join, line, review_sheet
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("astra")
@@ -145,6 +145,36 @@ SECURITY_HEADERS = {
     "Permissions-Policy": "microphone=(self), camera=(), geolocation=(), payment=()",
     "Cross-Origin-Opener-Policy": "same-origin",
 }
+
+
+MAX_JSON_BODY = 2 * 1024 * 1024        # the largest real form is a designed form with help in 11 languages
+MAX_UPLOAD_BODY = 6 * 1024 * 1024      # a 5 MB PDF or recording, plus the multipart wrapping
+
+
+class BodyLimit:
+    """Refuse an oversized request before reading it: a few 40 MB bodies at once would exhaust the server's memory.
+    A body sent without a length (chunked) is refused too; browsers and the phone networks always send one."""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] == "http" and scope["method"] in ("POST", "PUT", "PATCH", "DELETE"):
+            h = dict(scope["headers"])
+            limit = MAX_UPLOAD_BODY if h.get(b"content-type", b"").startswith(b"multipart/") else MAX_JSON_BODY
+            length = h.get(b"content-length")
+            problem = None
+            if length is None and b"chunked" in h.get(b"transfer-encoding", b""):
+                problem = (411, "Send the request with a Content-Length")
+            elif length is not None and (not length.isdigit() or int(length) > limit):
+                problem = (413, f"The request is larger than {limit // (1024 * 1024)} MB")
+            if problem:
+                return await JSONResponse({"detail": problem[1]}, status_code=problem[0],
+                                          headers=SECURITY_HEADERS)(scope, receive, send)
+        await self.app(scope, receive, send)
+
+
+app.add_middleware(BodyLimit)
 
 
 @app.exception_handler(RequestValidationError)
@@ -386,7 +416,11 @@ def health():
 
 
 @app.get("/api/config")
-def config():
+def config(request: Request):
+    public = {"business_name": BUSINESS_NAME, "demo_mode": DEMO_MODE,
+              "demo_login": {"username": DEMO_USER, "password": DEMO_PASSWORD} if demo_login_active() else None}
+    if not _signed_in(request):   # the login page needs only this; providers and settings are for staff
+        return public
     return {
         "business_name": BUSINESS_NAME,
         "demo_mode": DEMO_MODE,
@@ -399,6 +433,15 @@ def config():
         "retention_days": jobs.RETENTION_DAYS,
         "languages": [{"code": c, "name": LANG_NAMES[c], "locale": SPEECH_LOCALES[c], "review": REVIEW[c]} for c in LANGS],
     }
+
+
+def _signed_in(request: Request) -> bool:
+    body = security.read_session(request.cookies.get(COOKIE, ""))
+    if not body:
+        return False
+    with SessionLocal() as db:
+        u = db.get(User, body.get("u"))
+        return bool(u and u.active and u.session_version == body.get("v") and not db.get(RevokedSession, body.get("n") or ""))
 
 
 @app.get("/api/system/warnings")
@@ -446,6 +489,9 @@ def erase_customer(customer_id: str, staff: Staff = Depends(require("admin")), d
     if not cust:
         raise HTTPException(404, "Customer not found")
     n = len(cust.calls)
+    call_ids = [c.id for c in cust.calls]
+    if call_ids:
+        db.query(SmsLog).filter(SmsLog.call_id.in_(call_ids)).delete(synchronize_session=False)
     db.delete(cust)
     log_event(db, staff.username, "customer.erased", customer_id, f"{n} call(s) deleted")
     db.commit()
@@ -458,6 +504,8 @@ _LANG_ALIASES = {"kannada": "kn", "hindi": "hi", "english": "en", "tamil": "ta",
                  "odia": "or", "oriya": "or", "od": "or", "auto": "auto", "location": "auto", **{c: c for c in LANGS}}
 
 
+# invisible characters pasted from spreadsheets, and direction overrides that make "Ravi Kumar" display as "RaviramuK"
+_CONTROL = re.compile(r"[\x00-\x1f\x7f\u200e\u200f\u202a-\u202e\u2066-\u2069\ufffe\uffff]")
 CSV_CELL_CAPS = {"name": 120, "address": 500, "purpose": 200}
 
 
@@ -497,7 +545,7 @@ async def upload_customers(file: UploadFile = File(...), staff: Staff = Depends(
         if added >= MAX_CSV_ROWS:
             errors.append(f"Stopped after {MAX_CSV_ROWS} rows")
             break
-        row = {k.strip().lower(): (v or "").strip() for k, v in row.items() if k}
+        row = {k.strip().lower(): _CONTROL.sub(" ", v if isinstance(v, str) else "").strip() for k, v in row.items() if k}
         lang = _LANG_ALIASES.get(row["language"].lower())
         dob = _parse_dob(row["date_of_birth"])
         pan = re.sub(r"\D", "", row["pan_last4"])[-4:]
@@ -896,6 +944,12 @@ def _process_turn(db: Session, call: Call, text: str, confidence: float | None, 
     _add_turn(call, "customer", heard, note, lang_before, step_before, confidence, kind=state.get("turn_kind", "kyc"))
     if is_wf:
         state, utt = _handover(db, call, state, utt, _engine_customer(call))
+    if not state.get("ended") and sum(t.speaker == "customer" for t in call.turns) >= MAX_CALL_TURNS:
+        # "never hang up on someone still talking" needs a ceiling: hand the call to staff instead of going on forever
+        utt = line("handoff", state["lang"], business=BUSINESS_NAME)
+        state.update(ended=True, status=dialogue.STATUS_NEEDS_HUMAN, step="ended",
+                     ended_reason=f"Call reached {MAX_CALL_TURNS} customer turns without finishing")
+        note = f"{note}; turn limit reached, handed to staff"
     agent_kind = "digression" if (state.get("digression") or {}).get("active") else ("form" if call.flow == "form" else "kyc")
     _add_turn(call, "agent", utt["text"], utt["en"], state["lang"], state["step"], kind=agent_kind)
     call.state = state
@@ -903,6 +957,8 @@ def _process_turn(db: Session, call: Call, text: str, confidence: float | None, 
     _finish(db, call)
     return utt, note
 
+
+MAX_CALL_TURNS = int(os.getenv("MAX_CALL_TURNS") or "60")
 
 _CALL_LOCKS: "weakref.WeakValueDictionary[str, threading.Lock]" = weakref.WeakValueDictionary()
 _CALL_LOCKS_GUARD = threading.Lock()
@@ -1087,7 +1143,7 @@ def review_queue(staff: Staff = Depends(require("review")), db: Session = Depend
         if "not sent" in str((s.get("otp") or {}).get("status")):
             flags.append("SMS call code could not be sent")
         if s.get("redactions"):
-            flags.append("Customer said an Aadhaar / full PAN number (masked)")
+            flags.append("Customer said a private number (Aadhaar, PAN, card, account or a code; masked)")
         if flags and call.status == dialogue.STATUS_COMPLETED and not s.get("flags_reviewed"):
             out.append({"kind": "flag", "call_id": call.id, "customer": call.customer.name, "flags": flags,
                         "at": _iso(call.ended_at), "status": "Needs a second look"})
@@ -1623,19 +1679,23 @@ def save_workflow(wf_id: str, body: WorkflowIn, staff: Staff = Depends(require("
     return _workflow_out(db, wf, full=True)
 
 
+_ACTIVATE_LOCK = threading.Lock()
+
+
 @app.post("/api/workflows/{wf_id}/active")
 def set_workflow_active(wf_id: str, body: ActiveIn, staff: Staff = Depends(require("admin")), db: Session = Depends(get_db)):
-    wf = _get_workflow(db, wf_id)
-    if body.active:
-        problems = workflows.validate(wf.graph)
-        if problems:
-            raise HTTPException(400, problems[0])
-        if clash := _clash(db, wf):
-            raise HTTPException(409, clash)
-    wf.active = body.active
-    log_event(db, staff.username, "workflow.on" if body.active else "workflow.off", wf.id, wf.name)
-    db.commit()
-    return _workflow_out(db, wf)
+    with _ACTIVATE_LOCK:   # two admins switching on rival workflows at once: the second sees the first
+        wf = _get_workflow(db, wf_id)
+        if body.active:
+            problems = workflows.validate(wf.graph)
+            if problems:
+                raise HTTPException(400, problems[0])
+            if clash := _clash(db, wf):
+                raise HTTPException(409, clash)
+        wf.active = body.active
+        log_event(db, staff.username, "workflow.on" if body.active else "workflow.off", wf.id, wf.name)
+        db.commit()
+        return _workflow_out(db, wf)
 
 
 @app.delete("/api/workflows/{wf_id}")
