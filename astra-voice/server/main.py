@@ -656,7 +656,8 @@ def _start(db: Session, cust: Customer, channel: str, by: str, language: str | N
         if workflows.validate(wf.graph):
             raise HTTPException(400, f"Workflow '{wf.name}' has problems: open it in the builder and fix them first")
         db.add(call)
-        state, utt = workflows.start(wf.as_engine_dict(), info, BUSINESS, otp_sender=_otp_sender(db, call))
+        state, utt = workflows.start(wf.as_engine_dict(), info, BUSINESS, otp_sender=_otp_sender(db, call),
+                                     inbound=by == "inbound")
         state, utt = _handover(db, call, state, utt, info)
     elif flow == "form":
         if cust.id == GUEST_ID:

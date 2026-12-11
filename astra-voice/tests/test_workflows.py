@@ -343,3 +343,25 @@ def test_company_makes_its_own_cards_and_sector():
     copy_ = c.post("/api/workflows", json={"name": "From card", "template": f"card:{flow['id']}"}).json()
     assert copy_["graph"] == wf["graph"] and not copy_["problems"]
     assert c.delete(f"/api/workflow-cards/{card['id']}").json()["ok"]
+
+
+# ------------------------------------------------------------------ security
+def test_positions_must_be_numbers():
+    g = copy.deepcopy(workflows.TEMPLATES["kyc"]["graph"])
+    g["nodes"][0]["x"] = '0px;background:url(x)"><img src=x onerror=alert(1)>'
+    assert "bad position" in workflows.validate(g)[0]
+
+
+def test_inbound_caller_hears_no_record_details_before_verification():
+    g = graph(("t", "trigger.inbound", {}), ("s", "call.say", {"text": "Hello {name}, answer {answer.x}"}),
+              ("a", "call.confirm_field", {"field": "address"}), edges=[("t", "next", "s"), ("s", "next", "a")])
+    cust = {"name": "Priya Nair", "language": "en", "address": "Flat 3B, Indiranagar", "date_of_birth": "1992-12-02",
+            "pan_last4": "3047"}
+    state, utt = workflows.start({"id": "w", "name": "In", "graph": g}, cust, "Astra Finance", inbound=True)
+    assert "Priya" not in utt["en"] and "Indiranagar" not in utt["en"] and state["status"] == "Needs human"
+    # after a passed date-of-birth check the details may be read out
+    g2 = graph(("t", "trigger.inbound", {}), ("d", "call.verify_dob", {}), ("a", "call.confirm_field", {"field": "address"}),
+               edges=[("t", "next", "d"), ("d", "match", "a")])
+    state, utt = workflows.start({"id": "w", "name": "In", "graph": g2}, cust, "Astra Finance", inbound=True)
+    state, utt, _ = workflows.handle(state, cust, "Astra Finance", "2 December 1992", 0.9)
+    assert "Indiranagar" in utt["en"]

@@ -135,7 +135,7 @@ function renderNodes() {
     const linked = new Set(graph.edges.filter((e) => e.from === n.id).map((e) => e.port));
     const ports = s.ports.map((p) => `<div class="port"><span>${esc(PORT[p] || p)}</span><i class="dot ${linked.has(p) ? "linked" : ""}" data-port="${p}" title="Drag to link “${esc(PORT[p] || p)}”"></i></div>`).join("");
     return `<div class="node ${s.group} ${sel?.kind === "node" && sel.id === n.id ? "sel" : ""} ${problemsByNode.has(n.id) ? "bad" : ""}"
-        data-id="${esc(n.id)}" style="left:${n.x}px;top:${n.y}px" tabindex="-1">
+        data-id="${esc(n.id)}" style="left:${Number(n.x) || 0}px;top:${Number(n.y) || 0}px" tabindex="-1">
       ${s.group === "trigger" || s.group === "event" ? "" : '<i class="dot in"></i>'}
       <div class="hd"><span class="ic">${esc(s.icon)}</span><span>${esc(s.label)}</span></div>
       <div class="grp">${esc(GROUPS[s.group])}</div>

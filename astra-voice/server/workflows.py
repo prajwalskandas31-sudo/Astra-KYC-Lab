@@ -179,6 +179,9 @@ def validate(graph: dict) -> list[str]:
             return [f"Unknown block type {str(n.get('type'))[:40]!r}."]
         if n["id"] in by_id:
             return [f"Two blocks share the id {n['id']}."]
+        if not all(isinstance(n.get(k), (int, float)) and not isinstance(n.get(k), bool)
+                   and -10000 <= n[k] <= 20000 for k in ("x", "y")):
+            return ["A block has a bad position on the canvas."]
         by_id[n["id"]] = n
     out: dict[tuple, str] = {}
     for e in edges:
@@ -300,8 +303,14 @@ class Run:
         self.out = {(e["from"], e["port"]): e["to"] for e in g["edges"]}
 
     # -------------------------------------------------------------- speech helpers
+    def verified(self) -> bool:
+        """Caller ID can be spoofed: on calls the customer made to us, record details wait for a passed check."""
+        if not self.w.get("inbound"):
+            return True
+        return str(self.s.get("verification", "")).startswith("Passed") or self.s["otp"].get("status") == "matched"
+
     def L(self, key: str, **kw) -> dict:
-        return line(key, self.s["lang"], name=self.c.get("name", ""), business=self.cfg["name"],
+        return line(key, self.s["lang"], name=self.c.get("name", "") if self.verified() else "", business=self.cfg["name"],
                     retention=self.cfg["retention"], grievance=self.cfg["grievance"], **kw)
 
     def custom(self, value) -> dict | None:
@@ -314,14 +323,14 @@ class Run:
         return free(self._fill(native), self._fill(native), self._fill(english))
 
     def _fill(self, text: str) -> str:
-        name = self.c.get("name") or ""
+        name = (self.c.get("name") or "") if self.verified() else ""
         vals = {"name": name, "first_name": name.split(" ")[0] if name else "", "business": self.cfg["name"]}
 
         def sub(m: re.Match) -> str:
             k = m.group(1)
-            if k.startswith("answer."):
+            if k.startswith("answer.") and self.verified():
                 return str(self.w["vars"].get(k[7:], ""))
-            return vals[k]
+            return vals.get(k, "")
         return _VAR.sub(sub, text)
 
     def next_of(self, node_id: str, port: str) -> str | None:
@@ -355,6 +364,9 @@ class Run:
                 return self.end(status, parts + [bye], "Workflow reached 'End the call'")
             elif t == "call.handoff":
                 return self.end(dialogue.STATUS_NEEDS_HUMAN, parts + [self.L("handoff")], "Workflow handed the call to staff")
+            elif t == "call.confirm_field" and not self.verified():
+                return self.end(dialogue.STATUS_NEEDS_HUMAN, parts + [self.L("handoff")],
+                                "Inbound call reached 'Confirm a detail' before identity was verified")
             elif t in HANDOVER:
                 self.w["handover"] = HANDOVER[t]
                 self.w["handover_intro"] = parts
@@ -592,13 +604,13 @@ class Run:
 
 # ------------------------------------------------------------------ public API used by main.py
 def start(workflow: dict, customer: dict, business,
-          otp_sender: Callable[[dict], bool] | None = None) -> tuple[dict, dict]:
+          otp_sender: Callable[[dict], bool] | None = None, inbound: bool = False) -> tuple[dict, dict]:
     """workflow = {"id", "name", "graph"}. Returns (state, first utterance)."""
     state = dialogue.new_state(customer.get("language", "en"))
     state.update(step="start", flow="workflow",
                  wf={"id": workflow["id"], "name": workflow["name"], "graph": workflow["graph"], "node": None,
                      "awaiting": None, "fails": 0, "vars": {}, "path": [], "effects": [],
-                     "lang_auto": bool(customer.get("lang_auto"))})
+                     "lang_auto": bool(customer.get("lang_auto")), "inbound": inbound})
     if customer.get("lang_source"):
         state["lang_source"] = customer["lang_source"]
     run = Run(state, customer, business, otp_sender)

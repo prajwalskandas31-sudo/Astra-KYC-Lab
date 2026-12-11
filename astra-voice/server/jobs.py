@@ -128,13 +128,20 @@ def send_webhook(url: str, payload: dict) -> bool:
     if not ips or any(not ipaddress.ip_address(ip.split("%")[0]).is_global for ip in ips):
         log.warning("Workflow webhook refused: %s resolves to a private address", p.hostname)
         return False
+    # Connect to the address that was checked (no second DNS lookup that could be rebound);
+    # TLS still verifies the certificate against the real host name via SNI.
+    ip = sorted(ips)[0]
+    netloc = f"[{ip}]" if ":" in ip else ip
+    pinned = p._replace(netloc=f"{netloc}:{p.port or 443}").geturl()
     body = json.dumps(payload, separators=(",", ":")).encode()
-    headers = {"Content-Type": "application/json"}
+    headers = {"Content-Type": "application/json", "Host": p.netloc.rsplit("@", 1)[-1]}
     secret = os.getenv("CRM_WEBHOOK_SECRET", "")
     if secret:
         headers["X-Astra-Signature"] = "sha256=" + hmac.new(secret.encode(), body, hashlib.sha256).hexdigest()
     try:
-        r = httpx.post(url, content=body, headers=headers, timeout=5, follow_redirects=False)
+        with httpx.Client(timeout=5, follow_redirects=False) as client:
+            r = client.send(client.build_request("POST", pinned, content=body, headers=headers,
+                                                 extensions={"sni_hostname": p.hostname}))
         return r.status_code < 300
     except Exception as e:
         log.warning("Workflow webhook failed: %s", e)
