@@ -19,7 +19,8 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
-from sqlalchemy import func
+from sqlalchemy import case, func
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from . import (anchors, audit, dialogue, form_agent, forms, jobs, llm, locality, metrics, nlu, providers, review, security, sms,
@@ -227,6 +228,9 @@ class LoginIn(BaseModel):
     password: str
 
 
+_NO_USER_HASH = security.hash_password(secrets.token_urlsafe(16))   # matches nothing; costs the same as a real check
+
+
 @app.post("/api/auth/login")
 def login(body: LoginIn, request: Request, response: Response, db: Session = Depends(get_db)):
     user = db.query(User).filter(User.username == body.username.strip()).first()
@@ -234,7 +238,9 @@ def login(body: LoginIn, request: Request, response: Response, db: Session = Dep
     if user and user.locked_until and user.locked_until.replace(tzinfo=timezone.utc) > now:
         raise HTTPException(429, "Too many failed attempts. Try again in 15 minutes.")
     demo_refused = not DEMO_MODE and body.password == DEMO_PASSWORD
-    if demo_refused or not user or not user.active or not security.verify_password(body.password, user.password_hash):
+    # always do the (slow) hash, even for an unknown name: answering faster would tell an attacker who has an account
+    good = security.verify_password(body.password, user.password_hash if user else _NO_USER_HASH)
+    if demo_refused or not user or not user.active or not good:
         # the shared demo account is never locked, so a typo cannot lock everyone out of the demo
         if user and not (demo_login_active() and user.username == DEMO_USER):
             user.failed_logins += 1
@@ -280,7 +286,20 @@ class PasswordIn(BaseModel):
 @app.post("/api/auth/password")
 def change_password(body: PasswordIn, staff: Staff = Depends(current_staff), db: Session = Depends(get_db)):
     user = db.get(User, staff.id)
+    now = datetime.now(timezone.utc)
+    if user.locked_until and user.locked_until.replace(tzinfo=timezone.utc) > now:
+        raise HTTPException(429, "Too many wrong passwords. Try again in 15 minutes.")
     if not security.verify_password(body.current, user.password_hash):
+        # someone guessing with a stolen session: same limit as the login page, then that session is ended
+        user.failed_logins += 1
+        if user.failed_logins >= 5:
+            user.locked_until, user.failed_logins = now + timedelta(minutes=15), 0
+            user.session_version += 1
+            log_event(db, staff.username, "auth.password_guessing_locked")
+            db.commit()
+            raise HTTPException(429, "Too many wrong passwords. Log in again in 15 minutes.")
+        log_event(db, staff.username, "auth.password_change_failed")
+        db.commit()
         raise HTTPException(400, "Current password is wrong")
     if (p := security.password_problems(body.new)):
         raise HTTPException(400, p)
@@ -320,14 +339,19 @@ def create_user(body: UserIn, staff: Staff = Depends(require("users")), db: Sess
         raise HTTPException(400, f"role must be one of {', '.join(security.ROLES)}")
     if not re.fullmatch(r"[A-Za-z0-9._-]{3,40}", body.username):
         raise HTTPException(400, "username: 3-40 letters, digits, dot, dash or underscore")
-    if db.query(User).filter(User.username == body.username).first():
-        raise HTTPException(409, "username already exists")
+    taken = HTTPException(409, "username already exists (names differing only in capital letters count as the same)")
+    if db.query(User).filter(func.lower(User.username) == body.username.lower()).first():
+        raise taken
     if (p := security.password_problems(body.password)):
         raise HTTPException(400, p)
     u = User(username=body.username, password_hash=security.hash_password(body.password), role=body.role)
     db.add(u)
     log_event(db, staff.username, "user.create", body.username, body.role)
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError:   # another admin created the same name a moment ago
+        db.rollback()
+        raise taken
     return _user_out(u)
 
 
@@ -434,6 +458,9 @@ _LANG_ALIASES = {"kannada": "kn", "hindi": "hi", "english": "en", "tamil": "ta",
                  "odia": "or", "oriya": "or", "od": "or", "auto": "auto", "location": "auto", **{c: c for c in LANGS}}
 
 
+CSV_CELL_CAPS = {"name": 120, "address": 500, "purpose": 200}
+
+
 def _parse_dob(value: str) -> str | None:
     value = value.strip()
     for pat, order in ((r"^(\d{4})-(\d{1,2})-(\d{1,2})$", "ymd"), (r"^(\d{1,2})[-/.](\d{1,2})[-/.](\d{4})$", "dmy")):
@@ -465,6 +492,7 @@ async def upload_customers(file: UploadFile = File(...), staff: Staff = Depends(
     if not required <= headers:
         raise HTTPException(400, f"CSV must have columns: {', '.join(sorted(required))}")
     added, errors, new = 0, [], []
+    known = {h for (h,) in db.query(Customer.phone_hash).filter(Customer.id != GUEST_ID)}
     for i, row in enumerate(reader, start=2):
         if added >= MAX_CSV_ROWS:
             errors.append(f"Stopped after {MAX_CSV_ROWS} rows")
@@ -476,12 +504,25 @@ async def upload_customers(file: UploadFile = File(...), staff: Staff = Depends(
         if not row["name"] or not lang or not dob or len(pan) != 4 or not row["address"]:
             errors.append(f"Row {i}: check name, language (en/hi/kn/ta/te/mr/bn/gu/ml/pa/or or auto), date_of_birth (YYYY-MM-DD) and 4-digit pan_last4")
             continue
+        phone = security.indian_mobile(row["phone"])
+        if not phone:
+            errors.append(f"Row {i}: phone must be a 10-digit Indian mobile number")
+            continue
+        if security.phone_index(phone) in known:
+            errors.append(f"Row {i}: {security.mask_phone(phone)} is already on the list; not added again")
+            continue
+        too_long = [k for k, cap in CSV_CELL_CAPS.items() if len(row.get(k) or "") > cap]
+        if too_long:
+            errors.append(f"Row {i}: {', '.join(too_long)} too long (name up to {CSV_CELL_CAPS['name']} characters, "
+                          f"address up to {CSV_CELL_CAPS['address']})")
+            continue
+        known.add(security.phone_index(phone))
         address, red = nlu.redact(row["address"])
         if red:
             errors.append(f"Row {i}: an Aadhaar/PAN number in the address was masked")
         c = Customer(name=row["name"], language=lang, date_of_birth=dob, pan_last4=pan, address=address,
                      purpose=row.get("purpose") or "KYC confirmation")
-        c.set_phone(row["phone"])
+        c.set_phone(phone)
         db.add(c)
         new.append(c)
         added += 1
@@ -746,10 +787,26 @@ def _handover(db: Session, call: Call, state: dict, utt: dict, info: dict) -> tu
     return new_state, (join(utt, first) if utt.get("text") else first)
 
 
+SMS_CODES_PER_HOUR = int(os.getenv("SMS_CODES_PER_HOUR") or "5")
+
+
+def _codes_sent_lately(db: Session, customer_id: str) -> int:
+    since = datetime.now(timezone.utc) - timedelta(hours=1)
+    return (db.query(SmsLog).join(Call, SmsLog.call_id == Call.id)
+            .filter(Call.customer_id == customer_id, SmsLog.status == "sent", SmsLog.at >= since.replace(tzinfo=None)).count())
+
+
 def _otp_sender(db: Session, call: Call):
     """Generate a one-time code, keep only its hash in the call state, and SMS it."""
     def send(state: dict) -> bool:
         if not sms.status()["ready"]:
+            return False
+        if call.customer_id != GUEST_ID and _codes_sent_lately(db, call.customer_id) >= SMS_CODES_PER_HOUR:
+            # restarted calls must not text one person again and again; the call goes on without a code and is flagged
+            db.add(SmsLog(call_id=call.id, to_masked=security.mask_phone(call.customer.phone),
+                          body=f"Not sent: {SMS_CODES_PER_HOUR} codes already sent to this person in the last hour",
+                          provider="limit", status="limit"))
+            state["otp_limited"] = True   # the conversation ends the call for staff instead of skipping the code
             return False
         code = f"{secrets.randbelow(10000):04d}"
         salt = secrets.token_hex(8)
@@ -1044,29 +1101,31 @@ class Decision(BaseModel):
 @app.post("/api/calls/{call_id}/corrections/{index}")
 def decide_correction(call_id: str, index: int, body: Decision, staff: Staff = Depends(require("review")),
                       db: Session = Depends(get_db)):
-    call = _get_call(db, call_id)
-    state = call.state
-    try:
-        c = review.decide(state, index, body.decision, staff.username, datetime.now(timezone.utc).isoformat(timespec="seconds"))
-    except ValueError as e:
-        raise HTTPException(400, str(e))
-    if c["status"] == review.APPROVED:
-        setattr(call.customer, c["field"], c["new"])
-    call.state = state
-    log_event(db, staff.username, f"review.{body.decision}", call_id, c["field"])
-    db.commit()
-    return c
+    with _call_lock(call_id):   # two reviewers at once: the first decision stands, the second is told it is done
+        call = _get_call(db, call_id)
+        state = call.state
+        try:
+            c = review.decide(state, index, body.decision, staff.username, datetime.now(timezone.utc).isoformat(timespec="seconds"))
+        except ValueError as e:
+            raise HTTPException(409 if "already" in str(e) else 400, str(e))
+        if c["status"] == review.APPROVED:
+            setattr(call.customer, c["field"], c["new"])
+        call.state = state
+        log_event(db, staff.username, f"review.{body.decision}", call_id, c["field"])
+        db.commit()
+        return c
 
 
 @app.post("/api/calls/{call_id}/flags/ack")
 def ack_flags(call_id: str, staff: Staff = Depends(require("review")), db: Session = Depends(get_db)):
-    call = _get_call(db, call_id)
-    s = call.state
-    s["flags_reviewed"] = {"by": staff.username, "at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
-    call.state = s
-    log_event(db, staff.username, "review.flags_ack", call_id)
-    db.commit()
-    return {"ok": True}
+    with _call_lock(call_id):
+        call = _get_call(db, call_id)
+        s = call.state
+        s["flags_reviewed"] = {"by": staff.username, "at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
+        call.state = s
+        log_event(db, staff.username, "review.flags_ack", call_id)
+        db.commit()
+        return {"ok": True}
 
 
 def _cost_per_call(minutes: float, sms_count: int) -> float:
@@ -1081,16 +1140,19 @@ def get_metrics(staff: Staff = Depends(require("metrics")), db: Session = Depend
     for m in db.query(SmsLog).all():
         sms_by_call[m.call_id] = sms_by_call.get(m.call_id, 0) + 1
     costs = []
+    unclear = (Turn.text_en.like("%nclear%")) | (Turn.text_en.like("%Low recognition%"))
+    turn_stats = {cid: (n, int(u or 0)) for cid, n, u in
+                  db.query(Turn.call_id, func.count(Turn.id), func.sum(case((unclear, 1), else_=0)))
+                  .filter(Turn.speaker == "customer").group_by(Turn.call_id)}
     for call in db.query(Call).filter(Call.flow != "form").all():
-        cust_turns = [t for t in call.turns if t.speaker == "customer"]
+        n_turns, n_unclear = turn_stats.get(call.id, (0, 0))
         dur = None
         if call.ended_at and call.started_at:
             dur = round((call.ended_at.replace(tzinfo=None) - call.started_at.replace(tzinfo=None)).total_seconds())
             costs.append(_cost_per_call(dur / 60, sms_by_call.get(call.id, 0)))
         s = call.state
         rows.append({"status": call.status, "duration_seconds": dur, "language": s.get("lang", "en"),
-                     "corrections": len(s.get("corrections", [])), "customer_turns": len(cust_turns),
-                     "unclear_turns": sum(1 for t in cust_turns if t.text_en and ("nclear" in t.text_en or "Low recognition" in t.text_en)),
+                     "corrections": len(s.get("corrections", [])), "customer_turns": n_turns, "unclear_turns": n_unclear,
                      "assisted": bool(s.get("assisted")), "slow": bool(s.get("slow")), "channel": call.channel})
     avg_cost = round(sum(costs) / len(costs), 2) if costs else None
     out = metrics.summarise(rows, COSTS["human_call"], avg_cost or 0.0)
@@ -1126,6 +1188,8 @@ def cancel_callback(cb_id: str, staff: Staff = Depends(require("calls")), db: Se
     cb = db.get(Callback, cb_id)
     if not cb:
         raise HTTPException(404, "Callback not found")
+    if cb.status != "scheduled":
+        raise HTTPException(409, f"This callback is already {cb.status}")
     cb.status = "cancelled"
     log_event(db, staff.username, "callback.cancel", cb_id)
     db.commit()
@@ -1208,6 +1272,13 @@ async def _form(request: Request) -> dict:
         return {}
 
 
+def _customer_by_phone(db: Session, caller: str) -> Customer | None:
+    """The customer a caller ID belongs to. A withheld or junk number matches nobody (not even the guest record)."""
+    if not security.indian_mobile(caller):
+        return None
+    return db.query(Customer).filter(Customer.phone_hash == security.phone_index(caller), Customer.id != GUEST_ID).first()
+
+
 @app.post("/api/telephony/{kind}/answer")
 async def tel_answer(kind: str, request: Request, call_id: str, t: str = "", db: Session = Depends(get_db)):
     form = await _form(request)
@@ -1232,7 +1303,7 @@ async def tel_inbound(kind: str, request: Request, key: str = "", db: Session = 
         if not telephony.twilio_signature_ok(url, form, request.headers.get("x-twilio-signature", "")):
             raise HTTPException(403, "Bad Twilio signature")
     caller = form.get("From", "")
-    cust = db.query(Customer).filter(Customer.phone_hash == security.phone_index(caller)).first() if caller else None
+    cust = _customer_by_phone(db, caller)
     wf = _armed("trigger.inbound", db) if cust else None
     call, first = _start(db, cust or guest(db), kind, "inbound", flow=workflows.FLOW_PREFIX + wf.id if wf else "form")
     call.channel_ref = form.get("CallSid") or form.get("CallUUID")
@@ -1294,7 +1365,7 @@ async def missed_call(request: Request, key: str = "", db: Session = Depends(get
     params = dict(request.query_params) | await _form(request)
     caller = params.get("From") or params.get("CallFrom") or params.get("from") or ""
     kind = telephony.provider()
-    cust = db.query(Customer).filter(Customer.phone_hash == security.phone_index(caller)).first() if caller else None
+    cust = _customer_by_phone(db, caller)
     if cust:
         wf = _armed("trigger.missed_call", db)
         cb = jobs.schedule_callback(db, cust, "missed_call", flow=workflows.FLOW_PREFIX + wf.id if wf else "kyc")

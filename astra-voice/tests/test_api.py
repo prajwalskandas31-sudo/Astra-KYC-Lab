@@ -81,7 +81,7 @@ def test_hangup_schedules_callback_and_csv_upload():
     assert c.post(f"/api/calls/{cid}/hangup").json()["status"] == "No answer"
     assert any(cb["customer_id"] == cust["id"] and cb["status"] == "scheduled" for cb in c.get("/api/callbacks").json())
 
-    csv = "name,phone,language,date_of_birth,pan_last4,address\nTest User,+91 1,Tamil,12/06/1978,4821,Hubli\nBad,,xx,,,\n"
+    csv = "name,phone,language,date_of_birth,pan_last4,address\nTest User,+91 70000 10001,Tamil,12/06/1978,4821,Hubli\nBad,,xx,,,\n"
     r = c.post("/api/customers/upload", files={"file": ("c.csv", csv, "text/csv")}).json()
     assert r["added"] == 1 and len(r["errors"]) == 1
     bad = "name,phone,language,date_of_birth,pan_last4,address,aadhaar\nA,1,en,1990-01-01,1234,X,123412341234\n"
