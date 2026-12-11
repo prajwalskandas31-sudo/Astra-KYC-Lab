@@ -497,7 +497,7 @@ class Run:
     def _save(self, n: dict, value: str) -> None:
         key = cfg(n, "save_as")
         if key:
-            self.w["vars"][key] = value[:200]
+            self.w["vars"][key] = nlu.redact(value)[0][:200]
 
     # -------------------------------------------------------------- block handlers (None = unclear)
     def on_consent(self, n, text):

@@ -30,7 +30,16 @@ import hmac
 import logging
 import os
 from urllib.parse import urlencode
-from xml.sax.saxutils import escape
+import re
+from xml.sax.saxutils import escape as _escape
+
+# Characters XML 1.0 cannot carry (control codes, U+FFFE/FFFF). One pasted into a customer's name would make
+# the whole answer unreadable to the phone network, and every call to that person would drop.
+_XML_BAD = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff]")
+
+
+def escape(text: str) -> str:
+    return _escape(_XML_BAD.sub("", text or ""), {'"': "&quot;"})
 
 import httpx
 

@@ -23,9 +23,12 @@ def sms_code(c, cid):
 def test_ui_and_config_without_keys():
     with TestClient(app) as c:
         assert "Astra Voice" in c.get("/").text
+        assert set(c.get("/api/config").json()) == {"business_name", "demo_mode", "demo_login"}   # public: login page only
+        c.post("/api/auth/login", json={"username": "admin", "password": "test-admin-password"})
         cfg = c.get("/api/config").json()
         assert cfg["provider"]["active"] == "demo" and cfg["provider"]["warnings"]
         assert {l["code"] for l in cfg["languages"]} == {"en", "hi", "kn", "ta", "te", "mr", "bn", "gu", "ml", "pa", "or"}
+        c.post("/api/auth/logout", headers={"X-Astra": "1"})
         assert c.get("/api/customers").status_code == 401   # staff login required
         assert c.post("/api/tts", json={"text": "hi", "lang": "en", "call_id": "x"}).status_code == 401
 

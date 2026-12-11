@@ -39,8 +39,15 @@ DELAYS_MIN = {
 
 
 def _window() -> tuple[time, time]:
-    a, b = os.getenv("CALL_WINDOW", "09:00-20:00").split("-")
-    return time.fromisoformat(a), time.fromisoformat(b)
+    try:
+        a, b = os.getenv("CALL_WINDOW", "09:00-20:00").split("-")
+        start, end = time.fromisoformat(a.strip()), time.fromisoformat(b.strip())
+        if start < end:
+            return start, end
+    except ValueError:
+        pass
+    log.warning("CALL_WINDOW should look like 09:00-20:00; using that")
+    return time(9, 0), time(20, 0)
 
 
 def in_window(dt: datetime) -> datetime:
