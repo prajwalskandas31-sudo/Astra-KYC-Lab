@@ -1,0 +1,9 @@
+# Server overlay for the shared VPS (200.234.32.65). The host's own Caddy already
+# owns ports 80/443, so Astra listens only on 127.0.0.1:3005 and that Caddy
+# proxies voice.astraconsultants.in to it (see deploy/README.md).
+#   docker compose -p astra-voice-kyc -f docker-compose.yml -f deploy/docker-compose.server.yml up -d --build
+services:
+  astra-voice:
+    ports: !override
+      - "127.0.0.1:${ASTRA_LOCAL_PORT:-3005}:3000"
+    mem_limit: 512m
