@@ -1369,6 +1369,8 @@ def create_card(body: CardIn, staff: Staff = Depends(require("admin")), db: Sess
             raise HTTPException(400, str(e))
     elif body.kind == "flow":
         payload = _get_workflow(db, body.workflow_id or "").graph
+        if bad := workflows.structural_error(payload):
+            raise HTTPException(400, bad)
     else:
         raise HTTPException(400, "kind must be block or flow")
     if db.query(WorkflowCard).count() >= 500:
@@ -1432,6 +1434,8 @@ def save_workflow(wf_id: str, body: WorkflowIn, staff: Staff = Depends(require("
     raw = json.dumps(graph, ensure_ascii=False)
     if len(raw.encode()) > MAX_GRAPH_BYTES:
         raise HTTPException(413, "This workflow is too large")
+    if bad := workflows.structural_error(graph):
+        raise HTTPException(400, bad)
     problems = workflows.validate(graph)
     if wf.active and problems:
         raise HTTPException(400, "It is switched on, so it must stay valid: " + problems[0])
