@@ -63,3 +63,49 @@ jobs:
           PY
       - if: always()
         run: docker compose logs
+
+  deploy:
+    # Only after both checks pass, and only for pushes/merges to main (never for pull requests).
+    needs: [tests, docker-compose-smoke]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    concurrency:
+      group: deploy-voice-server
+      cancel-in-progress: false   # never stop a deploy half-way
+    env:
+      PUBLIC_URL: https://voice.astraconsultants.in
+    steps:
+      - uses: actions/checkout@v5
+      - name: Set up SSH (dedicated deploy key, pinned host key)
+        env:
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+        run: |
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$DEPLOY_SSH_KEY" > ~/.ssh/deploy && chmod 600 ~/.ssh/deploy
+          printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > ~/.ssh/known_hosts
+      - name: Ship release and deploy (rolls back on failure)
+        env:
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+        run: |
+          git archive --format=tar -o release.tar HEAD -- . ':!docs/submission'
+          name="astra-release-${GITHUB_SHA}.tar"
+          ssh_opts="-i $HOME/.ssh/deploy -o StrictHostKeyChecking=yes"
+          # Private upload folder (mode 700), never the shared /tmp.
+          ssh $ssh_opts "$DEPLOY_USER@$DEPLOY_HOST" 'install -d -m 700 ~/.astra-releases && chmod 700 ~/.astra-releases'
+          scp $ssh_opts release.tar "$DEPLOY_USER@$DEPLOY_HOST:.astra-releases/$name"
+          ssh $ssh_opts "$DEPLOY_USER@$DEPLOY_HOST" bash -s -- "$name" "$GITHUB_SHA" < deploy/remote_deploy.sh
+      - name: Public smoke test
+        run: |
+          for i in $(seq 1 20); do curl -sf "$PUBLIC_URL/api/health" && break; sleep 3; done
+          curl -sf "$PUBLIC_URL/api/health"
+          test "$(curl -s -o /dev/null -w '%{http_code}' "$PUBLIC_URL/api/customers")" = "401"   # login enforced
+          curl -sf "$PUBLIC_URL/api/config" | python3 -c '
+          import json, sys
+          c = json.load(sys.stdin)
+          assert c.get("demo_login") is None, "demo login is exposed on the public server"
+          assert c["telephony"]["ready"], c["telephony"]
+          print("public site OK: login enforced, no demo login, telephony ready")'
+      - if: always()
+        run: rm -f ~/.ssh/deploy
