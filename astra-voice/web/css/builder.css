@@ -49,7 +49,7 @@ html.immersive .dlg { background: #141734; }
 .pal-tip { font-size: 12px; margin: auto 0 0; }
 
 .canvas-wrap { position: relative; overflow: hidden; padding: 0; cursor: grab; outline: none;
-  background-color: #0b0d22;
+  background-color: #0b0c13;
   background-image: radial-gradient(circle, rgba(148, 163, 255, .16) 1px, transparent 1.4px); background-size: 22px 22px; }
 html:not(.immersive) .canvas-wrap { background-color: var(--surface-2); background-image: radial-gradient(circle, var(--border) 1px, transparent 1.3px); }
 .canvas-wrap::after { content: ""; position: absolute; inset: 0; pointer-events: none;
@@ -73,7 +73,7 @@ html:not(.immersive) .canvas-wrap { background-color: var(--surface-2); backgrou
 .link:hover .glow { opacity: .28; }
 @keyframes flow { to { stroke-dashoffset: -18; } }
 .tip { fill: #a78bfa; } .tip.good { fill: #34d399; } .tip.bad { fill: #fb7185; } .tip.sel { fill: #fff; }
-.tag rect { fill: #14173a; stroke: #a78bfa; stroke-width: 1.2; }
+.tag rect { fill: #14151e; stroke: #a78bfa; stroke-width: 1.2; }
 .tag.good rect { stroke: #34d399; } .tag.bad rect { stroke: #fb7185; }
 .tag text { fill: #e5e7ff; font: 600 11px var(--sys, system-ui); text-anchor: middle; }
 .tag.good text { fill: #a7f3d0; } .tag.bad text { fill: #fecdd3; }
@@ -84,7 +84,7 @@ html:not(.immersive) .tag text { fill: var(--text); }
 /* blocks: dark glass, a glossy icon tile in the group's colour */
 .node { --gc: var(--g-call); --gc2: #4f46e5;
   position: absolute; width: 216px; border-radius: 16px; font-size: 13px; cursor: move; user-select: none;
-  background: linear-gradient(180deg, rgba(36, 40, 84, .94), rgba(22, 25, 56, .94)); border: 1px solid rgba(255,255,255,.1);
+  background: linear-gradient(180deg, rgba(34, 35, 50, .96), rgba(20, 21, 30, .96)); border: 1px solid rgba(255,255,255,.09);
   box-shadow: 0 1px 0 rgba(255,255,255,.08) inset, 0 18px 36px -18px rgba(0,0,0,.9), 0 0 0 1px rgba(0,0,0,.2);
   transition: box-shadow .2s, border-color .2s; }
 html:not(.immersive) .node { background: var(--surface); border-color: var(--border); box-shadow: var(--shadow); }
