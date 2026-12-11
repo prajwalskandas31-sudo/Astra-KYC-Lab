@@ -39,9 +39,11 @@
       <input id="wfName" class="input wf-name" maxlength="80" aria-label="Workflow name">
       <span id="wfState"></span>
       <span class="spacer"></span>
-      <span class="sub" id="dirty"></span>
+      <span class="saved-note" id="dirty"></span>
+      <button class="btn small quiet" id="detailsBtn" aria-pressed="false">Details</button>
+      <button class="btn small quiet" id="cardFlowBtn" title="Save this whole flow as a card your team can start from">Save as card</button>
+      <span class="bar-gap"></span>
       <button class="btn small" id="testBtn">▶ Test call</button>
-      <button class="btn small" id="cardFlowBtn" title="Save this whole flow as a card your team can start from">Save as card</button>
       <button class="btn small" id="toggleBtn"></button>
       <button class="btn small primary" id="saveBtn">Save</button>
     </div>
@@ -56,7 +58,6 @@
         <input class="input" id="palSearch" placeholder="Search…" aria-label="Search blocks and cards">
         <select class="input" id="palSector" aria-label="Sector" hidden></select>
         <div id="palList" class="pal-list"></div>
-        <p class="sub pal-tip">Drag a block onto the canvas, or click it. Drag from a block's ● exit to another block to link them.</p>
       </aside>
 
       <section class="canvas-wrap card" id="wrap" tabindex="0" aria-label="Workflow canvas. Arrow keys move the selected block, Delete removes it.">
@@ -72,9 +73,11 @@
           <button class="btn small" id="zoomIn" aria-label="Zoom in">+</button>
         </div>
         <div class="problems" id="problems" hidden></div>
+        <div class="canvas-hint" id="hint" hidden><strong>Build the call step by step</strong>
+          <span>Click a block on the left to add it after the selected one, or drag it here. Drag from a block's exit dot to link blocks.</span></div>
       </section>
 
-      <aside class="inspector card" id="inspector" aria-label="Block settings"></aside>
+      <aside class="inspector card" id="inspector" aria-label="Block settings" hidden></aside>
     </div>
   </main>
 

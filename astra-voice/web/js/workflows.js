@@ -146,6 +146,7 @@ function renderNodes() {
       <div class="sum">${esc(summary(n))}</div>
       ${ports ? `<div class="ports">${ports}</div>` : ""}</div>`;
   }).join("");
+  $("hint").hidden = graph.nodes.length > 2;
   renderEdges();
 }
 
@@ -196,7 +197,7 @@ function renderEdges(temp) {
 }
 
 // ------------------------------------------------------------------ minimap
-const MAP_W = 180, MAP_H = 116;
+const MAP_W = 150, MAP_H = 96;
 function bounds() {
   if (!graph.nodes.length) return { x: 0, y: 0, w: 800, h: 500 };
   const xs = graph.nodes.map((n) => n.x), ys = graph.nodes.map((n) => n.y);
@@ -211,6 +212,8 @@ function drawMap() {
   const vw = { x: -view.x / view.z, y: -view.y / view.z, w: r.width / view.z, h: r.height / view.z };
   const x0 = Math.min(b.x, vw.x), y0 = Math.min(b.y, vw.y);
   const w = Math.max(b.x + b.w, vw.x + vw.w) - x0, h = Math.max(b.y + b.h, vw.y + vw.h) - y0;
+  // the map only earns its place when the flow runs past the edges of the canvas
+  m.hidden = b.x >= vw.x && b.y >= vw.y && b.x + b.w <= vw.x + vw.w && b.y + b.h <= vw.y + vw.h;
   mapScale = Math.min(MAP_W / w, MAP_H / h);
   mapBox = { x0, y0 };
   const S = (v) => (v * mapScale).toFixed(1);
@@ -444,6 +447,14 @@ function addBlock(type, config = {}, at = null) {
   setDirty();
   renderNodes();
   select({ kind: "node", id: n.id });
+  requestAnimationFrame(() => ensureVisible(n));
+}
+// a new block is never left off-screen: the canvas glides to it
+function ensureVisible(n) {
+  const r = $("wrap").getBoundingClientRect();
+  const x = n.x * view.z + view.x, y = n.y * view.z + view.y;
+  if (x > 20 && y > 20 && x + 216 * view.z < r.width - 20 && y + 120 * view.z < r.height - 20) return;
+  glide({ ...view, x: r.width / 2 - (n.x + 108) * view.z, y: r.height / 2 - (n.y + 60) * view.z }, 450);
 }
 
 // ------------------------------------------------------------------ palette
@@ -454,7 +465,7 @@ function palItems() {
     return Object.entries(GROUPS).map(([g, title]) => {
       const items = Object.entries(lib.blocks).filter(([, b]) => b.group === g && hit(b.label, b.help))
         .map(([type, b]) => `<button class="pal-item" draggable="true" data-type="${type}" title="${esc(b.help)}">
-          <span class="ic ${b.group}">${esc(b.icon)}</span><span>${esc(b.label)}<small>${esc(b.help)}</small></span><span></span></button>`).join("");
+          <span class="ic ${b.group}">${esc(b.icon)}</span><span>${esc(b.label)}</span><span></span></button>`).join("");
       return items ? `<div class="pal-group">${esc(title)}</div>${items}` : "";
     }).join("");
   }
@@ -543,18 +554,27 @@ function answerKeys() {
   return [...new Set(graph.nodes.map((n) => (n.config || {}).save_as).filter(Boolean))];
 }
 
+let detailsOpen = false;
+function showInspector(on) {
+  $("inspector").hidden = !on;
+  document.querySelector(".builder").classList.toggle("ins-open", on);
+  $("detailsBtn").setAttribute("aria-pressed", String(detailsOpen && !sel));
+}
+const CLOSE = '<button type="button" class="ins-close" id="insClose" aria-label="Close panel">×</button>';
 function renderInspector() {
   const box = $("inspector");
+  showInspector(Boolean(sel) || detailsOpen);
   if (sel?.kind === "edge") {
     const e = graph.edges[sel.index];
-    box.innerHTML = `<h3>Link</h3><p class="help">From <strong>${esc(spec(nodeById(e.from)).label)}</strong> (${esc(PORT[e.port] || e.port)}) to <strong>${esc(spec(nodeById(e.to)).label)}</strong>.</p>
+    box.innerHTML = `${CLOSE}<h3>Link</h3><p class="help">From <strong>${esc(spec(nodeById(e.from)).label)}</strong> (${esc(PORT[e.port] || e.port)}) to <strong>${esc(spec(nodeById(e.to)).label)}</strong>.</p>
       ${canEdit() ? '<div class="ins-actions"><button class="btn small danger" id="insDel">Remove link</button></div>' : ""}`;
     $("insDel")?.addEventListener("click", removeSelected);
     return;
   }
   const n = sel?.kind === "node" && nodeById(sel.id);
   if (!n) {
-    box.innerHTML = `<h3>${esc(wf.name)}</h3>
+    if (!detailsOpen) { box.innerHTML = ""; return; }
+    box.innerHTML = `${CLOSE}<h3>${esc(wf.name)}</h3>
       <label>Description<textarea class="input" id="wfDesc" maxlength="300" ${canEdit() ? "" : "disabled"}>${esc(wf.description || "")}</textarea></label>
       <ol class="tips">
         <li>Start with a <strong>trigger</strong>: how the call begins.</li>
@@ -568,7 +588,7 @@ function renderInspector() {
     return;
   }
   const s = spec(n);
-  box.innerHTML = `<h3><span>${esc(s.icon)}</span>${esc(s.label)}</h3><p class="help">${esc(s.help)}</p>
+  box.innerHTML = `${CLOSE}<h3><span class="ic ${s.group}">${esc(s.icon)}</span>${esc(s.label)}</h3><p class="help">${esc(s.help)}</p>
     ${s.config.map((f) => fieldHtml(n, f)).join("") || '<p class="help">Nothing to set up: this block uses Astra\'s reviewed lines in all 11 languages.</p>'}
     ${canEdit() ? `<div class="ins-actions">
       ${["call", "action"].includes(s.group) && s.config.length ? '<button class="btn small" id="insCard">Save as my card</button>' : ""}
@@ -637,11 +657,24 @@ $("cardDlg").addEventListener("close", async () => {
   } catch (err) { note(esc(err.message), "bad"); }
 });
 $("cardFlowBtn").addEventListener("click", () => openCardDialog({ kind: "flow" }));
+$("inspector").addEventListener("click", (e) => {
+  if (!e.target.closest("#insClose")) return;
+  detailsOpen = false;
+  select(null);
+});
+$("detailsBtn").addEventListener("click", () => { detailsOpen = !(detailsOpen && !sel); select(null); });
+$("problems").addEventListener("click", (e) => {
+  const b = e.target.closest(".chip-warn");
+  if (!b) return;
+  const ul = $("problems").querySelector("ul");
+  ul.hidden = !ul.hidden;
+  b.setAttribute("aria-expanded", String(!ul.hidden));
+});
 
 // ------------------------------------------------------------------ save, switch on, test
 function showProblems(list) {
   $("problems").hidden = !list.length;
-  $("problems").innerHTML = list.length ? `<strong>${list.length} thing(s) to fix before it can run</strong><ul>${list.map((p) => `<li>${esc(p)}</li>`).join("")}</ul>` : "";
+  $("problems").innerHTML = list.length ? `<button type="button" class="chip-warn" aria-expanded="false">${list.length} to fix before it can run</button><ul hidden>${list.map((p) => `<li>${esc(p)}</li>`).join("")}</ul>` : "";
 }
 function renderState() {
   $("wfState").innerHTML = wf.active ? '<span class="pill Completed">● Switched on</span>' : '<span class="pill Pending">Off</span>';
@@ -684,7 +717,6 @@ $("testDlg").addEventListener("close", () => {
 
 async function showEditor(id) {
   $("editView").hidden = false;
-  document.body.classList.add("canvas-focus");
   wf = await api(`/workflows/${encodeURIComponent(id)}`);
   graph = wf.graph;
   graph.nodes ||= []; graph.edges ||= [];
