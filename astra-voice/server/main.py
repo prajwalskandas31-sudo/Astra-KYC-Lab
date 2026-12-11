@@ -309,7 +309,10 @@ class _Recent:
             self.hits.pop(key, None)
 
 
-_LOGIN_FAILS = _Recent()
+_LOGIN_FAILS = _Recent()   # per address and per (address, account): capped, oldest evicted first
+# Per account, kept apart and never evicted: only real accounts are counted here, so it stays small, and a flood
+# of made-up names from many addresses cannot push an account's count out and so dodge the last-resort lock.
+_ACCOUNT_FAILS = _Recent(max_keys=10 ** 9)
 LOGIN_FAILS_PER_ACCOUNT_AND_ADDRESS = int(os.getenv("LOGIN_FAILS_PER_ACCOUNT_AND_ADDRESS") or "5")
 LOGIN_FAILS_PER_ADDRESS = int(os.getenv("LOGIN_FAILS_PER_ADDRESS") or "20")
 LOGIN_FAILS_PER_ACCOUNT = int(os.getenv("LOGIN_FAILS_PER_ACCOUNT") or "50")
@@ -373,8 +376,8 @@ def login(body: LoginIn, request: Request, response: Response, db: Session = Dep
     if demo_refused or not user or not user.active or not good:
         # (unknown names were counted too: same answers, no hints about which accounts exist)
         if not demo and user:
-            _LOGIN_FAILS.reserve({("account", name): 10 ** 9})
-            if _LOGIN_FAILS.count(("account", name)) >= LOGIN_FAILS_PER_ACCOUNT:
+            _ACCOUNT_FAILS.reserve({name: 10 ** 9})
+            if _ACCOUNT_FAILS.count(name) >= LOGIN_FAILS_PER_ACCOUNT:
                 user.locked_until = now + timedelta(minutes=15)
         if user:
             log_event(db, user.username, "auth.failed", None, f"from {ip}")

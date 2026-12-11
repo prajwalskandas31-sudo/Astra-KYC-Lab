@@ -37,6 +37,7 @@ def real_limits(monkeypatch):
     monkeypatch.setattr(main, "LOGIN_FAILS_PER_ADDRESS", 20)
     monkeypatch.setattr(main, "LOGIN_FAILS_PER_ACCOUNT", 50)
     main._LOGIN_FAILS.hits.clear()
+    main._ACCOUNT_FAILS.hits.clear()
 
 
 def test_a_stranger_guessing_cannot_lock_the_real_user_out(real_limits):
@@ -134,3 +135,14 @@ def test_a_burst_of_parallel_guesses_cannot_overshoot_the_limit(real_limits):
     with ThreadPoolExecutor(12) as ex:
         codes = list(ex.map(go, range(12)))
     assert codes.count(401) <= 5, codes
+
+
+def test_flooding_the_address_store_cannot_evict_an_account_count(real_limits, monkeypatch):
+    """Thousands of made-up names from thousands of addresses fill the capped store; the account count survives."""
+    monkeypatch.setattr(main._LOGIN_FAILS, "max_keys", 50)
+    name = staff_user()
+    for i in range(50):
+        from_address(f"203.0.113.{i + 1}").post("/api/auth/login", json={"username": name, "password": "x"})
+        from_address(f"198.18.{i}.1").post("/api/auth/login", json={"username": f"junk{i}", "password": "x"})
+    assert len(main._LOGIN_FAILS.hits) <= 50
+    assert from_address("198.51.100.30").post("/api/auth/login", json={"username": name, "password": TEST_PW}).status_code == 429

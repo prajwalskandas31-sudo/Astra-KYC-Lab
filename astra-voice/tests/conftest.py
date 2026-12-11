@@ -71,4 +71,5 @@ def fresh_login_counts():
     """Every test client shares one address; start each test with no failed logins remembered."""
     from server import main
     main._LOGIN_FAILS.hits.clear()
+    main._ACCOUNT_FAILS.hits.clear()
     yield
