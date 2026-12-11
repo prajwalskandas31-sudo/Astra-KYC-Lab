@@ -88,13 +88,13 @@ export function param(name) {
 }
 
 const ICON = {
-  dashboard: '<path d="M4 13h6V4H4zM14 20h6v-9h-6zM4 20h6v-4H4zM14 4v4h6V4z"/>',
-  customers: '<circle cx="9" cy="8" r="3.2"/><path d="M3 20c0-3.3 2.7-6 6-6s6 2.7 6 6"/><path d="M16 4.5a3 3 0 0 1 0 6M18 14c2 .8 3 2.8 3 6"/>',
-  workflows: '<rect x="3" y="3" width="6" height="6" rx="1.5"/><rect x="15" y="15" width="6" height="6" rx="1.5"/><rect x="15" y="3" width="6" height="6" rx="1.5"/><path d="M9 6h6M18 9v6M9 6c3 0 3 12 6 12"/>',
-  forms: '<path d="M7 3h7l4 4v14H7z"/><path d="M14 3v4h4M10 12h5M10 16h5"/>',
-  review: '<path d="M4 5h16v11H8l-4 4z"/><path d="M8 10l2.5 2.5L16 8"/>',
-  metrics: '<path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/>',
-  admin: '<circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1L7 17M17 7l2.1-2.1"/>',
+  dashboard: '<rect x="3.5" y="3.5" width="7" height="9" rx="1.8"/><rect x="13.5" y="3.5" width="7" height="5" rx="1.8"/><rect x="13.5" y="11.5" width="7" height="9" rx="1.8"/><rect x="3.5" y="15.5" width="7" height="5" rx="1.8"/>',
+  customers: '<circle cx="9" cy="8.5" r="3.5"/><path d="M2.5 20a6.5 6.5 0 0 1 13 0"/><path d="M16 5.2a3.5 3.5 0 0 1 0 6.6M21.5 20a6.5 6.5 0 0 0-3.8-5.9"/>',
+  workflows: '<circle cx="5.5" cy="6" r="2.5"/><circle cx="18.5" cy="6" r="2.5"/><circle cx="12" cy="18.5" r="2.5"/><path d="M8 6h8M6.8 8.3l4 7.9M17.2 8.3l-4 7.9"/>',
+  forms: '<path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5M9 13h6M9 17h4"/>',
+  review: '<path d="M20.5 12a8.5 8.5 0 0 1-12.4 7.6L3.5 20.5l1-4.4A8.5 8.5 0 1 1 20.5 12z"/><path d="M8.5 12.2l2.4 2.4 4.6-4.8"/>',
+  metrics: '<path d="M3.5 20.5h17M6.5 16.5v-4M10.5 16.5V7.5M14.5 16.5v-6M18.5 16.5V4.5"/>',
+  admin: '<path d="M4 6.5h9M17 6.5h3M4 12h3M11 12h9M4 17.5h11M19 17.5h1"/><circle cx="15" cy="6.5" r="2"/><circle cx="9" cy="12" r="2"/><circle cx="17" cy="17.5" r="2"/>',
 };
 const NAV = [
   ["/", "Dashboard", "records", "dashboard"],
@@ -105,7 +105,7 @@ const NAV = [
   ["/metrics.html", "Metrics", "metrics", "metrics"],
   ["/admin.html", "Admin", "audit", "admin"],
 ];
-const LOGO = `<span class="logo-mark" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 32 32"><path d="M8 22V12m8 13V7m8 15V12" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" fill="none"/></svg></span>`;
+const LOGO = `<span class="logo-mark" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 32 32"><defs><linearGradient id="lmG" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#e9e6ff"/><stop offset="1" stop-color="#9d95ff"/></linearGradient></defs><path d="M7 19v-6M12.5 24V8M18 21V11M23.5 17.5v-3" stroke="url(#lmG)" stroke-width="2.6" stroke-linecap="round" fill="none"/></svg></span>`;
 
 function isHere(href) {
   const p = location.pathname;
@@ -119,8 +119,8 @@ export async function staffNav() {
   const me = await api("/auth/me");
   if (!document.querySelector("aside.side")) {
     const links = NAV.filter(([, , perm]) => me.permissions.includes(perm))
-      .map(([href, label, , icon]) => `<a href="${href}" class="${isHere(href) ? "active" : ""}" ${isHere(href) ? 'aria-current="page"' : ""}>
-        <svg viewBox="0 0 24 24" aria-hidden="true">${ICON[icon]}</svg><span>${label}</span></a>`).join("");
+      .map(([href, label, , icon]) => `<a href="${href}" class="app-link ${isHere(href) ? "active" : ""}" ${isHere(href) ? 'aria-current="page"' : ""}
+        style="--accent:${APP_COLOR[icon][0]}"><span class="app-icon"><svg viewBox="0 0 24 24" aria-hidden="true">${ICON[icon]}</svg><b class="badge" data-badge="${icon}" hidden></b></span><span class="app-label">${label}</span></a>`).join("");
     document.body.insertAdjacentHTML("afterbegin", `<aside class="side" id="side" aria-label="Staff pages">
         <a class="logo" href="/">${LOGO}Astra Voice</a>
         <nav class="side-nav">${links}</nav>
@@ -145,7 +145,8 @@ export async function staffNav() {
     if (me.demo_mode) {
       (top || document.querySelector("main"))?.insertAdjacentHTML("afterend", `<div class="demo-strip">Demo mode: sample data, not for production. Real phone calls and SMS are off until provider keys are set.</div>`);
     }
-    buildDock(me);
+    dockSide(document.querySelector(".side-nav"));
+    sideBadges(me);
     $side("logout").addEventListener("click", async () => {
       await api("/auth/logout", { method: "POST", noRedirect: true }).catch(() => {});
       location.href = "/login.html";
@@ -158,9 +159,10 @@ function $side(id) { return document.getElementById(id); }
 
 // ------------------------------------------------------------------ mac-style app opening + Dock
 const STILL = matchMedia("(prefers-reduced-motion: reduce)").matches;
+// one quiet accent per app: tints its glyph, and the glow when it is the open app
 const APP_COLOR = {
-  dashboard: ["#5eead4", "#0e7490"], customers: ["#38bdf8", "#2563eb"], workflows: ["#e879f9", "#7c3aed"],
-  forms: ["#fcd34d", "#f97316"], review: ["#6ee7b7", "#059669"], metrics: ["#a5b4fc", "#4338ca"], admin: ["#cbd5e1", "#475569"],
+  dashboard: ["#2dd4bf"], customers: ["#38bdf8"], workflows: ["#a78bfa"],
+  forms: ["#fbbf24"], review: ["#34d399"], metrics: ["#818cf8"], admin: ["#94a3b8"],
 };
 
 // Open a page the way macOS opens an app: the icon grows into the window.
@@ -187,37 +189,40 @@ window.addEventListener("pageshow", () => {
   document.querySelectorAll("[style*='view-transition-name']").forEach((el) => { el.style.viewTransitionName = ""; });
 });
 
-function buildDock(me) {
-  const p = location.pathname;
-  if (p === "/" || p === "/index.html" || p === "/call.html" || (p === "/workflows.html" && param("id"))) return;
-  const items = [["/", "Dashboard", null, "dashboard"], ...NAV.slice(1)]
-    .filter(([, , perm]) => !perm || me.permissions.includes(perm));
-  const dock = document.createElement("nav");
-  dock.className = "dock";
-  dock.setAttribute("aria-label", "Dock");
-  dock.innerHTML = items.map(([href, label, , icon]) => {
-    const [a, b] = APP_COLOR[icon];
-    return `<a href="${href}" class="dock-item ${isHere(href) ? "running" : ""}" style="--a:${a};--b:${b}" aria-label="${label}">
-      <span class="dock-tip">${label}</span><span class="app-icon"><svg viewBox="0 0 24 24" aria-hidden="true">${ICON[icon]}</svg></span></a>`;
-  }).join("");
-  document.body.appendChild(dock);
-  document.body.classList.add("has-dock");
-  const els = [...dock.querySelectorAll(".dock-item")];
+// The sidebar is a Dock stood on its side: icons swell as the pointer nears (neighbours a little),
+// lift away from the edge, bounce when clicked, and the app grows out of its icon.
+function dockSide(nav) {
+  const els = [...nav.querySelectorAll("a.app-link")];
   if (!STILL) {
-    dock.addEventListener("pointermove", (e) => {
+    nav.addEventListener("pointermove", (e) => {
       for (const el of els) {
-        const r = el.getBoundingClientRect();
-        const d = Math.abs(e.clientX - (r.left + r.width / 2));
-        el.style.setProperty("--s", (1 + 0.55 * Math.max(0, 1 - d / 140)).toFixed(3));
+        const r = el.querySelector(".app-icon").getBoundingClientRect();
+        const d = Math.abs(e.clientY - (r.top + r.height / 2));
+        el.style.setProperty("--s", (1 + 0.42 * Math.max(0, 1 - d / 96)).toFixed(3));
       }
     });
-    dock.addEventListener("pointerleave", () => els.forEach((el) => el.style.setProperty("--s", "1")));
+    nav.addEventListener("pointerleave", () => els.forEach((el) => el.style.setProperty("--s", "1")));
   }
-  dock.addEventListener("click", (e) => {
-    const a = e.target.closest("a.dock-item");
-    if (!a || a.classList.contains("running") || e.metaKey || e.ctrlKey || e.shiftKey) return;
+  nav.addEventListener("click", (e) => {
+    const a = e.target.closest("a.app-link");
+    if (!a || a.classList.contains("active") || e.metaKey || e.ctrlKey || e.shiftKey || e.button) return;
     e.preventDefault();
     a.classList.add("bounce");
-    openApp(a.querySelector(".app-icon"), a.getAttribute("href"));
+    const go = () => openApp(a.querySelector(".app-icon"), a.getAttribute("href"));
+    if (STILL) go(); else setTimeout(go, 260);
   });
+}
+
+// Badges on the icons, like Mail's unread count: corrections waiting for review, calls in progress.
+async function sideBadges(me) {
+  if (!me.permissions.includes("records")) return;
+  try {
+    const d = await api("/dashboard", { noRedirect: true });
+    const set = (k, n) => {
+      const b = document.querySelector(`.side-nav [data-badge="${k}"]`);
+      if (b && n) { b.hidden = false; b.textContent = n > 99 ? "99+" : n; }
+    };
+    set("review", d.pending_reviews);
+    set("customers", d.in_progress);
+  } catch { /* badges are a nicety */ }
 }

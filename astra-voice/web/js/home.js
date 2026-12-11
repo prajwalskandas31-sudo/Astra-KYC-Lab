@@ -1,4 +1,4 @@
-import { api, esc, fmtTime, staffNav, loadConfig, providerBanner, LANG_LABEL, openApp } from "./common.js";
+import { api, esc, fmtTime, staffNav, loadConfig, providerBanner, LANG_LABEL } from "./common.js";
 
 const $ = (id) => document.getElementById(id);
 const STATUS = [["Completed", "#34d399"], ["Pending", "#94a3b8"], ["Needs human", "#fbbf24"], ["Callback requested", "#a78bfa"],
@@ -28,11 +28,6 @@ function spark(days) {
 
 function render(d, me) {
   const can = (p) => me.permissions.includes(p);
-  document.querySelectorAll(".launchpad .app").forEach((a) => { a.hidden = !can(a.dataset.perm); });
-  const badge = (k, n) => { const b = document.querySelector(`[data-badge="${k}"]`); if (b) { b.hidden = !n; b.textContent = n > 99 ? "99+" : n; } };
-  badge("review", d.pending_reviews);
-  badge("workflows", d.workflows.active);
-  badge("customers", d.in_progress);
 
   countTo($("wToday"), d.calls_today);
   $("wWeek").textContent = `${d.calls_7d} this week`;
@@ -80,12 +75,6 @@ function render(d, me) {
     : `<li class="empty">No calls yet. Open <a href="/customers.html">Customers</a> and press Start call.</li>`;
 }
 
-document.getElementById("launchpad").addEventListener("click", (e) => {
-  const a = e.target.closest("a.app");
-  if (!a || e.metaKey || e.ctrlKey || e.shiftKey || e.button) return;
-  e.preventDefault();
-  openApp(a.querySelector(".app-icon"), a.getAttribute("href"));
-});
 
 function tick() {
   $("clock").textContent = new Date().toLocaleString(undefined, { weekday: "short", day: "numeric", month: "short", hour: "numeric", minute: "2-digit" });
