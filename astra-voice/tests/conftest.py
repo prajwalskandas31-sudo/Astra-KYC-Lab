@@ -64,3 +64,11 @@ def leave_no_trace():
         for k in kinds:
             db.query(k).filter(k.id.notin_(before[k])).delete(synchronize_session=False) if before[k] else db.query(k).delete()
         db.commit()
+
+
+@pytest.fixture(autouse=True)
+def fresh_login_counts():
+    """Every test client shares one address; start each test with no failed logins remembered."""
+    from server import main
+    main._LOGIN_FAILS.hits.clear()
+    yield

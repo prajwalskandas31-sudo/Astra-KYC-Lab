@@ -12,6 +12,7 @@ import ipaddress
 import threading
 import time
 import weakref
+from collections import OrderedDict
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -265,12 +266,14 @@ class LoginIn(BaseModel):
 
 
 class _Recent:
-    """Failed attempts in the last 15 minutes, by key. In memory: a restart forgets them, which only helps the user."""
+    """Attempts in the last 15 minutes, by key. In memory, with a hard size cap (oldest keys go first), so a flood of
+    made-up names or addresses costs constant time and memory. A restart forgets them, which only helps the user."""
 
-    def __init__(self, window: int = 900):
-        self.window, self.hits, self.lock = window, {}, threading.Lock()
+    def __init__(self, window: int = 900, max_keys: int = 100_000):
+        self.window, self.max_keys, self.lock = window, max_keys, threading.Lock()
+        self.hits: "OrderedDict[tuple, list[float]]" = OrderedDict()
 
-    def _fresh(self, key, now):
+    def _fresh(self, key, now) -> list[float]:
         times = [t for t in self.hits.get(key, ()) if now - t < self.window]
         if times:
             self.hits[key] = times
@@ -278,19 +281,28 @@ class _Recent:
             self.hits.pop(key, None)
         return times
 
+    def reserve(self, limits: dict) -> bool:
+        """Count one attempt against every key, unless any key is already at its limit. Done under one lock, so a
+        burst of parallel guesses cannot all slip past the check before any of them is counted."""
+        now = time.monotonic()
+        with self.lock:
+            if any(len(self._fresh(k, now)) >= n for k, n in limits.items()):
+                return False
+            for k in limits:
+                self.hits.setdefault(k, []).append(now)
+                self.hits.move_to_end(k)
+            while len(self.hits) > self.max_keys:
+                self.hits.popitem(last=False)
+            return True
+
     def count(self, key) -> int:
         with self.lock:
             return len(self._fresh(key, time.monotonic()))
 
-    def add(self, *keys) -> int:
-        now = time.monotonic()
+    def forget_one(self, key) -> None:
         with self.lock:
-            if len(self.hits) > 50_000:   # a flood of made-up names: forget what has expired
-                for k in list(self.hits):
-                    self._fresh(k, now)
-            for k in keys:
-                self.hits.setdefault(k, []).append(now)
-            return len(self._fresh(keys[-1], now))
+            if self.hits.get(key):
+                self.hits[key].pop()
 
     def clear(self, key) -> None:
         with self.lock:
@@ -303,18 +315,36 @@ LOGIN_FAILS_PER_ADDRESS = int(os.getenv("LOGIN_FAILS_PER_ADDRESS") or "20")
 LOGIN_FAILS_PER_ACCOUNT = int(os.getenv("LOGIN_FAILS_PER_ACCOUNT") or "50")
 
 
+# Only these may tell us the visitor's address. The app listens on the server's loopback only (127.0.0.1:3005),
+# reached through Caddy; inside Docker that arrives from the bridge gateway (172.16.0.0/12).
+TRUSTED_PROXIES = [ipaddress.ip_network(n.strip()) for n in
+                   (os.getenv("TRUSTED_PROXIES") or "127.0.0.0/8,::1/128,172.16.0.0/12").split(",") if n.strip()]
+
+
+def _limit_key(addr: str) -> str:
+    """IPv6 visitors are counted per /64: one connection is handed a whole /64 and could rotate through it."""
+    try:
+        ip = ipaddress.ip_address(addr)
+    except ValueError:
+        return addr[:64]
+    if ip.version == 6:
+        if ip.ipv4_mapped:   # ::ffff:1.2.3.4 is the IPv4 visitor 1.2.3.4
+            return str(ip.ipv4_mapped)
+        return str(ipaddress.ip_network(f"{ip}/64", strict=False))
+    return str(ip)
+
+
 def _client_ip(request: Request) -> str:
-    """The visitor's address. Behind the Caddy proxy (a private address) the real one is the last X-Forwarded-For
-    entry, which Caddy itself appends; anything earlier in that header could be typed by the visitor."""
+    """The visitor's address. From a trusted proxy it is the last X-Forwarded-For entry, which Caddy itself appends;
+    anything earlier in that header could be typed by the visitor."""
     peer = request.client.host if request.client else ""
     try:
-        behind_proxy = ipaddress.ip_address(peer).is_private or ipaddress.ip_address(peer).is_loopback
+        trusted = any(ipaddress.ip_address(peer) in net for net in TRUSTED_PROXIES)
     except ValueError:
-        behind_proxy = False
+        trusted = False
     fwd = request.headers.get("x-forwarded-for", "")
-    if behind_proxy and fwd:
-        return fwd.split(",")[-1].strip()[:64] or peer
-    return peer or "unknown"
+    addr = (fwd.split(",")[-1].strip() or peer) if trusted and fwd else peer
+    return _limit_key(addr or "unknown")
 
 
 _NO_USER_HASH = security.hash_password(secrets.token_urlsafe(16))   # matches nothing; costs the same as a real check
@@ -330,8 +360,9 @@ def login(body: LoginIn, request: Request, response: Response, db: Session = Dep
     too_many = HTTPException(429, "Too many failed attempts. Try again in 15 minutes.")
     # Limits are per network address, so a stranger guessing cannot lock the real person out:
     # 5 wrong tries at one account from one address, or 20 at any accounts from one address.
-    if not demo and (_LOGIN_FAILS.count(("pair", ip, name)) >= LOGIN_FAILS_PER_ACCOUNT_AND_ADDRESS
-                     or _LOGIN_FAILS.count(("address", ip)) >= LOGIN_FAILS_PER_ADDRESS):
+    # The attempt is counted before the password is checked, so parallel guesses cannot overshoot; a success undoes it.
+    if not demo and not _LOGIN_FAILS.reserve({("pair", ip, name): LOGIN_FAILS_PER_ACCOUNT_AND_ADDRESS,
+                                              ("address", ip): LOGIN_FAILS_PER_ADDRESS}):
         raise too_many
     # An account under attack from many addresses at once (a botnet) is locked for everyone, as a last resort.
     if user and user.locked_until and user.locked_until.replace(tzinfo=timezone.utc) > now:
@@ -340,15 +371,18 @@ def login(body: LoginIn, request: Request, response: Response, db: Session = Dep
     # always do the (slow) hash, even for an unknown name: answering faster would tell an attacker who has an account
     good = security.verify_password(body.password, user.password_hash if user else _NO_USER_HASH)
     if demo_refused or not user or not user.active or not good:
-        if not demo:
-            _LOGIN_FAILS.add(("pair", ip, name), ("address", ip))   # unknown names count too: same answers, no hints
-            if user and _LOGIN_FAILS.add(("account", name)) >= LOGIN_FAILS_PER_ACCOUNT:
+        # (unknown names were counted too: same answers, no hints about which accounts exist)
+        if not demo and user:
+            _LOGIN_FAILS.reserve({("account", name): 10 ** 9})
+            if _LOGIN_FAILS.count(("account", name)) >= LOGIN_FAILS_PER_ACCOUNT:
                 user.locked_until = now + timedelta(minutes=15)
         if user:
             log_event(db, user.username, "auth.failed", None, f"from {ip}")
             db.commit()
         raise HTTPException(401, "Wrong username or password")
-    _LOGIN_FAILS.clear(("pair", ip, name))
+    if not demo:
+        _LOGIN_FAILS.clear(("pair", ip, name))
+        _LOGIN_FAILS.forget_one(("address", ip))
     user.failed_logins, user.locked_until, user.last_login = 0, None, now
     log_event(db, user.username, "auth.login")
     db.commit()
