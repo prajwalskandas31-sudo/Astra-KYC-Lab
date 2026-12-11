@@ -228,6 +228,9 @@ class LoginIn(BaseModel):
     password: str
 
 
+_NO_USER_HASH = security.hash_password(secrets.token_urlsafe(16))   # matches nothing; costs the same as a real check
+
+
 @app.post("/api/auth/login")
 def login(body: LoginIn, request: Request, response: Response, db: Session = Depends(get_db)):
     user = db.query(User).filter(User.username == body.username.strip()).first()
@@ -235,7 +238,9 @@ def login(body: LoginIn, request: Request, response: Response, db: Session = Dep
     if user and user.locked_until and user.locked_until.replace(tzinfo=timezone.utc) > now:
         raise HTTPException(429, "Too many failed attempts. Try again in 15 minutes.")
     demo_refused = not DEMO_MODE and body.password == DEMO_PASSWORD
-    if demo_refused or not user or not user.active or not security.verify_password(body.password, user.password_hash):
+    # always do the (slow) hash, even for an unknown name: answering faster would tell an attacker who has an account
+    good = security.verify_password(body.password, user.password_hash if user else _NO_USER_HASH)
+    if demo_refused or not user or not user.active or not good:
         # the shared demo account is never locked, so a typo cannot lock everyone out of the demo
         if user and not (demo_login_active() and user.username == DEMO_USER):
             user.failed_logins += 1
@@ -801,6 +806,7 @@ def _otp_sender(db: Session, call: Call):
             db.add(SmsLog(call_id=call.id, to_masked=security.mask_phone(call.customer.phone),
                           body=f"Not sent: {SMS_CODES_PER_HOUR} codes already sent to this person in the last hour",
                           provider="limit", status="limit"))
+            state["otp_limited"] = True   # the conversation ends the call for staff instead of skipping the code
             return False
         code = f"{secrets.randbelow(10000):04d}"
         salt = secrets.token_hex(8)

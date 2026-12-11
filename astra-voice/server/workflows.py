@@ -384,6 +384,9 @@ class Run:
                 self.w["handover_intro"] = parts
                 return join(*parts) if parts else free("")
             elif t == "call.send_code" and not (self.otp_sender and self.cfg["otp"] and self.otp_sender(self.s)):
+                if self.s.pop("otp_limited", False):   # fail closed: the 'failed' path must not become a way round the code
+                    self.s["otp"] = {"status": "limit reached", "tries": 0}
+                    return self.end(dialogue.STATUS_NEEDS_HUMAN, parts + [self.L("handoff")], "SMS code limit reached for this person")
                 self.s["otp"] = {"status": "unavailable", "tries": 0}
                 parts.append(self.L("otp_unavailable"))
                 node_id = self.next_of(node_id, "failed")

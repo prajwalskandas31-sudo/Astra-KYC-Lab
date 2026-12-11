@@ -18,11 +18,11 @@ from fastapi.testclient import TestClient
 
 pytestmark = pytest.mark.usefixtures("leave_no_trace")
 
-from server import workflows
+from server import main, workflows
 from server.db import Call, Callback, Customer, SessionLocal, SmsLog, Turn, User
 from server.main import app
 from tests.test_api import sms_code
-from tests.test_breakit import H, NASTY, TEST_PW, no_crash, session
+from tests.test_breakit import NASTY, TEST_PW, no_crash, session
 from tests.test_scenarios import answer, drive, fake_twilio, hook  # noqa: F401  (fake_twilio is a fixture)
 
 COLS = "name,phone,language,date_of_birth,pan_last4,address\n"
@@ -100,8 +100,9 @@ def test_oversized_cells_are_cut_not_stored_whole():
 
 
 # ------------------------------------------------------------------ 2. floods
-def test_one_customer_cannot_be_flooded_with_sms_codes():
+def test_one_customer_cannot_be_flooded_with_sms_codes(monkeypatch):
     """An agent (or a stuck script) restarting calls must not text the same person again and again."""
+    monkeypatch.setattr(main, "SMS_CODES_PER_HOUR", 5)
     c = session()
     cust = new_customer(c)
     for _ in range(12):
@@ -112,6 +113,25 @@ def test_one_customer_cannot_be_flooded_with_sms_codes():
         ids = [x.id for x in db.query(Call).filter(Call.customer_id == cust["id"])]
         sent = db.query(SmsLog).filter(SmsLog.call_id.in_(ids), SmsLog.status == "sent").count()
     assert sent <= 5, f"{sent} SMS codes sent to one person within minutes"
+
+
+def test_using_up_the_sms_limit_is_not_a_way_round_the_code(monkeypatch):
+    """An impostor ringing again and again until no code can be sent must not get a completed KYC call."""
+    monkeypatch.setattr(main, "SMS_CODES_PER_HOUR", 5)
+    c = session()
+    cust = new_customer(c)
+    outcomes = []
+    for _ in range(8):
+        first = c.post("/api/calls", json={"customer_id": cust["id"]}).json()
+        r = to_step(c, first["call_id"], first, cust, "otp")
+        if r.get("ended"):   # the limit was hit: the call went to staff
+            outcomes.append(r["status"])
+            continue
+        r = c.post(f"/api/calls/{first['call_id']}/turn", json={"text": "1 1 1 1"}).json()   # the impostor has no code
+        r = drive(c, first["call_id"], r, cust, "wrong_id")
+        outcomes.append(r["status"])
+    assert "Completed" not in outcomes, outcomes
+    assert outcomes[-1] == "Needs human", outcomes
 
 
 def test_twenty_calls_at_once_all_stay_intact():

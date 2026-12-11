@@ -10,6 +10,7 @@ os.environ["ANCHOR_LOG_PATH"] = os.path.join(_tmp, "anchors", "anchor-log.jsonl"
 os.environ["ASTRA_DATA_KEY"] = base64.b64encode(b"k" * 32).decode()
 os.environ["ADMIN_PASSWORD"] = "test-admin-password"
 os.environ["PBKDF2_ITERATIONS"] = "1000"
+os.environ["SMS_CODES_PER_HOUR"] = "1000"   # scenario suites call the same seeded people many times; flood tests set 5
 os.environ["BACKGROUND_JOBS"] = "off"
 os.environ["WEBHOOK_SECRET"] = "hook-secret"
 os.environ.pop("SARVAM_API_KEY", None)

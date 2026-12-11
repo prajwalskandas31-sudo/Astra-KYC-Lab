@@ -262,6 +262,12 @@ class Call:
                 self.s["otp"].update(status="sent", tries=0)
                 self.goto("otp")
                 return join(said, self.L("match"), self.L("otp_ask")), "SMS call code sent"
+            if self.s.pop("otp_limited", False):
+                # too many codes for this person lately: fail closed, never complete the call without the code
+                self.s["otp"]["status"] = "not sent (limit reached)"
+                self.s["verification"] += "; SMS code limit reached"
+                return self.end(STATUS_NEEDS_HUMAN, join(said, self.L("verify_failed")),
+                                "SMS code limit reached for this person"), "SMS code limit reached: handed to staff"
             self.s["otp"]["status"] = "not sent (SMS unavailable)"
             self.s["verification"] += "; SMS code not sent, staff to double-check"
             self.goto("confirm_name")
