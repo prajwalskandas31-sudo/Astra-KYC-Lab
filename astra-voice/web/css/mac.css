@@ -1,0 +1,153 @@
+/* Astra desktop: macOS-style app icons, widgets, Dock and app-window transitions.
+   One bold idea: apps open out of their icons and close back into them. Everything else stays calm glass. */
+
+:root {
+  --sys: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif;
+  --squircle: 26%;
+}
+body { font-family: var(--sys), "Noto Sans", "Noto Sans Kannada", "Noto Sans Devanagari", sans-serif; }
+
+/* ---------------------------------------------------------------- app windows (View Transitions) */
+@view-transition { navigation: auto; }
+main:not(.home) { view-transition-name: app-window; }
+.side { view-transition-name: sidebar; }
+.dock { view-transition-name: dock; }
+::view-transition-group(app-window) { animation-duration: .52s; animation-timing-function: cubic-bezier(.16, .9, .22, 1.04); }
+html[data-vt="close"]::view-transition-group(app-window) { animation-duration: .42s; animation-timing-function: cubic-bezier(.4, 0, .2, 1); }
+::view-transition-old(app-window), ::view-transition-new(app-window) { height: 100%; object-fit: cover; object-position: top; }
+::view-transition-old(app-window) { animation: vt-fade-out .2s ease both; }
+::view-transition-new(app-window) { animation: vt-fade-in .3s ease both; border-radius: 22px; overflow: hidden; }
+::view-transition-old(root), ::view-transition-new(root) { animation-duration: .28s; }
+@keyframes vt-fade-out { to { opacity: 0; } }
+@keyframes vt-fade-in { from { opacity: 0; } }
+@media (prefers-reduced-motion: reduce) { @view-transition { navigation: none; } }
+
+.app-ghost { position: fixed; z-index: 100; border-radius: var(--squircle); pointer-events: none;
+  transition: all .3s cubic-bezier(.16, .9, .22, 1.04); box-shadow: 0 30px 80px -20px rgba(0,0,0,.7); }
+.app-ghost.grow { left: 232px !important; top: 0 !important; width: calc(100vw - 232px) !important; height: 100vh !important; border-radius: 0; opacity: .0; }
+@media (max-width: 960px) { .app-ghost.grow { left: 0 !important; width: 100vw !important; } }
+
+/* ---------------------------------------------------------------- the icon itself (shared by Launchpad and Dock) */
+.app-icon {
+  position: relative; display: grid; place-items: center; aspect-ratio: 1; border-radius: var(--squircle);
+  background:
+    radial-gradient(120% 90% at 30% 0%, rgba(255,255,255,.5), transparent 46%),
+    linear-gradient(160deg, var(--a), var(--b));
+  box-shadow: 0 1px 0 rgba(255,255,255,.45) inset, 0 -2px 6px rgba(0,0,0,.18) inset, 0 14px 28px -12px var(--b), 0 4px 10px -4px rgba(0,0,0,.5);
+}
+.app-icon svg { width: 52%; height: 52%; fill: none; stroke: #fff; stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round;
+  filter: drop-shadow(0 1px 1px rgba(0,0,0,.25)); }
+.badge { position: absolute; top: -6px; right: -6px; min-width: 22px; height: 22px; padding: 0 6px; border-radius: 11px;
+  background: #ff3b30; color: #fff; font: 700 12.5px/22px var(--sys); text-align: center; box-shadow: 0 2px 6px rgba(0,0,0,.4); }
+
+/* ---------------------------------------------------------------- desktop (dashboard) */
+main.home { max-width: 1180px; padding-top: 26px; }
+.desk-hero { display: grid; grid-template-columns: 1fr 240px; align-items: center; gap: 12px; min-height: 170px; }
+.desk-hero h1 { margin: 0 0 6px; font-weight: 700; letter-spacing: -.03em; }
+html.immersive .desk-hero h1 { font-size: clamp(32px, 4.2vw, 52px); }
+.desk-hero .lede { margin: 0; font-size: 17px; }
+.hero-core { height: 190px; }
+.clock { font: 600 13.5px var(--sys); color: var(--muted); font-variant-numeric: tabular-nums; margin-right: 6px; }
+
+.launchpad { display: grid; grid-template-columns: repeat(auto-fill, minmax(104px, 1fr)); gap: 22px 10px; margin: 10px 0 34px; padding: 22px 18px;
+  border-radius: 28px; background: rgba(255,255,255,.035); border: 1px solid rgba(255,255,255,.07); }
+.app { display: grid; justify-items: center; gap: 9px; text-decoration: none; color: var(--text); border-radius: 18px; padding: 6px 0; outline: none; }
+.app .app-icon { width: 76px; transition: transform .35s cubic-bezier(.3, 1.6, .5, 1), filter .2s; }
+.app:hover .app-icon, .app:focus-visible .app-icon { transform: translateY(-5px) scale(1.07); }
+.app:active .app-icon { transform: scale(.94); filter: brightness(.85); transition-duration: .08s; }
+.app:focus-visible .app-icon { outline: 3px solid #a5b4fc; outline-offset: 4px; }
+.app-name { font: 500 13.5px var(--sys); color: #e6e8ff; text-shadow: 0 1px 2px rgba(0,0,0,.6); }
+/* the one orchestrated moment: icons arrive like Launchpad opening */
+@keyframes lp-in { from { opacity: 0; transform: scale(1.18); filter: blur(6px); } }
+html.immersive:not(.fx-still) .launchpad .app { animation: lp-in .55s cubic-bezier(.2, .8, .2, 1) both; }
+.launchpad .app:nth-child(2) { animation-delay: 40ms; } .launchpad .app:nth-child(3) { animation-delay: 80ms; }
+.launchpad .app:nth-child(4) { animation-delay: 120ms; } .launchpad .app:nth-child(5) { animation-delay: 160ms; }
+.launchpad .app:nth-child(6) { animation-delay: 200ms; }
+
+/* widgets: macOS widget proportions, quiet glass */
+.widgets { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 18px; margin-bottom: 40px; }
+.widget { position: relative; border-radius: 24px; padding: 18px 20px; min-height: 180px; display: flex; flex-direction: column; gap: 8px;
+  background: rgba(22, 25, 52, .62); border: 1px solid rgba(255,255,255,.09);
+  backdrop-filter: blur(22px) saturate(160%); -webkit-backdrop-filter: blur(22px) saturate(160%);
+  box-shadow: 0 1px 0 rgba(255,255,255,.07) inset, 0 24px 50px -28px rgba(0,0,0,.8); overflow: hidden; }
+html:not(.immersive) .widget { background: var(--surface); }
+.widget h2 { margin: 0; font: 600 14px var(--sys); color: var(--muted); letter-spacing: 0; }
+.w-big { display: flex; align-items: baseline; gap: 10px; }
+.w-big span { font: 700 46px/1 var(--sys); letter-spacing: -.03em; font-variant-numeric: tabular-nums; color: #fff; }
+.w-big small { color: var(--muted); font-size: 13.5px; }
+.w-chart, .w-recent { grid-column: span 2; }
+.w-head { display: flex; align-items: center; justify-content: space-between; }
+.w-link { font-size: 13px; color: #a5b4fc; text-decoration: none; }
+.w-link:hover { text-decoration: underline; }
+
+.spark { width: 100%; height: 70px; margin-top: auto; overflow: visible; }
+.spark-line { fill: none; stroke: #38bdf8; stroke-width: 2.4; stroke-linejoin: round; vector-effect: non-scaling-stroke; }
+.spark-dot { fill: #fff; stroke: #38bdf8; stroke-width: 3; }
+
+.ring-wrap { position: relative; display: grid; place-items: center; flex: 1; }
+.ring { width: 128px; height: 128px; transform: rotate(-90deg); }
+.ring-bg { fill: none; stroke: rgba(255,255,255,.08); stroke-width: 12; }
+.ring-fg { fill: none; stroke: url(#ringGrad); stroke-width: 12; stroke-linecap: round; transition: stroke-dashoffset 1.2s cubic-bezier(.2, .8, .2, 1);
+  filter: drop-shadow(0 0 6px rgba(52, 211, 153, .55)); }
+.ring-n { position: absolute; display: grid; justify-items: center; }
+.ring-n span { font: 700 30px var(--sys); color: #fff; font-variant-numeric: tabular-nums; }
+.ring-n small { color: var(--muted); font-size: 11.5px; }
+
+.stack-bar { display: flex; gap: 3px; height: 10px; border-radius: 6px; overflow: hidden; margin-top: 4px; }
+.stack-bar i { display: block; min-width: 4px; background: rgba(255,255,255,.1); }
+.legend-list { list-style: none; margin: 4px 0 0; padding: 0; display: grid; gap: 4px; font-size: 13px; color: #cfd2ee; }
+.legend-list li { display: flex; align-items: center; gap: 8px; }
+.legend-list li i { width: 8px; height: 8px; border-radius: 50%; flex: none; }
+.legend-list li b { margin-left: auto; font-variant-numeric: tabular-nums; }
+
+.todo { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.todo a, .todo .all-clear { display: flex; gap: 10px; align-items: center; padding: 9px 10px; border-radius: 12px; background: rgba(255,255,255,.05);
+  color: var(--text); text-decoration: none; font-size: 13.5px; }
+.todo a:hover { background: rgba(255,255,255,.1); }
+.todo span { width: 26px; height: 26px; border-radius: 8px; display: grid; place-items: center; background: rgba(255,255,255,.08); flex: none; }
+.todo .all-clear span { background: rgba(52, 211, 153, .2); color: #34d399; font-weight: 800; }
+
+.w-chart .bars { height: 150px; margin-top: auto; }
+.w-chart .bars .col { background: rgba(255,255,255,.08); max-width: 22px; }
+.w-chart .bars .col i { background: linear-gradient(180deg, #67e8f9, #6366f1); box-shadow: 0 0 14px -2px rgba(99, 102, 241, .8); }
+html.immersive:not(.fx-still) .w-chart .bars .col { animation: grow .7s cubic-bezier(.2, .8, .2, 1) both; animation-delay: calc(var(--i) * 30ms); transform-origin: bottom; }
+@keyframes grow { from { transform: scaleY(0); } }
+
+.recent { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; }
+.recent a { display: grid; grid-template-columns: 34px 1fr auto; gap: 12px; align-items: center; padding: 8px; border-radius: 12px; color: var(--text); text-decoration: none; }
+.recent a:hover { background: rgba(255,255,255,.06); }
+.recent .who small, .recent .when small { display: block; color: var(--muted); font-size: 12px; }
+.recent .when { text-align: right; font-size: 13px; }
+.dotst { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; background: #94a3b8; }
+.dotst[data-s="Completed"] { background: #34d399; box-shadow: 0 0 8px #34d399; }
+.dotst[data-s="Needs human"] { background: #fbbf24; }
+.dotst[data-s="Refused"] { background: #fb7185; }
+.dotst[data-s="No answer"] { background: #60a5fa; }
+.dotst[data-s="In progress"] { background: #a78bfa; animation: blink 1.4s infinite; }
+.recent .empty, .legend-list a { color: var(--muted); }
+
+@media (max-width: 1100px) { .widgets { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 640px) {
+  .widgets { grid-template-columns: 1fr; } .w-chart, .w-recent { grid-column: auto; }
+  .desk-hero { grid-template-columns: 1fr; } .hero-core { display: none; }
+  .app .app-icon { width: 64px; }
+}
+
+/* ---------------------------------------------------------------- Dock */
+.dock { position: fixed; left: calc(50% + 116px); bottom: 12px; transform: translateX(-50%); z-index: 45; display: flex; align-items: flex-end; gap: 8px;
+  padding: 8px 10px; border-radius: 22px; background: rgba(30, 33, 66, .5); border: 1px solid rgba(255,255,255,.14);
+  backdrop-filter: blur(24px) saturate(170%); -webkit-backdrop-filter: blur(24px) saturate(170%);
+  box-shadow: 0 1px 0 rgba(255,255,255,.12) inset, 0 20px 50px -18px rgba(0,0,0,.8); }
+.dock-item { --s: 1; position: relative; display: block; width: calc(46px * var(--s)); transition: width .14s ease-out; outline: none; }
+.dock-item .app-icon { width: 100%; }
+.dock-item.running::after { content: ""; position: absolute; left: 50%; bottom: -6px; width: 4px; height: 4px; border-radius: 50%; background: #e2e8f0; transform: translateX(-50%); }
+.dock-tip { position: absolute; left: 50%; bottom: calc(100% + 10px); transform: translateX(-50%); white-space: nowrap; padding: 4px 10px; border-radius: 8px;
+  background: rgba(20, 22, 44, .92); color: #fff; font: 500 12.5px var(--sys); opacity: 0; pointer-events: none; transition: opacity .12s; border: 1px solid rgba(255,255,255,.12); }
+.dock-item:hover .dock-tip, .dock-item:focus-visible .dock-tip { opacity: 1; }
+.dock-item:focus-visible .app-icon { outline: 3px solid #a5b4fc; outline-offset: 3px; }
+.dock-item.bounce .app-icon { animation: dock-bounce .5s cubic-bezier(.3, 1.6, .5, 1); }
+@keyframes dock-bounce { 40% { transform: translateY(-16px); } }
+body.has-dock main { padding-bottom: 110px; }
+@media (max-width: 960px) { .dock { left: 50%; } }
+@media (max-width: 560px) { .dock { gap: 4px; padding: 6px; } .dock-item { width: 38px; } }
+@media print { .dock { display: none; } }

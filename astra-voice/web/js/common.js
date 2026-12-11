@@ -145,6 +145,7 @@ export async function staffNav() {
     if (me.demo_mode) {
       (top || document.querySelector("main"))?.insertAdjacentHTML("afterend", `<div class="demo-strip">Demo mode: sample data, not for production. Real phone calls and SMS are off until provider keys are set.</div>`);
     }
+    buildDock(me);
     $side("logout").addEventListener("click", async () => {
       await api("/auth/logout", { method: "POST", noRedirect: true }).catch(() => {});
       location.href = "/login.html";
@@ -154,3 +155,69 @@ export async function staffNav() {
 }
 
 function $side(id) { return document.getElementById(id); }
+
+// ------------------------------------------------------------------ mac-style app opening + Dock
+const STILL = matchMedia("(prefers-reduced-motion: reduce)").matches;
+const APP_COLOR = {
+  dashboard: ["#5eead4", "#0e7490"], customers: ["#38bdf8", "#2563eb"], workflows: ["#e879f9", "#7c3aed"],
+  forms: ["#fcd34d", "#f97316"], review: ["#6ee7b7", "#059669"], metrics: ["#a5b4fc", "#4338ca"], admin: ["#cbd5e1", "#475569"],
+};
+
+// Open a page the way macOS opens an app: the icon grows into the window.
+// Chrome/Edge morph it across the page load (View Transitions, see vt.js); other browsers get a zoom first.
+export function openApp(iconEl, href) {
+  if (STILL || !iconEl) { location.href = href; return; }
+  if ("onpageswap" in window) {
+    iconEl.style.viewTransitionName = "app-window";
+    document.documentElement.dataset.vt = "open";
+    location.href = href;
+    return;
+  }
+  const r = iconEl.getBoundingClientRect();
+  const ghost = document.createElement("div");
+  ghost.className = "app-ghost";
+  ghost.style.cssText = `left:${r.left}px;top:${r.top}px;width:${r.width}px;height:${r.height}px;background:${getComputedStyle(iconEl).backgroundImage}`;
+  document.body.appendChild(ghost);
+  requestAnimationFrame(() => requestAnimationFrame(() => ghost.classList.add("grow")));
+  setTimeout(() => { location.href = href; }, 300);
+}
+// Coming back with the browser's Back button: don't keep a half-grown icon around.
+window.addEventListener("pageshow", () => {
+  document.querySelectorAll(".app-ghost").forEach((g) => g.remove());
+  document.querySelectorAll("[style*='view-transition-name']").forEach((el) => { el.style.viewTransitionName = ""; });
+});
+
+function buildDock(me) {
+  const p = location.pathname;
+  if (p === "/" || p === "/index.html" || p === "/call.html" || (p === "/workflows.html" && param("id"))) return;
+  const items = [["/", "Dashboard", null, "dashboard"], ...NAV.slice(1)]
+    .filter(([, , perm]) => !perm || me.permissions.includes(perm));
+  const dock = document.createElement("nav");
+  dock.className = "dock";
+  dock.setAttribute("aria-label", "Dock");
+  dock.innerHTML = items.map(([href, label, , icon]) => {
+    const [a, b] = APP_COLOR[icon];
+    return `<a href="${href}" class="dock-item ${isHere(href) ? "running" : ""}" style="--a:${a};--b:${b}" aria-label="${label}">
+      <span class="dock-tip">${label}</span><span class="app-icon"><svg viewBox="0 0 24 24" aria-hidden="true">${ICON[icon]}</svg></span></a>`;
+  }).join("");
+  document.body.appendChild(dock);
+  document.body.classList.add("has-dock");
+  const els = [...dock.querySelectorAll(".dock-item")];
+  if (!STILL) {
+    dock.addEventListener("pointermove", (e) => {
+      for (const el of els) {
+        const r = el.getBoundingClientRect();
+        const d = Math.abs(e.clientX - (r.left + r.width / 2));
+        el.style.setProperty("--s", (1 + 0.55 * Math.max(0, 1 - d / 140)).toFixed(3));
+      }
+    });
+    dock.addEventListener("pointerleave", () => els.forEach((el) => el.style.setProperty("--s", "1")));
+  }
+  dock.addEventListener("click", (e) => {
+    const a = e.target.closest("a.dock-item");
+    if (!a || a.classList.contains("running") || e.metaKey || e.ctrlKey || e.shiftKey) return;
+    e.preventDefault();
+    a.classList.add("bounce");
+    openApp(a.querySelector(".app-icon"), a.getAttribute("href"));
+  });
+}

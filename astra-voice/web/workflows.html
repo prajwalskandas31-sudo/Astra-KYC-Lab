@@ -7,6 +7,8 @@
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='8' fill='%234f46e5'/><path d='M10 22V12m6 13V7m6 15V12' stroke='white' stroke-width='3' stroke-linecap='round'/></svg>">
   <link rel="stylesheet" href="/css/app.css">
   <link rel="stylesheet" href="/css/immersive.css">
+  <link rel="stylesheet" href="/css/mac.css">
+  <script src="/js/vt.js"></script>
   <link rel="stylesheet" href="/css/builder.css">
   <script type="module" src="/js/fx.js"></script>
 </head>
@@ -63,7 +65,9 @@
           <svg class="edges" id="edges" width="6000" height="4000" aria-hidden="true"></svg>
           <div id="nodes"></div>
         </div>
+        <div class="minimap" id="minimap" title="Map of the whole flow. Click or drag to move around."></div>
         <div class="zoom">
+          <button class="btn small" id="tidyBtn" title="Line the blocks up step by step">Tidy up</button>
           <button class="btn small" id="zoomOut" aria-label="Zoom out">−</button>
           <button class="btn small" id="zoomFit">Fit</button>
           <button class="btn small" id="zoomIn" aria-label="Zoom in">+</button>
