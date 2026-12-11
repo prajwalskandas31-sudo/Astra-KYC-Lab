@@ -86,6 +86,8 @@ def test_success_clears_that_address_count(real_limits):
     ("127.0.0.1", "1.2.3.4, 203.0.113.5", "203.0.113.5"),            # visitor typed a fake first entry: ignored
     ("8.8.8.8", "1.2.3.4", "8.8.8.8"),                               # not through the proxy: the header is not trusted
     ("172.17.0.1", "", "172.17.0.1"),
+    ("10.0.0.5", "1.2.3.4", "10.0.0.5"),                             # a private address that is not our proxy
+    ("127.0.0.1", "2001:db8:abcd:12:aaaa::1", "2001:db8:abcd:12::/64"),  # IPv6: one /64 is one visitor
 ])
 def test_the_visitor_address_cannot_be_forged(peer, fwd, expected):
     req = SimpleNamespace(client=SimpleNamespace(host=peer), headers={"x-forwarded-for": fwd} if fwd else {})
@@ -109,3 +111,26 @@ def test_a_phone_call_does_not_wait_for_a_demo_sms_code(fake_twilio):
     assert "not sent" in str(rec["verification"]).lower(), rec["verification"]
     warnings = c.get("/api/system/warnings").json()["warnings"]
     assert any("SMS is in demo mode" in w for w in warnings), warnings
+
+
+def test_rotating_through_an_ipv6_block_does_not_reset_the_count(real_limits):
+    name = staff_user()
+    codes = [from_address(f"2001:db8:abcd:12::{i + 1:x}").post("/api/auth/login", json={"username": name, "password": "x"}).status_code
+             for i in range(7)]
+    assert codes[5:] == [429, 429], codes
+    assert from_address("2001:db8:ffff::1").post("/api/auth/login", json={"username": name, "password": TEST_PW}).status_code == 200
+
+
+def test_a_burst_of_parallel_guesses_cannot_overshoot_the_limit(real_limits):
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+    name = staff_user()
+    c = from_address("203.0.113.50")
+    barrier = threading.Barrier(12)
+
+    def go(i):
+        barrier.wait()
+        return c.post("/api/auth/login", json={"username": name, "password": f"g{i}"}).status_code
+    with ThreadPoolExecutor(12) as ex:
+        codes = list(ex.map(go, range(12)))
+    assert codes.count(401) <= 5, codes
