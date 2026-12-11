@@ -837,6 +837,63 @@ for _k in ("emi", "kyc", "rekyc"):
     TEMPLATES[_k].setdefault("sector", "banking")
 
 
+# Same rules as tidy() in web/js/workflows.js: one column per step, wrapping into rows of four,
+# triggers' flow first, then the after-call chain, then anything not linked.
+COL_W, ROW_H, WRAP, BAND_GAP, SECTION_GAP = 290, 168, 4, 64, 110
+
+
+def layout(graph: dict) -> dict:
+    nodes = graph["nodes"]
+    by_id = {n["id"]: n for n in nodes}
+
+    def outgoing(nid):
+        ports = BLOCKS[by_id[nid]["type"]]["ports"]
+        es = [e for e in graph["edges"] if e["from"] == nid and e["to"] in by_id]
+        return sorted(es, key=lambda e: ports.index(e["port"]) if e["port"] in ports else 99)
+
+    placed: set = set()
+    top = 40
+
+    def section(roots):
+        nonlocal top
+        depth, order, queue = {}, [], []
+        for r in roots:
+            if r["id"] not in placed:
+                placed.add(r["id"]); depth[r["id"]] = 0; queue.append(r["id"])
+        while queue:
+            nid = queue.pop(0)
+            order.append(nid)
+            for e in outgoing(nid):
+                if e["to"] not in placed:
+                    placed.add(e["to"]); depth[e["to"]] = depth[nid] + 1; queue.append(e["to"])
+        if not order:
+            return
+        rows, at = {}, {}
+        for nid in order:
+            d = depth[nid]
+            at[nid] = (d, rows.get(d, 0))
+            rows[d] = rows.get(d, 0) + 1
+        bands = max(depth.values()) // WRAP + 1
+        band_top, y = [], top
+        for b in range(bands):
+            band_top.append(y)
+            y += max([1] + [rows.get(b * WRAP + c, 0) for c in range(WRAP)]) * ROW_H + BAND_GAP
+        for nid, (d, r) in at.items():
+            by_id[nid]["x"] = 40 + (d % WRAP) * COL_W
+            by_id[nid]["y"] = band_top[d // WRAP] + r * ROW_H
+        top = y - BAND_GAP + SECTION_GAP
+
+    group = lambda n: BLOCKS[n["type"]]["group"]  # noqa: E731
+    section([n for n in nodes if group(n) == "trigger"])
+    section([n for n in nodes if group(n) == "event"])
+    section([n for n in nodes if n["id"] not in placed])
+    return graph
+
+
+for _tpl in TEMPLATES.values():
+    layout(_tpl["graph"])
+
+
 def preset_cards() -> list[dict]:
     """Ready-made, pre-filled blocks per sector: every custom line in the sector flows, plus the general ones."""
     cards, seen = [], set()

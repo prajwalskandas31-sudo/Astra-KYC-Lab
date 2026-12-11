@@ -375,3 +375,14 @@ def test_malformed_drafts_are_never_stored():
     assert r.status_code == 400 and "position" in r.json()["detail"]
     unfinished = {"nodes": [{"id": "t", "type": "trigger.manual", "x": 0, "y": 0, "config": {}}], "edges": []}
     assert c.put(f"/api/workflows/{wf['id']}", json={"name": "Draft2", "graph": unfinished}).status_code == 200
+
+
+def test_templates_are_laid_out_readably():
+    """Ready-made flows open tidy: no two blocks share a spot, at most four columns wide, all positions valid."""
+    for key, t in workflows.TEMPLATES.items():
+        g = t["graph"]
+        spots = [(n["x"], n["y"]) for n in g["nodes"]]
+        assert len(spots) == len(set(spots)), key
+        assert max(x for x, _ in spots) <= 40 + 3 * workflows.COL_W, key
+        assert workflows.structural_error(g) is None, key
+        assert workflows.validate(g) == [], key

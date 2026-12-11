@@ -241,7 +241,8 @@ export function startScene({ reducedMotion = false } = {}) {
     const vis = visible();
     worldPerPx = vis.h / view.h;
     const [el, fit] = findAnchor();
-    if (!el) { target.set(vis.w * 0.32, vis.h * 0.3, 0); targetScale.v = 0.45; return; }
+    // No slot on this page (builders, editors): tuck the core away so it never covers the work.
+    if (!el) { target.set(vis.w * 0.62, vis.h * 0.62, 0); targetScale.v = 0.001; return; }
     const r = el.getBoundingClientRect();
     const cx = r.left + r.width / 2, cy = r.top + r.height / 2;
     target.set((cx / view.w - 0.5) * vis.w, -(cy / view.h - 0.5) * vis.h, 0);

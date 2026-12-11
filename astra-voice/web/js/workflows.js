@@ -6,6 +6,12 @@ const GROUPS = { trigger: "Triggers", call: "Call steps", action: "Actions", eve
 const PORT = { next: "Next", yes: "Yes", no: "No", match: "Matches", mismatch: "Doesn't match", verified: "Verified",
   failed: "Failed", confirmed: "Confirmed", corrected: "Corrected", completed: "Completed", not_completed: "Not completed" };
 const DAY = { mon: "Mon", tue: "Tue", wed: "Wed", thu: "Thu", fri: "Fri", sat: "Sat", sun: "Sun" };
+const KIND = { trigger: "Trigger", call: "Call step", action: "Action", event: "After the call" };
+// what an exit means decides the colour of its link: green = it went well, rose = it did not, violet = just "next"
+const GOOD = new Set(["yes", "match", "verified", "confirmed", "completed"]);
+const BAD = new Set(["no", "mismatch", "failed", "not_completed"]);
+const tone = (port) => (GOOD.has(port) ? "good" : BAD.has(port) ? "bad" : "plain");
+const STILL = matchMedia("(prefers-reduced-motion: reduce)").matches;
 
 let me, lib, wf = null, graph = { nodes: [], edges: [] };
 let sel = null;            // {kind: "node"|"edge", id | index}
@@ -129,18 +135,16 @@ function summary(n) {
 
 // ------------------------------------------------------------------ canvas rendering
 function renderNodes() {
-  const problemsByNode = new Set();
-  $("nodes").innerHTML = graph.nodes.map((n) => {
+  $("nodes").innerHTML = graph.nodes.map((n, i) => {
     const s = spec(n);
     const linked = new Set(graph.edges.filter((e) => e.from === n.id).map((e) => e.port));
-    const ports = s.ports.map((p) => `<div class="port"><span>${esc(PORT[p] || p)}</span><i class="dot ${linked.has(p) ? "linked" : ""}" data-port="${p}" title="Drag to link “${esc(PORT[p] || p)}”"></i></div>`).join("");
-    return `<div class="node ${s.group} ${sel?.kind === "node" && sel.id === n.id ? "sel" : ""} ${problemsByNode.has(n.id) ? "bad" : ""}"
-        data-id="${esc(n.id)}" style="left:${Number(n.x) || 0}px;top:${Number(n.y) || 0}px" tabindex="-1">
+    const ports = s.ports.map((p) => `<div class="port ${tone(p)}"><span>${esc(PORT[p] || p)}</span><i class="dot ${linked.has(p) ? "linked" : ""}" data-port="${p}" title="Drag to link “${esc(PORT[p] || p)}”"></i></div>`).join("");
+    return `<div class="node ${s.group} ${sel?.kind === "node" && sel.id === n.id ? "sel" : ""}"
+        data-id="${esc(n.id)}" style="left:${Number(n.x) || 0}px;top:${Number(n.y) || 0}px;--i:${i}" tabindex="-1">
       ${s.group === "trigger" || s.group === "event" ? "" : '<i class="dot in"></i>'}
-      <div class="hd"><span class="ic">${esc(s.icon)}</span><span>${esc(s.label)}</span></div>
-      <div class="grp">${esc(GROUPS[s.group])}</div>
+      <div class="hd"><span class="ic" aria-hidden="true">${esc(s.icon)}</span><div><b>${esc(s.label)}</b><small>${esc(KIND[s.group])}</small></div></div>
       <div class="sum">${esc(summary(n))}</div>
-      <div class="ports">${ports}</div></div>`;
+      ${ports ? `<div class="ports">${ports}</div>` : ""}</div>`;
   }).join("");
   renderEdges();
 }
@@ -150,51 +154,159 @@ function portPos(nodeId, port) {
   const n = nodeById(nodeId);
   if (!el || !n) return null;
   const nx = Number(n.x) || 0, ny = Number(n.y) || 0;
-  if (!port) return { x: nx, y: ny + 20 };
+  if (!port) return { x: nx, y: ny + 27 };
   const dot = el.querySelector(`.dot[data-port="${port}"]`);
   if (!dot) return null;
   let x = dot.offsetLeft + dot.offsetWidth / 2, y = dot.offsetTop + dot.offsetHeight / 2;
   for (let p = dot.offsetParent; p && p !== el; p = p.offsetParent) { x += p.offsetLeft; y += p.offsetTop; }
   return { x: nx + x, y: ny + y };
 }
-function curve(a, b) {
-  const dx = Math.max(40, Math.abs(b.x - a.x) / 2);
-  return `M${a.x},${a.y} C${a.x + dx},${a.y} ${b.x - dx},${b.y} ${b.x},${b.y}`;
+// a link's path plus the point where its label sits; links that run backwards (to the next row) loop round
+function route(a, b) {
+  if (b.x >= a.x + 30) {
+    const dx = Math.max(40, (b.x - a.x) / 2);
+    return { d: `M${a.x},${a.y} C${a.x + dx},${a.y} ${b.x - dx},${b.y} ${b.x},${b.y}`, mx: (a.x + b.x) / 2, my: (a.y + b.y) / 2 };
+  }
+  const lane = b.y > a.y + 60 ? b.y - 46 : Math.max(a.y, b.y) + 120;
+  const r = 34;
+  return {
+    d: `M${a.x},${a.y} C${a.x + 2 * r},${a.y} ${a.x + 2 * r},${lane} ${a.x},${lane} L${b.x},${lane} C${b.x - 2 * r},${lane} ${b.x - 2 * r},${b.y} ${b.x},${b.y}`,
+    mx: (a.x + b.x) / 2, my: lane,
+  };
 }
+const MARKERS = `<defs>${["good", "bad", "plain", "sel"].map((t) => `<marker id="arr-${t}" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,1 L9,5 L0,9 z" class="tip ${t}"/></marker>`).join("")}</defs>`;
 function renderEdges(temp) {
-  const parts = graph.edges.map((e, i) => {
+  const lines = [], labels = [];
+  graph.edges.forEach((e, i) => {
     const a = portPos(e.from, e.port), b = portPos(e.to);
-    if (!a || !b) return "";
-    const d = curve(a, b);
-    const on = sel?.kind === "edge" && sel.index === i;
-    return `<path d="${d}" class="${on ? "sel" : ""}"/><path d="${d}" class="hit" data-edge="${i}"/>`;
+    if (!a || !b) return;
+    const { d, mx, my } = route(a, { x: b.x - 6, y: b.y });
+    const t = tone(e.port), on = sel?.kind === "edge" && sel.index === i;
+    lines.push(`<g class="link ${t} ${on ? "sel" : ""}"><path d="${d}" class="glow"/><path d="${d}" class="line" marker-end="url(#arr-${on ? "sel" : t})"/>
+      ${STILL ? "" : `<path d="${d}" class="flow"/>`}<path d="${d}" class="hit" data-edge="${i}"/></g>`);
+    // short hops already read from the exit's own label on the block; long and looping links get a tag
+    if (e.port !== "next" && (b.x - a.x > 140 || b.x < a.x)) {
+      const txt = PORT[e.port] || e.port, w = txt.length * 6.3 + 16;
+      labels.push(`<g class="tag ${t}" transform="translate(${mx},${my})"><rect x="${-w / 2}" y="-10" width="${w}" height="20" rx="10"/><text y="4">${esc(txt)}</text></g>`);
+    }
   });
-  if (temp) parts.push(`<path class="temp" d="${curve(temp.a, temp.b)}"/>`);
-  $("edges").innerHTML = parts.join("");
+  if (temp) lines.push(`<path class="temp" d="${route(temp.a, temp.b).d}"/>`);
+  $("edges").innerHTML = MARKERS + lines.join("") + labels.join("");
+  drawMap();
 }
+
+// ------------------------------------------------------------------ minimap
+const MAP_W = 180, MAP_H = 116;
+function bounds() {
+  if (!graph.nodes.length) return { x: 0, y: 0, w: 800, h: 500 };
+  const xs = graph.nodes.map((n) => n.x), ys = graph.nodes.map((n) => n.y);
+  const x = Math.min(...xs) - 40, y = Math.min(...ys) - 40;
+  return { x, y, w: Math.max(...xs) + 256 - x, h: Math.max(...ys) + 190 - y };
+}
+let mapScale = 1, mapBox = null;
+function drawMap() {
+  const m = $("minimap");
+  if (!m) return;
+  const b = bounds(), r = $("wrap").getBoundingClientRect();
+  const vw = { x: -view.x / view.z, y: -view.y / view.z, w: r.width / view.z, h: r.height / view.z };
+  const x0 = Math.min(b.x, vw.x), y0 = Math.min(b.y, vw.y);
+  const w = Math.max(b.x + b.w, vw.x + vw.w) - x0, h = Math.max(b.y + b.h, vw.y + vw.h) - y0;
+  mapScale = Math.min(MAP_W / w, MAP_H / h);
+  mapBox = { x0, y0 };
+  const S = (v) => (v * mapScale).toFixed(1);
+  m.innerHTML = `<svg width="${MAP_W}" height="${MAP_H}" aria-hidden="true">${graph.nodes.map((n) =>
+    `<rect class="${spec(n).group}" x="${S(n.x - x0)}" y="${S(n.y - y0)}" width="${S(216)}" height="${S(96)}" rx="2"/>`).join("")}
+    <rect class="view" x="${S(vw.x - x0)}" y="${S(vw.y - y0)}" width="${S(vw.w)}" height="${S(vw.h)}" rx="3"/></svg>`;
+}
+function mapJump(ev) {
+  if (!mapBox) return;
+  const r = $("minimap").getBoundingClientRect(), w = $("wrap").getBoundingClientRect();
+  const wx = (ev.clientX - r.left) / mapScale + mapBox.x0, wy = (ev.clientY - r.top) / mapScale + mapBox.y0;
+  view.x = w.width / 2 - wx * view.z;
+  view.y = w.height / 2 - wy * view.z;
+  applyView();
+}
+
+// ------------------------------------------------------------------ tidy up: columns by step, wrapping into rows of four
+// (same rules as workflows.layout() on the server, so ready-made flows open already tidy)
+const COLW = 290, ROWH = 168, WRAP = 4, BANDGAP = 64, SECGAP = 110;
+function tidy() {
+  const byId = new Map(graph.nodes.map((n) => [n.id, n]));
+  const portIx = (e) => spec(byId.get(e.from)).ports.indexOf(e.port);
+  const out = (id) => graph.edges.filter((e) => e.from === id && byId.has(e.to)).sort((p, q) => portIx(p) - portIx(q));
+  const placed = new Set();
+  let top = 40;
+  const section = (roots) => {
+    const depth = new Map(), order = [], queue = [];
+    for (const r of roots) if (!placed.has(r.id)) { placed.add(r.id); depth.set(r.id, 0); queue.push(r.id); }
+    while (queue.length) {
+      const id = queue.shift();
+      order.push(id);
+      for (const e of out(id)) if (!placed.has(e.to)) { placed.add(e.to); depth.set(e.to, depth.get(id) + 1); queue.push(e.to); }
+    }
+    if (!order.length) return;
+    const rows = new Map(), at = new Map();
+    for (const id of order) { const d = depth.get(id), r = rows.get(d) || 0; rows.set(d, r + 1); at.set(id, [d, r]); }
+    const bands = Math.floor(Math.max(...depth.values()) / WRAP) + 1, bandTop = [];
+    let y = top;
+    for (let b = 0; b < bands; b++) {
+      bandTop.push(y);
+      let most = 1;
+      for (let c = 0; c < WRAP; c++) most = Math.max(most, rows.get(b * WRAP + c) || 0);
+      y += most * ROWH + BANDGAP;
+    }
+    for (const [id, [d, r]] of at) { const n = byId.get(id); n.x = 40 + (d % WRAP) * COLW; n.y = bandTop[Math.floor(d / WRAP)] + r * ROWH; }
+    top = y - BANDGAP + SECGAP;
+  };
+  const group = (n) => spec(n).group;
+  section(graph.nodes.filter((n) => group(n) === "trigger"));
+  section(graph.nodes.filter((n) => group(n) === "event"));
+  section(graph.nodes.filter((n) => !placed.has(n.id)));
+}
+
 function applyView() {
   $("world").style.transform = `translate(${view.x}px, ${view.y}px) scale(${view.z})`;
   $("wrap").style.backgroundPosition = `${view.x}px ${view.y}px`;
   $("wrap").style.backgroundSize = `${22 * view.z}px ${22 * view.z}px`;
+  drawMap();
 }
 function toWorld(ev) {
   const r = $("wrap").getBoundingClientRect();
   return { x: (ev.clientX - r.left - view.x) / view.z, y: (ev.clientY - r.top - view.y) / view.z };
 }
-function fit() {
-  if (!graph.nodes.length) { view = { x: 40, y: 30, z: 1 }; return applyView(); }
+// fit the flow's width so blocks stay readable (never below 70%); tall flows scroll down
+function fitView() {
   const r = $("wrap").getBoundingClientRect();
-  const xs = graph.nodes.map((n) => n.x), ys = graph.nodes.map((n) => n.y);
-  const w = Math.max(...xs) + 240 - Math.min(...xs), h = Math.max(...ys) + 200 - Math.min(...ys);
-  const z = Math.max(0.6, Math.min(1.1, (r.width - 60) / w, (r.height - 60) / h));
-  view = { z, x: 30 - Math.min(...xs) * z, y: 30 - Math.min(...ys) * z };
+  if (!graph.nodes.length) return { x: 40, y: 30, z: 1 };
+  const b = bounds();
+  const z = Math.max(0.7, Math.min(1, (r.width - 40) / b.w, Math.max((r.height - 40) / b.h, 0.7)));
+  return { z, x: Math.max(20, (r.width - b.w * z) / 2) - b.x * z, y: 20 - b.y * z };
+}
+function glide(to, ms = 650) {
+  const w = $("world");
+  if (STILL) { view = to; return applyView(); }
+  w.style.transition = `transform ${ms}ms cubic-bezier(.16, 1, .3, 1)`;
+  view = to;
   applyView();
+  setTimeout(() => { w.style.transition = ""; }, ms + 30);
+}
+function fit() { glide(fitView()); }
+// the canvas flies in when a workflow opens: from slightly zoomed out and faded, into place
+function flyIn() {
+  const to = fitView(), r = $("wrap").getBoundingClientRect();
+  $("world").classList.add("enter");
+  setTimeout(() => $("world").classList.remove("enter"), 1600);
+  if (STILL) { view = to; return applyView(); }
+  const z0 = to.z * 0.82;
+  view = { z: z0, x: r.width / 2 - ((r.width / 2 - to.x) / to.z) * z0, y: r.height / 3 - ((r.height / 3 - to.y) / to.z) * z0 };
+  applyView();
+  requestAnimationFrame(() => requestAnimationFrame(() => glide(to, 900)));
 }
 
 // ------------------------------------------------------------------ canvas interaction
 let drag = null;
 $("wrap").addEventListener("pointerdown", (ev) => {
-  if (ev.button !== 0) return;
+  if (ev.button !== 0 || ev.target.closest(".zoom, .minimap, .problems")) return;
   const dot = ev.target.closest(".dot[data-port]");
   const nodeEl = ev.target.closest(".node");
   const edge = ev.target.closest("path[data-edge]");
@@ -265,6 +377,18 @@ $("wrap").addEventListener("wheel", (ev) => {
 $("zoomIn").onclick = () => { view.z = Math.min(1.8, view.z * 1.15); applyView(); };
 $("zoomOut").onclick = () => { view.z = Math.max(0.3, view.z / 1.15); applyView(); };
 $("zoomFit").onclick = fit;
+$("tidyBtn").onclick = () => {
+  tidy();
+  setDirty();
+  $("nodes").classList.add("moving");
+  renderNodes();
+  setTimeout(() => { $("nodes").classList.remove("moving"); renderEdges(); }, 520);
+  fit();
+};
+let mapDrag = false;
+$("minimap").addEventListener("pointerdown", (ev) => { mapDrag = true; $("minimap").setPointerCapture(ev.pointerId); mapJump(ev); });
+$("minimap").addEventListener("pointermove", (ev) => { if (mapDrag) mapJump(ev); });
+$("minimap").addEventListener("pointerup", () => { mapDrag = false; });
 
 $("wrap").addEventListener("keydown", (ev) => {
   if (!sel || !canEdit()) return;
@@ -330,7 +454,7 @@ function palItems() {
     return Object.entries(GROUPS).map(([g, title]) => {
       const items = Object.entries(lib.blocks).filter(([, b]) => b.group === g && hit(b.label, b.help))
         .map(([type, b]) => `<button class="pal-item" draggable="true" data-type="${type}" title="${esc(b.help)}">
-          <span class="ic">${esc(b.icon)}</span><span>${esc(b.label)}<small>${esc(b.help)}</small></span><span></span></button>`).join("");
+          <span class="ic ${b.group}">${esc(b.icon)}</span><span>${esc(b.label)}<small>${esc(b.help)}</small></span><span></span></button>`).join("");
       return items ? `<div class="pal-group">${esc(title)}</div>${items}` : "";
     }).join("");
   }
@@ -341,7 +465,7 @@ function palItems() {
     return `<p class="sub">${tab === "mine" ? "No cards yet. Select a block on the canvas, set it up, then press <strong>Save as my card</strong> to reuse it in any workflow." : "No cards for this sector."}</p>`;
   }
   return cards.map((c) => `<div class="pal-item" draggable="true" data-card="${esc(c.id)}" title="${esc(lib.blocks[c.block.type].label)}">
-      <span class="ic">${esc(lib.blocks[c.block.type].icon)}</span>
+      <span class="ic ${lib.blocks[c.block.type].group}">${esc(lib.blocks[c.block.type].icon)}</span>
       <span>${esc(c.name)}<small>${esc(lib.sectors[c.sector] || c.sector)} · ${esc(lib.blocks[c.block.type].label)}</small></span>
       ${!c.preset && canEdit() ? `<button class="x" data-delcard="${esc(c.id)}" aria-label="Delete card ${esc(c.name)}">×</button>` : "<span></span>"}</div>`).join("");
 }
@@ -560,13 +684,14 @@ $("testDlg").addEventListener("close", () => {
 
 async function showEditor(id) {
   $("editView").hidden = false;
+  document.body.classList.add("canvas-focus");
   wf = await api(`/workflows/${encodeURIComponent(id)}`);
   graph = wf.graph;
   graph.nodes ||= []; graph.edges ||= [];
   graph.nodes.forEach((n) => { n.x = Number(n.x) || 0; n.y = Number(n.y) || 0; });
   $("wfName").value = wf.name;
   $("wfName").disabled = !canEdit();
-  for (const b of ["saveBtn", "toggleBtn", "cardFlowBtn"]) $(b).hidden = !canEdit();
+  for (const b of ["saveBtn", "toggleBtn", "cardFlowBtn", "tidyBtn"]) $(b).hidden = !canEdit();
   $("testBtn").hidden = !me.permissions.includes("calls");
   $("palSector").innerHTML = `<option value="all">All sectors</option>` + Object.entries(lib.sectors).map(([k, v]) => `<option value="${esc(k)}">${esc(v)}</option>`).join("");
   renderState();
@@ -575,7 +700,7 @@ async function showEditor(id) {
   renderInspector();
   showProblems(wf.problems);
   setDirty(false);
-  requestAnimationFrame(() => { fit(); renderEdges(); });
+  requestAnimationFrame(() => { renderEdges(); flyIn(); });
   document.title = `${wf.name} · Workflows`;
 }
 
