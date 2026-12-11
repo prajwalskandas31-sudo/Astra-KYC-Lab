@@ -147,6 +147,7 @@ function renderNodes() {
       ${ports ? `<div class="ports">${ports}</div>` : ""}</div>`;
   }).join("");
   $("hint").hidden = graph.nodes.length > 2;
+  if (wf) showProblems();
   renderEdges();
 }
 
@@ -672,9 +673,13 @@ $("problems").addEventListener("click", (e) => {
 });
 
 // ------------------------------------------------------------------ save, switch on, test
-function showProblems(list) {
-  $("problems").hidden = !list.length;
-  $("problems").innerHTML = list.length ? `<button type="button" class="chip-warn" aria-expanded="false">${list.length} to fix before it can run</button><ul hidden>${list.map((p) => `<li>${esc(p)}</li>`).join("")}</ul>` : "";
+let lastProblems = [];
+// while the flow is just being started the hint says what to do; the readiness note comes once there is a flow to check
+function showProblems(list = lastProblems) {
+  lastProblems = list;
+  const show = list.length > 0 && graph.nodes.length > 2;
+  $("problems").hidden = !show;
+  $("problems").innerHTML = show ? `<button type="button" class="chip-warn" aria-expanded="false">Not ready yet: ${list.length} ${list.length > 1 ? "steps" : "step"} to finish</button><ul hidden>${list.map((p) => `<li>${esc(p)}</li>`).join("")}</ul>` : "";
 }
 function renderState() {
   $("wfState").innerHTML = wf.active ? '<span class="pill Completed">● Switched on</span>' : '<span class="pill Pending">Off</span>';
@@ -715,6 +720,12 @@ $("testDlg").addEventListener("close", () => {
   location.href = `/call.html?customer=${encodeURIComponent($("testWho").value)}&flow=${encodeURIComponent(`flow:${wf.id}`)}`;
 });
 
+// the builder fills exactly the rest of the window, whatever the header and banners above it take
+function sizeBuilder() {
+  const b = document.querySelector(".builder");
+  b.style.height = `${Math.max(480, innerHeight - b.getBoundingClientRect().top - 14)}px`;
+  drawMap();
+}
 async function showEditor(id) {
   $("editView").hidden = false;
   wf = await api(`/workflows/${encodeURIComponent(id)}`);
@@ -732,6 +743,8 @@ async function showEditor(id) {
   renderInspector();
   showProblems(wf.problems);
   setDirty(false);
+  sizeBuilder();
+  addEventListener("resize", sizeBuilder);
   requestAnimationFrame(() => { renderEdges(); flyIn(); });
   document.title = `${wf.name} · Workflows`;
 }

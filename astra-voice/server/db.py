@@ -197,6 +197,13 @@ class Workflow(Base):
         return {"id": self.id, "name": self.name, "graph": self.graph}
 
 
+class RevokedSession(Base):
+    """A session ended with Log out: its cookie must not work again, even if it was copied."""
+    __tablename__ = "revoked_sessions"
+    nonce = Column(String, primary_key=True)
+    expires_at = Column(DateTime, nullable=False)
+
+
 class WorkflowCard(Base):
     """A card a company made for its own work: one pre-filled block, or a whole flow to start from."""
     __tablename__ = "workflow_cards"
