@@ -29,7 +29,7 @@ html.immersive .dlg { background: #141734; }
 .builder-main { padding: 14px 18px; }
 .builder-bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 10px; }
 .wf-name { font-weight: 700; font-size: 16px; min-width: 240px; }
-.builder { display: grid; grid-template-columns: 236px 1fr 300px; gap: 12px; height: calc(100vh - 150px); min-height: 520px; }
+.builder { display: grid; grid-template-columns: 216px 1fr; gap: 12px; height: calc(100vh - 150px); min-height: 520px; }
 .palette, .inspector { padding: 12px; overflow-y: auto; display: flex; flex-direction: column; gap: 10px; }
 .tabs { display: flex; gap: 4px; background: var(--surface-2); padding: 3px; border-radius: 10px; }
 .tabs button { flex: 1; border: 0; background: none; color: var(--muted); font-size: 12.5px; font-weight: 700; padding: 6px 4px; border-radius: 8px; cursor: pointer; }
@@ -121,7 +121,7 @@ html:not(.immersive) .node { background: var(--surface); border-color: var(--bor
 
 .zoom { position: absolute; right: 12px; bottom: 12px; display: flex; gap: 4px; z-index: 2; padding: 4px; border-radius: 12px;
   background: rgba(20, 23, 54, .7); border: 1px solid rgba(255,255,255,.1); backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px); }
-.minimap { position: absolute; right: 12px; bottom: 60px; z-index: 2; width: 180px; height: 116px; border-radius: 12px; overflow: hidden; cursor: pointer;
+.minimap { position: absolute; right: 12px; bottom: 60px; z-index: 2; width: 150px; height: 96px; border-radius: 12px; overflow: hidden; cursor: pointer;
   background: rgba(14, 16, 40, .78); border: 1px solid rgba(255,255,255,.1); backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px); }
 .minimap svg { display: block; }
 .minimap rect { fill: var(--g-call); opacity: .85; }
@@ -132,12 +132,6 @@ html:not(.immersive) .node { background: var(--surface); border-color: var(--bor
 .problems ul { margin: 4px 0 0; padding-left: 18px; }
 @media (prefers-reduced-motion: reduce) { .link .flow { display: none; } .world.enter .node, .world.enter .edges { animation: none; } }
 
-/* while editing a flow, the canvas gets the room: the sidebar tucks away (menu button brings it back) */
-body.canvas-focus.has-side { padding-left: 0; }
-body.canvas-focus .side { transform: translateX(-100%); transition: transform .2s ease; box-shadow: var(--shadow); }
-body.canvas-focus.side-open .side { transform: none; }
-body.canvas-focus .side-toggle { display: inline-flex; }
-body.canvas-focus.has-side .top .logo { display: flex; }
 
 .inspector h3 { margin: 0; font-size: 15px; display: flex; gap: 8px; align-items: center; }
 .inspector .help { color: var(--muted); font-size: 13px; margin: 0; }
@@ -197,3 +191,41 @@ body.canvas-focus.has-side .top .logo { display: flex; }
   #printArea { position: absolute; left: 0; top: 0; width: 100%; box-shadow: none; }
   body.has-side { padding-left: 0; }
 }
+
+/* ---------------------------------------------------------------- calm builder: only what the moment needs */
+.builder.ins-open { grid-template-columns: 216px 1fr 300px; }
+.builder-bar { gap: 6px; }
+.builder-bar .wf-name { background: transparent; border-color: transparent; font-size: 17px; font-weight: 650; min-width: 200px; }
+.builder-bar .wf-name:hover, .builder-bar .wf-name:focus { border-color: rgba(255,255,255,.1); background: rgba(6,7,12,.55); }
+.saved-note { color: var(--muted); font-size: 12.5px; margin-right: 4px; }
+.bar-gap { width: 1px; height: 20px; background: rgba(255,255,255,.1); margin: 0 4px; }
+html.immersive .btn.quiet { background: none; border-color: transparent; box-shadow: none; color: #b7b9cc; }
+html.immersive .btn.quiet:hover, html.immersive .btn.quiet[aria-pressed="true"] { background: rgba(255,255,255,.06); color: #fff; }
+
+.palette { gap: 8px; padding: 10px; }
+.pal-list { gap: 2px; }
+.pal-group { margin: 10px 4px 4px; font-size: 12px; }
+.pal-item { grid-template-columns: 24px 1fr auto; gap: 9px; padding: 6px 7px; border: 1px solid transparent; background: none; font-size: 13px; border-radius: 9px; }
+.pal-item:hover { background: rgba(255,255,255,.05); border-color: rgba(255,255,255,.06); }
+.pal-item .ic { width: 24px; height: 24px; border-radius: 7px; font-size: 12px; }
+.pal-item small { font-size: 11.5px; }
+
+.inspector { position: relative; animation: ins-in .22s cubic-bezier(.2, .8, .2, 1); }
+@keyframes ins-in { from { opacity: 0; translate: 12px 0; } }
+.ins-close { position: absolute; right: 8px; top: 8px; width: 28px; height: 28px; border-radius: 8px; border: 0; background: none; color: var(--muted); font-size: 18px; cursor: pointer; }
+.ins-close:hover { background: rgba(255,255,255,.07); color: #fff; }
+.inspector h3 { padding-right: 32px; }
+.inspector h3 .ic { width: 26px; height: 26px; border-radius: 8px; display: grid; place-items: center; font-size: 13px;
+  background: radial-gradient(120% 90% at 30% 0%, rgba(255,255,255,.35), transparent 50%), linear-gradient(160deg, var(--gc), var(--gc2)); }
+
+.problems { padding: 0; background: none; backdrop-filter: none; -webkit-backdrop-filter: none; max-width: 50%; }
+.chip-warn { border: 1px solid rgba(247, 189, 99, .35); background: rgba(40, 32, 14, .85); color: #f7bd63; border-radius: 99px; padding: 5px 12px; font: 550 12.5px var(--sys, system-ui); cursor: pointer;
+  backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px); }
+.chip-warn::before { content: "● "; }
+.problems ul { margin: 8px 0 0; padding: 10px 12px 10px 28px; border-radius: 10px; background: rgba(40, 32, 14, .92); color: #f7d9a8; border: 1px solid rgba(247, 189, 99, .25); }
+
+.canvas-hint { position: absolute; left: 50%; bottom: 72px; translate: -50% 0; z-index: 2; max-width: 440px; display: grid; gap: 4px; text-align: center;
+  padding: 14px 18px; border-radius: 14px; background: rgba(18, 19, 28, .8); border: 1px dashed rgba(255,255,255,.14); color: var(--muted); font-size: 13px; pointer-events: none; }
+.canvas-hint strong { color: #ececf2; font-weight: 600; font-size: 14px; }
+@media (max-width: 1100px) { .builder.ins-open { grid-template-columns: 200px 1fr; } }
+.inspector[hidden], .canvas-hint[hidden], .minimap[hidden], .problems ul[hidden] { display: none; }

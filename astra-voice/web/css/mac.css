@@ -97,30 +97,55 @@ html.immersive .dlg { background: #12131b; border-color: rgba(255,255,255,.09); 
 .badge { position: absolute; top: -5px; right: -6px; min-width: 17px; height: 17px; padding: 0 5px; border-radius: 9px;
   background: #ff453a; color: #fff; font: 650 10.5px/17px var(--sys); text-align: center; box-shadow: 0 0 0 2px #0d0e16; }
 
-/* ---------------------------------------------------------------- sidebar = Dock on its side */
-html.immersive .side { background: rgba(9, 10, 16, .82); border-right: 1px solid rgba(255,255,255,.06);
-  backdrop-filter: blur(26px) saturate(140%); -webkit-backdrop-filter: blur(26px) saturate(140%); }
-.side .logo { padding: 2px 6px 6px; }
-.side-nav { gap: 1px; }
-.side-nav a.app-link { --s: 1; --accent: #8f89ff; position: relative; display: flex; align-items: center; gap: 12px; border-radius: 10px;
-  padding: calc(5px + (var(--s) - 1) * 13px) 8px; color: #9fa1b5; font: 500 13.5px var(--sys); text-decoration: none;
-  background: none; box-shadow: none; transition: padding .16s ease-out, color .15s; }
-.side-nav a.app-link:hover { background: none; color: #f2f2f7; }
-.app-link .app-icon { width: 30px; flex: none; transform-origin: left center;
-  transform: translate(calc((var(--s) - 1) * 6px), calc((var(--s) - 1) * -2px)) scale(var(--s)); transition: transform .16s ease-out, box-shadow .2s; }
-.app-link .app-label { transform: translateX(calc((var(--s) - 1) * 22px)); transition: transform .16s ease-out; }
-.app-link:hover .app-icon { box-shadow: inset 0 1px 0 rgba(255,255,255,.16), 0 10px 22px -10px color-mix(in srgb, var(--accent) 70%, transparent); }
-html.immersive .side-nav a.app-link.active, .side-nav a.app-link.active { color: #fff; font-weight: 550; background: none; box-shadow: none; }
-.app-link.active::before { content: ""; position: absolute; left: -7px; top: 50%; width: 4px; height: 4px; margin-top: -2px; border-radius: 50%;
+/* ---------------------------------------------------------------- the Dock: just icons on the left edge, no panel */
+html.immersive .side, .side {
+  width: 76px; background: none; border: 0; box-shadow: none; backdrop-filter: none; -webkit-backdrop-filter: none;
+  padding: 16px 0 16px 16px; gap: 0; overflow: visible; justify-content: space-between; align-items: flex-start;
+}
+body.has-side { padding-left: 76px; }
+.side .logo { padding: 0; font-size: 0; gap: 0; position: relative; }
+.side .logo .logo-mark { width: 40px; height: 40px; border-radius: 12px; }
+.side .logo .logo-mark svg { width: 21px; height: 21px; }
+.side-nav { gap: 6px; margin: auto 0; }
+.side-nav a.app-link { --s: 1; --accent: #8f89ff; position: relative; display: block; padding: 0; border-radius: 12px;
+  margin-block: calc((var(--s) - 1) * 10px); background: none; box-shadow: none; text-decoration: none; transition: margin .15s ease-out; }
+.side-nav a.app-link:hover, html.immersive .side-nav a.app-link.active, .side-nav a.app-link.active { background: none; box-shadow: none; }
+.app-link .app-icon { width: 40px; transform-origin: left center; transform: scale(var(--s)) translateX(calc((var(--s) - 1) * 6px));
+  transition: transform .15s ease-out, box-shadow .2s; }
+.app-link:hover .app-icon { box-shadow: inset 0 1px 0 rgba(255,255,255,.16), 0 12px 24px -10px color-mix(in srgb, var(--accent) 75%, transparent); }
+.app-link.active::before { content: ""; position: absolute; left: -10px; top: 50%; width: 4px; height: 4px; margin-top: -2px; border-radius: 50%;
   background: var(--accent); box-shadow: 0 0 8px var(--accent); }
-.app-link.active .app-icon { border-color: color-mix(in srgb, var(--accent) 50%, transparent);
-  box-shadow: inset 0 1px 0 rgba(255,255,255,.16), 0 0 0 3px color-mix(in srgb, var(--accent) 12%, transparent), 0 8px 20px -10px color-mix(in srgb, var(--accent) 80%, transparent); }
+.app-link.active .app-icon { border-color: color-mix(in srgb, var(--accent) 55%, transparent);
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.16), 0 8px 22px -10px color-mix(in srgb, var(--accent) 85%, transparent); }
 .app-link.bounce .app-icon { animation: dock-bounce .5s cubic-bezier(.3, 1.5, .5, 1); }
-@keyframes dock-bounce { 35% { translate: 0 -8px; } 70% { translate: 0 1px; } }
+@keyframes dock-bounce { 35% { translate: 0 -9px; } 70% { translate: 0 1px; } }
 .side-nav a.app-link:focus-visible { outline: none; }
 .app-link:focus-visible .app-icon { outline: 2px solid #a5a0ff; outline-offset: 3px; }
-.side-foot { border-top-color: rgba(255,255,255,.06); }
-@media (prefers-reduced-motion: reduce) { .app-link .app-icon, .app-link .app-label { transition: none; } .app-link.bounce .app-icon { animation: none; } }
+
+/* names appear beside the icon on hover, like the Dock's labels */
+.side .app-label { position: absolute; left: calc(100% + 14px); top: 50%; translate: -4px -50%; z-index: 60; white-space: nowrap; pointer-events: none;
+  padding: 5px 10px; border-radius: 8px; background: rgba(22, 23, 33, .94); border: 1px solid rgba(255,255,255,.1); color: #f2f2f7;
+  font: 500 12.5px var(--sys); box-shadow: 0 8px 24px -10px rgba(0,0,0,.9); opacity: 0; transition: opacity .12s, translate .12s; }
+.side .app-link .app-label { left: calc(40px * var(--s) + 14px); }
+.side a:hover > .app-label, .side a:focus-visible > .app-label, .side button:hover > .app-label, .side button:focus-visible > .app-label,
+.who-am-i:hover > .app-label, .who-am-i:focus-visible > .app-label { opacity: 1; translate: 0 -50%; }
+.who-am-i .app-label small { display: block; color: var(--muted); font-size: 11.5px; text-transform: capitalize; }
+
+.side-foot { margin: 0; padding: 0; border: 0; display: grid; gap: 10px; justify-items: start; }
+.side-foot .who-am-i { position: relative; display: block; outline: none; }
+.side-foot .avatar-s { width: 40px; height: 40px; border-radius: 50%; font-size: 15px; }
+.side-out { position: relative; width: 40px; height: 40px; display: grid; place-items: center; border-radius: 12px; cursor: pointer;
+  background: rgba(255,255,255,.03); border: 1px solid rgba(255,255,255,.08); color: #9fa1b5; transition: color .15s, background .15s; }
+.side-out:hover { color: #fda4af; background: rgba(244, 63, 94, .08); }
+.side-out svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+@media (prefers-reduced-motion: reduce) { .app-link .app-icon, .side .app-label { transition: none; } .app-link.bounce .app-icon { animation: none; } }
+
+/* small screens: the Dock slides in from the menu button, on glass so it reads over the page */
+@media (max-width: 960px) {
+  body.has-side { padding-left: 0; }
+  html.immersive .side, .side { background: rgba(9, 10, 16, .9); backdrop-filter: blur(20px); -webkit-backdrop-filter: blur(20px);
+    width: 76px; padding-right: 16px; border-right: 1px solid rgba(255,255,255,.06); }
+}
 
 /* ---------------------------------------------------------------- app windows (View Transitions) */
 @view-transition { navigation: auto; }
@@ -136,7 +161,7 @@ main { view-transition-name: app-window; }
 @media (prefers-reduced-motion: reduce) { @view-transition { navigation: none; } }
 
 .app-ghost { position: fixed; z-index: 100; border-radius: 29%; pointer-events: none; transition: all .3s cubic-bezier(.16, .9, .22, 1.02); }
-.app-ghost.grow { left: 232px !important; top: 0 !important; width: calc(100vw - 232px) !important; height: 100vh !important; border-radius: 0; opacity: 0; }
+.app-ghost.grow { left: 76px !important; top: 0 !important; width: calc(100vw - 76px) !important; height: 100vh !important; border-radius: 0; opacity: 0; }
 @media (max-width: 960px) { .app-ghost.grow { left: 0 !important; width: 100vw !important; } }
 
 /* ---------------------------------------------------------------- dashboard */

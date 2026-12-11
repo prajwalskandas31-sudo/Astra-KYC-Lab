@@ -122,12 +122,12 @@ export async function staffNav() {
       .map(([href, label, , icon]) => `<a href="${href}" class="app-link ${isHere(href) ? "active" : ""}" ${isHere(href) ? 'aria-current="page"' : ""}
         style="--accent:${APP_COLOR[icon][0]}"><span class="app-icon"><svg viewBox="0 0 24 24" aria-hidden="true">${ICON[icon]}</svg><b class="badge" data-badge="${icon}" hidden></b></span><span class="app-label">${label}</span></a>`).join("");
     document.body.insertAdjacentHTML("afterbegin", `<aside class="side" id="side" aria-label="Staff pages">
-        <a class="logo" href="/">${LOGO}Astra Voice</a>
+        <a class="logo" href="/" aria-label="Astra Voice home">${LOGO}<span class="app-label">Astra Voice</span></a>
         <nav class="side-nav">${links}</nav>
         <div class="side-foot">
-          <div class="who-am-i"><span class="avatar-s">${esc((me.username[0] || "?").toUpperCase())}</span>
-            <span><strong>${esc(me.username)}</strong><small>${esc(me.role)}</small></span></div>
-          <button class="btn small" id="logout">Log out</button>
+          <div class="who-am-i" tabindex="0"><span class="avatar-s">${esc((me.username[0] || "?").toUpperCase())}</span>
+            <span class="app-label"><strong>${esc(me.username)}</strong><small>${esc(me.role)}</small></span></div>
+          <button class="side-out" id="logout" aria-label="Log out"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 4h3a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-3M10 16l-4-4 4-4M6 12h10"/></svg><span class="app-label">Log out</span></button>
         </div>
       </aside><div class="side-scrim" id="sideScrim" hidden></div>`);
     document.body.classList.add("has-side");
