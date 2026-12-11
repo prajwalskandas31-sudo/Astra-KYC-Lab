@@ -210,7 +210,7 @@ def test_one_switched_on_workflow_per_automatic_trigger_and_csv_queues_calls():
     assert c.post(f"/api/workflows/{a['id']}/active", json={"active": True}).status_code == 200
     r = c.post(f"/api/workflows/{b['id']}/active", json={"active": True})
     assert r.status_code == 409 and "'A'" in r.json()["detail"]
-    csv = b"name,phone,language,date_of_birth,pan_last4,address\nNew Person,+91 90000 11111,en,1990-01-01,1111,1 Road, Pune\n"
+    csv = b"name,phone,language,date_of_birth,pan_last4,address\nNew Person,+91 70000 20002,en,1990-01-01,1111,1 Road, Pune\n"
     r = c.post("/api/customers/upload", files={"file": ("c.csv", csv, "text/csv")}).json()
     assert r["added"] == 1 and r["queued"] == 1 and r["workflow"] == "A"
     # switched on = must stay valid when saved

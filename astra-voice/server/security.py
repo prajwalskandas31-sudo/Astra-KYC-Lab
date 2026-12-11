@@ -17,6 +17,7 @@ auditor   read-only: records, metrics, audit verification
 """
 
 import base64
+import unicodedata
 import hashlib
 import hmac
 import json
@@ -107,9 +108,26 @@ def decrypt(value: str | None) -> str | None:
     return _aead.decrypt(raw[:12], raw[12:], None).decode("utf-8")
 
 
+def _ascii_digits(phone: str) -> str:
+    """Digits in any script (९८८६..., ೯೮೮೬...) as plain 0-9; everything else dropped."""
+    return "".join(str(unicodedata.digit(ch)) for ch in (phone or "") if unicodedata.digit(ch, None) is not None)
+
+
 def normalise_phone(phone: str) -> str:
-    digits = "".join(ch for ch in (phone or "") if ch.isdigit())
-    return digits[-10:]  # Indian mobile numbers: last 10 digits identify the line
+    return _ascii_digits(phone)[-10:]  # Indian mobile numbers: last 10 digits identify the line
+
+
+def indian_mobile(phone: str) -> str | None:
+    """'+91 98860 12121' for a dialable Indian mobile number (with or without +91 / 0), else None.
+    A withheld caller ID ('anonymous', 'Restricted') or a junk cell is None, so it never matches a customer."""
+    d = _ascii_digits(phone)
+    if len(d) == 12 and d.startswith("91"):
+        d = d[2:]
+    elif len(d) == 11 and d.startswith("0"):
+        d = d[1:]
+    if len(d) != 10 or d[0] not in "6789":
+        return None
+    return f"+91 {d[:5]} {d[5:]}"
 
 
 def phone_index(phone: str) -> str:
