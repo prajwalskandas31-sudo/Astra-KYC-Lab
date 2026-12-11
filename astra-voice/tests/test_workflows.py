@@ -365,3 +365,13 @@ def test_inbound_caller_hears_no_record_details_before_verification():
     state, utt = workflows.start({"id": "w", "name": "In", "graph": g2}, cust, "Astra Finance", inbound=True)
     state, utt, _ = workflows.handle(state, cust, "Astra Finance", "2 December 1992", 0.9)
     assert "Indiranagar" in utt["en"]
+
+
+def test_malformed_drafts_are_never_stored():
+    c = client()
+    wf = make(c, "Draft2")
+    bad = {"nodes": [{"id": "t", "type": "trigger.manual", "x": "1px\"><img>", "y": 0, "config": {}}], "edges": []}
+    r = c.put(f"/api/workflows/{wf['id']}", json={"name": "Draft2", "graph": bad})
+    assert r.status_code == 400 and "position" in r.json()["detail"]
+    unfinished = {"nodes": [{"id": "t", "type": "trigger.manual", "x": 0, "y": 0, "config": {}}], "edges": []}
+    assert c.put(f"/api/workflows/{wf['id']}", json={"name": "Draft2", "graph": unfinished}).status_code == 200

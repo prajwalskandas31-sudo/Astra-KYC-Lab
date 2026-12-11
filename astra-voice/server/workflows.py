@@ -163,6 +163,18 @@ def check_url(url: str) -> str | None:
     return None
 
 
+STRUCTURAL = ("The workflow is empty.", "Too many blocks", "A block has a bad id.", "Unknown block type",
+              "Two blocks share the id", "A block has a bad position", "A link points at", "has no '")
+
+
+def structural_error(graph) -> str | None:
+    """A graph that is malformed (not just unfinished): never stored, even as a draft."""
+    if not isinstance(graph, dict):
+        return "The workflow is empty."
+    errs = validate(graph)
+    return errs[0] if errs and any(m in errs[0] for m in STRUCTURAL) else None
+
+
 def validate(graph: dict) -> list[str]:
     """Problems that stop a workflow from being switched on. Empty list = good to go."""
     errs: list[str] = []

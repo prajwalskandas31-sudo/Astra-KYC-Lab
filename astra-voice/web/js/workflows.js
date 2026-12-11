@@ -149,12 +149,13 @@ function portPos(nodeId, port) {
   const el = $("nodes").querySelector(`.node[data-id="${CSS.escape(nodeId)}"]`);
   const n = nodeById(nodeId);
   if (!el || !n) return null;
-  if (!port) return { x: n.x, y: n.y + 20 };
+  const nx = Number(n.x) || 0, ny = Number(n.y) || 0;
+  if (!port) return { x: nx, y: ny + 20 };
   const dot = el.querySelector(`.dot[data-port="${port}"]`);
   if (!dot) return null;
   let x = dot.offsetLeft + dot.offsetWidth / 2, y = dot.offsetTop + dot.offsetHeight / 2;
   for (let p = dot.offsetParent; p && p !== el; p = p.offsetParent) { x += p.offsetLeft; y += p.offsetTop; }
-  return { x: n.x + x, y: n.y + y };
+  return { x: nx + x, y: ny + y };
 }
 function curve(a, b) {
   const dx = Math.max(40, Math.abs(b.x - a.x) / 2);
@@ -562,6 +563,7 @@ async function showEditor(id) {
   wf = await api(`/workflows/${encodeURIComponent(id)}`);
   graph = wf.graph;
   graph.nodes ||= []; graph.edges ||= [];
+  graph.nodes.forEach((n) => { n.x = Number(n.x) || 0; n.y = Number(n.y) || 0; });
   $("wfName").value = wf.name;
   $("wfName").disabled = !canEdit();
   for (const b of ["saveBtn", "toggleBtn", "cardFlowBtn"]) $(b).hidden = !canEdit();
