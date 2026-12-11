@@ -8,7 +8,9 @@ import logging
 import os
 import re
 import secrets
+import ipaddress
 import threading
+import time
 import weakref
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
@@ -109,7 +111,11 @@ def bootstrap_admin(db: Session) -> None:
 
 
 def system_warnings() -> list[str]:
-    return (providers.status()["warnings"] + security.key_warnings() + anchors.warnings()
+    mixed = []
+    if telephony.status()["ready"] and sms.provider() == "demo" and BUSINESS["otp"]:
+        mixed.append("Real phone calls are on but SMS is in demo mode: phone customers get no SMS code, so those calls "
+                     "skip the code and are flagged for staff. Set SMS_PROVIDER (with its keys) or SMS_CALL_CODE=off.")
+    return (mixed + providers.status()["warnings"] + security.key_warnings() + anchors.warnings()
             + sms.status()["warnings"] + telephony.status()["warnings"] + llm.status()["warnings"])
 
 
@@ -258,28 +264,91 @@ class LoginIn(BaseModel):
     password: str
 
 
+class _Recent:
+    """Failed attempts in the last 15 minutes, by key. In memory: a restart forgets them, which only helps the user."""
+
+    def __init__(self, window: int = 900):
+        self.window, self.hits, self.lock = window, {}, threading.Lock()
+
+    def _fresh(self, key, now):
+        times = [t for t in self.hits.get(key, ()) if now - t < self.window]
+        if times:
+            self.hits[key] = times
+        else:
+            self.hits.pop(key, None)
+        return times
+
+    def count(self, key) -> int:
+        with self.lock:
+            return len(self._fresh(key, time.monotonic()))
+
+    def add(self, *keys) -> int:
+        now = time.monotonic()
+        with self.lock:
+            if len(self.hits) > 50_000:   # a flood of made-up names: forget what has expired
+                for k in list(self.hits):
+                    self._fresh(k, now)
+            for k in keys:
+                self.hits.setdefault(k, []).append(now)
+            return len(self._fresh(keys[-1], now))
+
+    def clear(self, key) -> None:
+        with self.lock:
+            self.hits.pop(key, None)
+
+
+_LOGIN_FAILS = _Recent()
+LOGIN_FAILS_PER_ACCOUNT_AND_ADDRESS = int(os.getenv("LOGIN_FAILS_PER_ACCOUNT_AND_ADDRESS") or "5")
+LOGIN_FAILS_PER_ADDRESS = int(os.getenv("LOGIN_FAILS_PER_ADDRESS") or "20")
+LOGIN_FAILS_PER_ACCOUNT = int(os.getenv("LOGIN_FAILS_PER_ACCOUNT") or "50")
+
+
+def _client_ip(request: Request) -> str:
+    """The visitor's address. Behind the Caddy proxy (a private address) the real one is the last X-Forwarded-For
+    entry, which Caddy itself appends; anything earlier in that header could be typed by the visitor."""
+    peer = request.client.host if request.client else ""
+    try:
+        behind_proxy = ipaddress.ip_address(peer).is_private or ipaddress.ip_address(peer).is_loopback
+    except ValueError:
+        behind_proxy = False
+    fwd = request.headers.get("x-forwarded-for", "")
+    if behind_proxy and fwd:
+        return fwd.split(",")[-1].strip()[:64] or peer
+    return peer or "unknown"
+
+
 _NO_USER_HASH = security.hash_password(secrets.token_urlsafe(16))   # matches nothing; costs the same as a real check
 
 
 @app.post("/api/auth/login")
 def login(body: LoginIn, request: Request, response: Response, db: Session = Depends(get_db)):
-    user = db.query(User).filter(User.username == body.username.strip()).first()
+    name = body.username.strip()
+    user = db.query(User).filter(User.username == name).first()
     now = datetime.now(timezone.utc)
+    ip = _client_ip(request)
+    demo = demo_login_active() and name == DEMO_USER   # the shared demo account: a typo must not lock the demo
+    too_many = HTTPException(429, "Too many failed attempts. Try again in 15 minutes.")
+    # Limits are per network address, so a stranger guessing cannot lock the real person out:
+    # 5 wrong tries at one account from one address, or 20 at any accounts from one address.
+    if not demo and (_LOGIN_FAILS.count(("pair", ip, name)) >= LOGIN_FAILS_PER_ACCOUNT_AND_ADDRESS
+                     or _LOGIN_FAILS.count(("address", ip)) >= LOGIN_FAILS_PER_ADDRESS):
+        raise too_many
+    # An account under attack from many addresses at once (a botnet) is locked for everyone, as a last resort.
     if user and user.locked_until and user.locked_until.replace(tzinfo=timezone.utc) > now:
-        raise HTTPException(429, "Too many failed attempts. Try again in 15 minutes.")
+        raise too_many
     demo_refused = not DEMO_MODE and body.password == DEMO_PASSWORD
     # always do the (slow) hash, even for an unknown name: answering faster would tell an attacker who has an account
     good = security.verify_password(body.password, user.password_hash if user else _NO_USER_HASH)
     if demo_refused or not user or not user.active or not good:
-        # the shared demo account is never locked, so a typo cannot lock everyone out of the demo
-        if user and not (demo_login_active() and user.username == DEMO_USER):
-            user.failed_logins += 1
-            if user.failed_logins >= 5:
+        if not demo:
+            _LOGIN_FAILS.add(("pair", ip, name), ("address", ip))   # unknown names count too: same answers, no hints
+            if user and _LOGIN_FAILS.add(("account", name)) >= LOGIN_FAILS_PER_ACCOUNT:
                 user.locked_until = now + timedelta(minutes=15)
-                user.failed_logins = 0
-            log_event(db, user.username, "auth.failed")
+        if user:
+            log_event(db, user.username, "auth.failed", None, f"from {ip}")
             db.commit()
         raise HTTPException(401, "Wrong username or password")
+    _LOGIN_FAILS.clear(("pair", ip, name))
     user.failed_logins, user.locked_until, user.last_login = 0, None, now
     log_event(db, user.username, "auth.login")
     db.commit()
@@ -848,6 +917,12 @@ def _otp_sender(db: Session, call: Call):
     """Generate a one-time code, keep only its hash in the call state, and SMS it."""
     def send(state: dict) -> bool:
         if not sms.status()["ready"]:
+            return False
+        if sms.provider() == "demo" and call.channel != "browser":
+            # a real phone customer cannot read the demo outbox: say the code could not be sent (staff double-check)
+            db.add(SmsLog(call_id=call.id, to_masked=security.mask_phone(call.customer.phone),
+                          body="Not sent: SMS is in demo mode, so a phone customer cannot receive a code",
+                          provider="demo", status="failed"))
             return False
         if call.customer_id != GUEST_ID and _codes_sent_lately(db, call.customer_id) >= SMS_CODES_PER_HOUR:
             # restarted calls must not text one person again and again; the call goes on without a code and is flagged
