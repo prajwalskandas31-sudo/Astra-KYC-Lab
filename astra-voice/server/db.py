@@ -162,14 +162,51 @@ class Form(Base):
     code = Column(String, nullable=False, default="")   # "A" in "FORM A"
     title = Column(String, nullable=False)
     filename = Column(String, nullable=False)
-    pdf = Column(LargeBinary, nullable=False)
+    pdf = Column(LargeBinary, nullable=False)          # empty for forms designed in the app (printed from HTML)
     fields_json = Column(Text, nullable=False)
+    source = Column(String, nullable=False, default="pdf")   # pdf (uploaded) | designed (built in the form designer)
+    updated_by = Column(String, nullable=True)
     active = Column(Boolean, nullable=False, default=True)
     uploaded_by = Column(String, nullable=True)
     created_at = Column(DateTime(timezone=True), default=_now)
 
     def as_engine_dict(self) -> dict:
         return {"id": self.id, "code": self.code, "title": self.title, "fields": json.loads(self.fields_json)}
+
+
+class Workflow(Base):
+    """A call workflow drawn in the Workflows page (see workflows.py). Calls keep a snapshot of the graph,
+    so editing or deleting a workflow never changes past records."""
+    __tablename__ = "workflows"
+    id = Column(String, primary_key=True, default=_id)
+    name = Column(String, nullable=False)
+    description = Column(String, nullable=False, default="")
+    graph_json = Column(Text, nullable=False, default='{"nodes": [], "edges": []}')
+    active = Column(Boolean, nullable=False, default=False)      # triggers armed
+    created_by = Column(String, nullable=True)
+    updated_by = Column(String, nullable=True)
+    created_at = Column(DateTime(timezone=True), default=_now)
+    updated_at = Column(DateTime(timezone=True), default=_now)
+    last_run_on = Column(String, nullable=True)                  # IST date of the last scheduled run
+
+    @property
+    def graph(self) -> dict:
+        return json.loads(self.graph_json or "{}")
+
+    def as_engine_dict(self) -> dict:
+        return {"id": self.id, "name": self.name, "graph": self.graph}
+
+
+class WorkflowCard(Base):
+    """A card a company made for its own work: one pre-filled block, or a whole flow to start from."""
+    __tablename__ = "workflow_cards"
+    id = Column(String, primary_key=True, default=_id)
+    name = Column(String, nullable=False)
+    sector = Column(String, nullable=False, default="general")   # a built-in sector key or the company's own label
+    kind = Column(String, nullable=False, default="block")       # block | flow
+    payload_json = Column(Text, nullable=False)
+    created_by = Column(String, nullable=True)
+    created_at = Column(DateTime(timezone=True), default=_now)
 
 
 GUEST_ID = "guest"
@@ -231,6 +268,7 @@ def _migrate() -> None:
                   ("started_by", "VARCHAR"), ("anchored", "BOOLEAN NOT NULL DEFAULT 0"),
                   ("flow", "VARCHAR NOT NULL DEFAULT 'kyc'")],
         "callbacks": [("flow", "VARCHAR NOT NULL DEFAULT 'kyc'")],
+        "forms": [("source", "VARCHAR NOT NULL DEFAULT 'pdf'"), ("updated_by", "VARCHAR")],
     }
     with engine.begin() as conn:
         for table, cols in add.items():
@@ -257,11 +295,16 @@ def _migrate() -> None:
                          {"h": security.phone_index(security.decrypt(phone)), "i": rid})
 
 
+def demo_mode() -> bool:
+    return (os.getenv("DEMO_MODE") or "true").strip().lower() in ("1", "true", "yes", "on")
+
+
 def init_db() -> None:
     Base.metadata.create_all(engine)
     _migrate()
     with SessionLocal() as db:
-        if db.query(Customer).count() == 0:
+        # Sample customers only in demo mode: a real deployment starts empty (upload a CSV).
+        if demo_mode() and db.query(Customer).count() == 0:
             seed(db)
 
 

@@ -21,7 +21,7 @@ function renderStats(customers) {
 
 function renderRows(customers) {
   if (!customers.length) {
-    $("rows").innerHTML = `<tr><td colspan="9">No customers yet. Upload a CSV or reset the demo data.</td></tr>`;
+    $("rows").innerHTML = `<tr><td colspan="9" class="empty">No customers yet.${me.role === "admin" ? " Upload a CSV to add them." : " Ask an admin to upload a customer list."}</td></tr>`;
     return;
   }
   $("rows").innerHTML = customers.map((c) => {
@@ -37,15 +37,30 @@ function renderRows(customers) {
       <td class="num">${esc(c.pan_last4)}</td>
       <td class="addr">${esc(c.address)}</td>
       <td>${esc(c.purpose)}</td>
-      <td>${pill(c.status)}${corr}</td>
+      <td>${pill(c.status)}${corr}${rec?.workflow ? `<div class="sub" style="font-size:12px">via ${esc(rec.workflow)}</div>` : ""}</td>
       <td style="text-align:right">
-        ${canCall ? `<a class="btn small primary" href="/call.html?customer=${encodeURIComponent(c.id)}">${rec ? "Call again" : "Start call"}</a>` : ""}
+        ${canCall ? `<a class="btn small primary" href="/call.html?customer=${encodeURIComponent(c.id)}${flowParam()}">${rec ? "Call again" : "Start call"}</a>` : ""}
         ${canCall ? `<a class="btn small" href="/call.html?flow=form&customer=${encodeURIComponent(c.id)}" title="Simulate this customer calling Astra: form help or KYC">Customer calls in</a>` : ""}
         ${rec ? `<a class="btn small" href="/record.html?id=${encodeURIComponent(rec.id)}">Record</a>` : ""}
         ${me.role === "admin" ? `<button class="btn small danger" data-erase="${esc(c.id)}" data-name="${esc(c.name)}" title="Delete this customer and all their call records (right to erasure)">Erase</button>` : ""}
       </td>
     </tr>`;
   }).join("");
+}
+
+function flowParam() {
+  const v = $("wf").value;
+  return v && v !== "kyc" ? `&flow=${encodeURIComponent(v)}` : "";
+}
+
+async function loadWorkflows() {
+  try {
+    const list = (await api("/workflows")).filter((w) => !w.problems.length);
+    $("wf").insertAdjacentHTML("beforeend", list.map((w) => `<option value="flow:${esc(w.id)}">${esc(w.name)}${w.active ? " (on)" : ""}</option>`).join(""));
+    const saved = localStorage.getItem("astra.wf");
+    if (saved && [...$("wf").options].some((o) => o.value === saved)) $("wf").value = saved;
+  } catch { /* workflows are optional */ }
+  $("wf").addEventListener("change", () => { localStorage.setItem("astra.wf", $("wf").value); refresh(); });
 }
 
 async function refresh() {
@@ -78,7 +93,7 @@ $("csv").addEventListener("change", async (e) => {
   fd.append("file", file);
   try {
     const r = await api("/customers/upload", { method: "POST", body: fd });
-    showMsg(`Added ${r.added} customer(s).${r.errors.length ? "<br>" + r.errors.map(esc).join("<br>") : ""}`, r.errors.length ? "warn" : "info");
+    showMsg(`Added ${r.added} customer(s).${r.workflow ? ` ${r.queued} queued for calls by “${esc(r.workflow)}”.` : ""}${r.errors.length ? "<br>" + r.errors.map(esc).join("<br>") : ""}`, r.errors.length ? "warn" : "info");
     refresh();
   } catch (err) {
     showMsg(`Upload failed: ${esc(err.message)}`, "bad");
@@ -114,7 +129,8 @@ window.addEventListener("pageshow", (e) => { if (e.persisted) refresh(); });
   me = await staffNav();
   const cfg = await loadConfig();
   providerBanner(cfg, $("banners"));
-  $("biz").textContent = `${cfg.business_name} · KYC confirmation calls`;
+  $("biz").textContent = `${cfg.business_name} · Customers`;
+  await loadWorkflows();
   const isAdmin = me.role === "admin";
   $("reset").hidden = !isAdmin || !cfg.demo_mode;
   document.querySelector('label[for="csv"]').hidden = !isAdmin;

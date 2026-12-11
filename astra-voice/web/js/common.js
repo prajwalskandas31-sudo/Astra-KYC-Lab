@@ -74,7 +74,9 @@ export function providerBanner(cfg, el) {
   const p = cfg.provider || {};
   const parts = (p.warnings || []).map((w) => `<div class="banner warn">⚠ ${esc(w)}</div>`);
   if (p.active === "demo" && !(p.warnings || []).length) {
-    parts.push(`<div class="banner info">Demo mode: browser speech recognition and voice, no API keys needed. Use Chrome or Edge (Edge has natural Kannada, Hindi, Tamil and Telugu voices) and allow the microphone when asked.</div>`);
+    const tel = cfg.telephony || {};
+    const phone = tel.ready ? ` Real phone calls are on (${esc(tel.provider)}).` : "";
+    parts.push(`<div class="banner info">Browser test calls use your browser's voice: Chrome or Edge, with the microphone allowed.${phone}</div>`);
   } else if (p.active === "sarvam") {
     parts.push(`<div class="banner info">Voice provider: Sarvam AI (Indic speech-to-text and text-to-speech).</div>`);
   }
@@ -85,31 +87,70 @@ export function param(name) {
   return new URLSearchParams(location.search).get(name);
 }
 
+const ICON = {
+  dashboard: '<path d="M4 13h6V4H4zM14 20h6v-9h-6zM4 20h6v-4H4zM14 4v4h6V4z"/>',
+  customers: '<circle cx="9" cy="8" r="3.2"/><path d="M3 20c0-3.3 2.7-6 6-6s6 2.7 6 6"/><path d="M16 4.5a3 3 0 0 1 0 6M18 14c2 .8 3 2.8 3 6"/>',
+  workflows: '<rect x="3" y="3" width="6" height="6" rx="1.5"/><rect x="15" y="15" width="6" height="6" rx="1.5"/><rect x="15" y="3" width="6" height="6" rx="1.5"/><path d="M9 6h6M18 9v6M9 6c3 0 3 12 6 12"/>',
+  forms: '<path d="M7 3h7l4 4v14H7z"/><path d="M14 3v4h4M10 12h5M10 16h5"/>',
+  review: '<path d="M4 5h16v11H8l-4 4z"/><path d="M8 10l2.5 2.5L16 8"/>',
+  metrics: '<path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/>',
+  admin: '<circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1L7 17M17 7l2.1-2.1"/>',
+};
 const NAV = [
-  ["/", "Customers", "customers"],
-  ["/forms.html", "Forms", "customers"],
-  ["/review.html", "Review queue", "review"],
-  ["/metrics.html", "Metrics", "metrics"],
-  ["/admin.html", "Admin", "audit"],
+  ["/", "Dashboard", "records", "dashboard"],
+  ["/customers.html", "Customers", "customers", "customers"],
+  ["/workflows.html", "Workflows", "customers", "workflows"],
+  ["/forms.html", "Forms", "customers", "forms"],
+  ["/review.html", "Review queue", "review", "review"],
+  ["/metrics.html", "Metrics", "metrics", "metrics"],
+  ["/admin.html", "Admin", "audit", "admin"],
 ];
+const LOGO = `<span class="logo-mark" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 32 32"><path d="M8 22V12m8 13V7m8 15V12" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" fill="none"/></svg></span>`;
 
-// Logged-in staff member + top navigation. Redirects to login if needed.
+function isHere(href) {
+  const p = location.pathname;
+  if (href === "/") return p === "/" || p === "/index.html";
+  if (href === "/customers.html") return p === href || p === "/call.html" || p === "/record.html";
+  return p === href;
+}
+
+// Logged-in staff member + the sidebar. Redirects to login if needed.
 export async function staffNav() {
   const me = await api("/auth/me");
-  const top = document.querySelector("header.top");
-  if (top && !top.querySelector(".nav")) {
+  if (!document.querySelector("aside.side")) {
     const links = NAV.filter(([, , perm]) => me.permissions.includes(perm))
-      .map(([href, label]) => `<a href="${href}" class="${location.pathname === href || (href === "/" && location.pathname === "/index.html") ? "active" : ""}">${label}</a>`).join("");
-    top.querySelector(".spacer")?.insertAdjacentHTML("beforebegin", `<nav class="nav" aria-label="Staff pages">${links}</nav>`);
-    top.insertAdjacentHTML("beforeend",
-      `<span class="who-am-i sub">${esc(me.username)} · ${esc(me.role)}</span><button class="btn small" id="logout">Log out</button>`);
-    if (me.demo_mode) {
-      top.insertAdjacentHTML("afterend", `<div class="demo-strip">Demo mode: sample data, not for production. No API keys needed; real phone calls and SMS are off until provider keys are set.</div>`);
+      .map(([href, label, , icon]) => `<a href="${href}" class="${isHere(href) ? "active" : ""}" ${isHere(href) ? 'aria-current="page"' : ""}>
+        <svg viewBox="0 0 24 24" aria-hidden="true">${ICON[icon]}</svg><span>${label}</span></a>`).join("");
+    document.body.insertAdjacentHTML("afterbegin", `<aside class="side" id="side" aria-label="Staff pages">
+        <a class="logo" href="/">${LOGO}Astra Voice</a>
+        <nav class="side-nav">${links}</nav>
+        <div class="side-foot">
+          <div class="who-am-i"><span class="avatar-s">${esc((me.username[0] || "?").toUpperCase())}</span>
+            <span><strong>${esc(me.username)}</strong><small>${esc(me.role)}</small></span></div>
+          <button class="btn small" id="logout">Log out</button>
+        </div>
+      </aside><div class="side-scrim" id="sideScrim" hidden></div>`);
+    document.body.classList.add("has-side");
+    const top = document.querySelector("header.top");
+    if (top) {
+      top.insertAdjacentHTML("afterbegin", `<button class="btn small side-toggle" id="sideToggle" aria-label="Menu" aria-controls="side" aria-expanded="false">☰</button>`);
+      const open = (on) => {
+        document.body.classList.toggle("side-open", on);
+        $side("sideScrim").hidden = !on;
+        $side("sideToggle").setAttribute("aria-expanded", String(on));
+      };
+      $side("sideToggle").addEventListener("click", () => open(!document.body.classList.contains("side-open")));
+      $side("sideScrim").addEventListener("click", () => open(false));
     }
-    document.getElementById("logout").addEventListener("click", async () => {
+    if (me.demo_mode) {
+      (top || document.querySelector("main"))?.insertAdjacentHTML("afterend", `<div class="demo-strip">Demo mode: sample data, not for production. Real phone calls and SMS are off until provider keys are set.</div>`);
+    }
+    $side("logout").addEventListener("click", async () => {
       await api("/auth/logout", { method: "POST", noRedirect: true }).catch(() => {});
       location.href = "/login.html";
     });
   }
   return me;
 }
+
+function $side(id) { return document.getElementById(id); }

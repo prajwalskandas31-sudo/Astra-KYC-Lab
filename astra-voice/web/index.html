@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Astra Voice Dashboard</title>
+  <title>Dashboard · Astra Voice</title>
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='8' fill='%234f46e5'/><path d='M10 22V12m6 13V7m6 15V12' stroke='white' stroke-width='3' stroke-linecap='round'/></svg>">
   <link rel="stylesheet" href="/css/app.css">
   <link rel="stylesheet" href="/css/immersive.css">
@@ -14,44 +14,43 @@
     <a class="logo" href="/"><span class="logo-mark" aria-hidden="true">
       <svg width="18" height="18" viewBox="0 0 32 32"><path d="M8 22V12m8 13V7m8 15V12" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" fill="none"/></svg>
     </span>Astra Voice</a>
-    <span class="sub hide-sm" id="biz">KYC confirmation calls</span>
+    <span class="sub" id="biz">Dashboard</span>
     <span class="spacer"></span>
   </header>
 
   <main>
     <div id="banners"></div>
-    <h1>Customer calls</h1>
-    <p class="lede">Astra calls each customer in their own language (11 Indian languages, or automatically by their location). It takes recorded consent, checks identity, reads back their KYC details and captures any corrections. Every call leaves an audit-ready record.</p>
+    <h1 id="hello">Dashboard</h1>
+    <p class="lede" id="today">Your calls at a glance.</p>
 
-    <section class="grid-stats" id="stats" aria-label="Call status summary"></section>
+    <section class="kpis" id="kpis" aria-label="Key numbers"></section>
 
-    <section class="card">
-      <div class="toolbar">
-        <h2 style="margin:0">Demo customers</h2>
-        <span class="spacer"></span>
-        <label class="btn small" for="csv">Upload CSV
-          <input id="csv" type="file" accept=".csv,text/csv" hidden>
-        </label>
-        <button class="btn small" id="reset">Reset demo data</button>
-      </div>
-      <div id="msg"></div>
-      <div class="table-wrap">
-        <table>
-          <thead>
-            <tr>
-              <th>Name</th><th>Phone</th><th>Language</th><th>Date of birth</th><th>PAN (last 4)</th>
-              <th>Address</th><th>Purpose</th><th>Status</th><th></th>
-            </tr>
-          </thead>
-          <tbody id="rows"><tr><td colspan="9">Loading…</td></tr></tbody>
-        </table>
-      </div>
-      <p class="foot">CSV columns: <code>name, phone, language (en/hi/kn/ta/te/mr/bn/gu/ml/pa/or, or <code>auto</code> to pick by the customer's location), date_of_birth (YYYY-MM-DD), pan_last4, address</code>, plus an optional <code>purpose</code>. Never include Aadhaar or full PAN: the upload is refused. Click a called row to open its call record.</p>
-    </section>
+    <div class="dash-grid">
+      <section class="card">
+        <h2>Calls, last 14 days</h2>
+        <div class="bars" id="bars" role="img" aria-label="Calls per day"></div>
+        <div class="legend"><span><i style="background:var(--brand-soft)"></i>All calls</span><span><i style="background:var(--brand)"></i>Completed</span></div>
+      </section>
+      <section class="card">
+        <h2>Customers by status</h2>
+        <div class="meter" id="statuses"></div>
+      </section>
+    </div>
 
-    <p class="foot">Astra Voice is a recorded confirmation and follow-up layer for brokers, NBFCs and MFIs. It supports, and does not replace, SEBI in-person verification (IPV) or official KYC.</p>
+    <div class="dash-grid">
+      <section class="card">
+        <div class="toolbar"><h2 style="margin:0">Recent calls</h2><span class="spacer"></span><a class="btn small" href="/customers.html">All customers</a></div>
+        <div class="table-wrap"><table>
+          <thead><tr><th>Customer</th><th>Workflow</th><th>Channel</th><th>Language</th><th>Started</th><th>Status</th></tr></thead>
+          <tbody id="recent"><tr><td colspan="6">Loading…</td></tr></tbody>
+        </table></div>
+      </section>
+      <section class="card">
+        <h2>Get started</h2>
+        <div class="quick" id="quick"></div>
+      </section>
+    </div>
   </main>
-
-  <script type="module" src="/js/dashboard.js"></script>
+  <script type="module" src="/js/home.js"></script>
 </body>
 </html>

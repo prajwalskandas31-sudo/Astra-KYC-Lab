@@ -17,12 +17,15 @@ from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Request
 from fastapi.responses import JSONResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
-from . import anchors, audit, dialogue, form_agent, forms, jobs, llm, locality, metrics, nlu, providers, review, security, sms, telephony
+from . import (anchors, audit, dialogue, form_agent, forms, jobs, llm, locality, metrics, nlu, providers, review, security, sms,
+               telephony, workflows)
 from .db import _id as _new_id
-from .db import GUEST_ID, Call, Callback, Customer, Form as FormDoc, SessionLocal, guest, SmsLog, StaffEvent, Turn, User, init_db, log_event, reset
-from .prompts import LANG_NAMES, LANGS, REVIEW, SPEECH_LOCALES, review_sheet
+from .db import (GUEST_ID, Call, Callback, Customer, Form as FormDoc, SessionLocal, guest, SmsLog, StaffEvent, Turn, User,
+                 Workflow, WorkflowCard, init_db, log_event, reset)
+from .prompts import LANG_NAMES, LANGS, REVIEW, SPEECH_LOCALES, join, review_sheet
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("astra")
@@ -118,7 +121,7 @@ async def lifespan(_app: FastAPI):
         log.warning(w)
     task = None
     if os.getenv("BACKGROUND_JOBS", "on").lower() not in ("off", "0", "false"):
-        task = asyncio.create_task(jobs.run_forever(new_call))
+        task = asyncio.create_task(jobs.run_forever(new_call, tick=workflow_schedules))
     yield
     if task:
         task.cancel()
@@ -333,7 +336,7 @@ def warnings(staff: Staff = Depends(current_staff)):
 
 # ------------------------------------------------------------------ customers
 def _customer_out(c: Customer) -> dict:
-    kyc = [x for x in c.calls if (x.flow or "kyc") == "kyc"]
+    kyc = [x for x in c.calls if (x.flow or "kyc") != "form"]
     last = kyc[0] if kyc else None
     corrections = len(last.state.get("corrections", [])) if last else 0
     pending_cb = next((cb for cb in c.callbacks if cb.status == "scheduled"), None)
@@ -345,7 +348,7 @@ def _customer_out(c: Customer) -> dict:
         "pan_last4": c.pan_last4 if sensitive else "hidden",
         "address": c.address, "purpose": c.purpose, "status": c.status,
         "last_call": {"id": last.id, "status": last.status, "started_at": _iso(last.started_at),
-                      "corrections": corrections} if last else None,
+                      "corrections": corrections, "workflow": (last.state.get("wf") or {}).get("name")} if last else None,
         "callback_due": _iso(pending_cb.due_at) if pending_cb else None,
         "call_count": len(kyc),
     }
@@ -411,7 +414,7 @@ async def upload_customers(file: UploadFile = File(...), staff: Staff = Depends(
         raise HTTPException(400, "Remove the Aadhaar / full PAN column. Astra stores only PAN last 4 and never Aadhaar.")
     if not required <= headers:
         raise HTTPException(400, f"CSV must have columns: {', '.join(sorted(required))}")
-    added, errors = 0, []
+    added, errors, new = 0, [], []
     for i, row in enumerate(reader, start=2):
         if added >= MAX_CSV_ROWS:
             errors.append(f"Stopped after {MAX_CSV_ROWS} rows")
@@ -430,10 +433,17 @@ async def upload_customers(file: UploadFile = File(...), staff: Staff = Depends(
                      purpose=row.get("purpose") or "KYC confirmation")
         c.set_phone(row["phone"])
         db.add(c)
+        new.append(c)
         added += 1
-    log_event(db, staff.username, "customers.upload", None, f"{added} added")
+    queued = 0
+    wf = _armed("trigger.csv_upload", db)
+    if wf and new:
+        db.flush()
+        for c in new:
+            queued += bool(jobs.schedule_callback(db, c, "workflow", flow=workflows.FLOW_PREFIX + wf.id, minutes=0))
+    log_event(db, staff.username, "customers.upload", None, f"{added} added" + (f", {queued} queued for {wf.name}" if wf else ""))
     db.commit()
-    return {"added": added, "errors": errors[:20]}
+    return {"added": added, "errors": errors[:20], "queued": queued, "workflow": wf.name if wf else None}
 
 
 @app.post("/api/demo/reset")
@@ -448,7 +458,8 @@ def demo_reset(staff: Staff = Depends(require("admin")), db: Session = Depends(g
 
 # ------------------------------------------------------------------ paper forms (form-filling help)
 def _form_out(f: FormDoc) -> dict:
-    return {**f.as_engine_dict(), "filename": f.filename, "active": f.active, "uploaded_by": f.uploaded_by, "created_at": _iso(f.created_at)}
+    return {**f.as_engine_dict(), "filename": f.filename, "active": f.active, "uploaded_by": f.uploaded_by,
+            "created_at": _iso(f.created_at), "source": f.source or "pdf", "updated_by": f.updated_by}
 
 
 @app.get("/api/forms")
@@ -572,7 +583,16 @@ def _on_ended(db: Session, call: Call) -> None:
         except Exception as e:
             log.error("Could not anchor call %s: %s", call.id, e)
     source = STATUS_OK_FOR_CALLBACK.get(call.status)
-    if call.flow == "form":   # the customer called us: ring back only if they asked, and only a known number
+    st = call.state
+    wf = st.get("wf")
+    if wf:   # a workflow call: its 'When the call ends' actions decide; without one, retry like a KYC call
+        workflows.ended_outside(st)
+        call.state = st
+        _run_effects(db, call)
+        has_event = any(n["type"] == "event.call_ended" for n in wf["graph"]["nodes"])
+        if source and not has_event and call.customer_id != GUEST_ID:
+            jobs.schedule_callback(db, call.customer, source, flow=workflows.FLOW_PREFIX + wf["id"])
+    elif call.flow == "form":   # the customer called us: ring back only if they asked, and only a known number
         if call.status == dialogue.STATUS_CALLBACK and call.customer_id != GUEST_ID:
             jobs.schedule_callback(db, call.customer, source, flow="form")
     elif source:
@@ -587,8 +607,8 @@ def _finish(db: Session, call: Call) -> None:
     call.status = s["status"]
     if s["ended"] and not call.ended_at:
         call.ended_at = datetime.now(timezone.utc)
-        if call.flow != "form":
-            call.customer.status = s["status"]
+        if call.flow != "form" and call.customer_id != GUEST_ID:
+            call.customer.status = (s.get("wf") or {}).get("customer_status") or s["status"]
         db.flush()
         _on_ended(db, call)
 
@@ -626,20 +646,54 @@ def _start(db: Session, cust: Customer, channel: str, by: str, language: str | N
         info.update(lang_auto=True, lang_source=f"{LANG_NAMES[info['language']]}, chosen automatically {why}")
     else:
         info["language"] = want if want in LANGS else "en"
-    if flow == "form":
+    # id must exist before the first turn is hashed (the default is only applied on flush)
+    call = Call(id=_new_id(), customer=cust, provider=providers.status()["active"], channel=channel, started_by=by,
+                flow=flow)
+    if flow.startswith(workflows.FLOW_PREFIX):
+        wf = db.get(Workflow, flow[len(workflows.FLOW_PREFIX):])
+        if not wf:
+            raise HTTPException(404, "Workflow not found")
+        if workflows.validate(wf.graph):
+            raise HTTPException(400, f"Workflow '{wf.name}' has problems: open it in the builder and fix them first")
+        db.add(call)
+        state, utt = workflows.start(wf.as_engine_dict(), info, BUSINESS, otp_sender=_otp_sender(db, call),
+                                     inbound=by == "inbound")
+        state, utt = _handover(db, call, state, utt, info)
+    elif flow == "form":
         if cust.id == GUEST_ID:
             info["name"] = ""
         state, utt = form_agent.start(info, BUSINESS, _call_forms(db, {}))
     else:
         state, utt = dialogue.start(info, BUSINESS)
-    # id must exist before the first turn is hashed (the default is only applied on flush)
-    call = Call(id=_new_id(), customer=cust, provider=providers.status()["active"], channel=channel, started_by=by,
-                flow=flow)
     call.state = state
     db.add(call)
-    _add_turn(call, "agent", utt["text"], utt["en"], state["lang"], state["step"], kind=flow)
+    _add_turn(call, "agent", utt["text"], utt["en"], state["lang"], state["step"], kind="form" if call.flow == "form" else "kyc")
+    _run_effects(db, call)
+    if state.get("ended"):
+        _finish(db, call)
     db.flush()
     return call, utt
+
+
+def _handover(db: Session, call: Call, state: dict, utt: dict, info: dict) -> tuple[dict, dict]:
+    """A workflow reached 'Full KYC script' or 'Form-filling help': the built-in conversation takes the call."""
+    wf = state.get("wf") or {}
+    to = wf.get("handover")
+    if not to:
+        return state, utt
+    info = {**info, "language": state["lang"]}
+    if to == "form":
+        new_state, first = form_agent.start(info, BUSINESS, _call_forms(db, {}))
+    else:
+        new_state, first = dialogue.start(info, BUSINESS)
+    wf.pop("handover", None)
+    wf.pop("handover_intro", None)
+    new_state["wf"] = wf          # keeps the workflow's after-call actions
+    for k in ("consent_at", "verification", "dob_heard", "pan_heard"):
+        if state.get(k) and k in new_state:
+            new_state[k] = state[k]
+    call.flow = to
+    return new_state, (join(utt, first) if utt.get("text") else first)
 
 
 def _otp_sender(db: Session, call: Call):
@@ -661,10 +715,10 @@ def _otp_sender(db: Session, call: Call):
 
 @app.post("/api/calls")
 def start_call(body: StartCall, staff: Staff = Depends(require("calls")), db: Session = Depends(get_db)):
-    if body.flow not in ("kyc", "form"):
-        raise HTTPException(400, "flow must be kyc or form")
+    if body.flow not in ("kyc", "form") and not body.flow.startswith(workflows.FLOW_PREFIX):
+        raise HTTPException(400, "flow must be kyc, form or flow:<workflow id>")
     if body.customer_id == GUEST_ID:
-        if body.flow != "form" or body.channel == "phone":
+        if body.flow != "form" or body.channel == "phone":   # workflows need a customer record too
             raise HTTPException(400, "Choose a customer for this call")
         cust = guest(db)
     else:
@@ -714,9 +768,14 @@ def _process_turn(db: Session, call: Call, text: str, confidence: float | None, 
         call.state = state
         _finish(db, call)
         return utt, note
-    state, utt, note = dialogue.handle(state, call.customer.as_engine_dict(), BUSINESS, raw, confidence, silence,
-                                       otp_sender=_otp_sender(db, call), interrupted_at=interrupted_at,
-                                       model=BRAIN)
+    is_wf = (call.flow or "").startswith(workflows.FLOW_PREFIX)
+    if is_wf:
+        state, utt, note = workflows.handle(state, call.customer.as_engine_dict(), BUSINESS, raw, confidence, silence,
+                                            otp_sender=_otp_sender(db, call))
+    else:
+        state, utt, note = dialogue.handle(state, call.customer.as_engine_dict(), BUSINESS, raw, confidence, silence,
+                                           otp_sender=_otp_sender(db, call), interrupted_at=interrupted_at,
+                                           model=BRAIN)
     if silence or not raw:
         heard = "(silence)"
     elif step_before == "otp":
@@ -728,9 +787,12 @@ def _process_turn(db: Session, call: Call, text: str, confidence: float | None, 
             note = f"{note} (redacted {', '.join(sorted(set(red)))})"
     # Side-conversation turns are tagged so reviewers can tell them from the KYC flow.
     _add_turn(call, "customer", heard, note, lang_before, step_before, confidence, kind=state.get("turn_kind", "kyc"))
-    agent_kind = "digression" if (state.get("digression") or {}).get("active") else "kyc"
+    if is_wf:
+        state, utt = _handover(db, call, state, utt, _engine_customer(call))
+    agent_kind = "digression" if (state.get("digression") or {}).get("active") else ("form" if call.flow == "form" else "kyc")
     _add_turn(call, "agent", utt["text"], utt["en"], state["lang"], state["step"], kind=agent_kind)
     call.state = state
+    _run_effects(db, call)
     _finish(db, call)
     return utt, note
 
@@ -806,6 +868,9 @@ def _record(db: Session, call: Call) -> dict:
         "call_id": call.id,
         "flow": call.flow or "kyc",
         "form": form,
+        "workflow": {"id": s["wf"]["id"], "name": s["wf"]["name"], "answers": s["wf"].get("vars", {}),
+                     "steps": [workflows.BLOCKS[n["type"]]["label"] for i in s["wf"].get("path", [])
+                               for n in s["wf"]["graph"]["nodes"] if n["id"] == i]} if s.get("wf") else None,
         "business": BUSINESS_NAME,
         "customer": {"id": c.id, "name": c.name, "phone": security.mask_phone(c.phone), "language": c.language,
                      "purpose": "Form help" if call.flow == "form" else c.purpose},
@@ -1093,7 +1158,8 @@ async def tel_inbound(kind: str, request: Request, key: str = "", db: Session = 
             raise HTTPException(403, "Bad Twilio signature")
     caller = form.get("From", "")
     cust = db.query(Customer).filter(Customer.phone_hash == security.phone_index(caller)).first() if caller else None
-    call, first = _start(db, cust or guest(db), kind, "inbound", flow="form")
+    wf = _armed("trigger.inbound", db) if cust else None
+    call, first = _start(db, cust or guest(db), kind, "inbound", flow=workflows.FLOW_PREFIX + wf.id if wf else "form")
     call.channel_ref = form.get("CallSid") or form.get("CallUUID")
     log_event(db, "telephony", "call.inbound", call.id)
     db.commit()
@@ -1149,13 +1215,394 @@ async def missed_call(request: Request, key: str = "", db: Session = Depends(get
     kind = telephony.provider()
     cust = db.query(Customer).filter(Customer.phone_hash == security.phone_index(caller)).first() if caller else None
     if cust:
-        cb = jobs.schedule_callback(db, cust, "missed_call")
+        wf = _armed("trigger.missed_call", db)
+        cb = jobs.schedule_callback(db, cust, "missed_call", flow=workflows.FLOW_PREFIX + wf.id if wf else "kyc")
         log_event(db, "telephony", "missed_call.matched", cust.id, f"callback {cb.id if cb else 'limit reached'}")
     else:
         log_event(db, "telephony", "missed_call.unknown_number", None, security.mask_phone(caller))
     db.commit()
     body = telephony.reject_xml(kind)
     return Response(body, media_type="application/xml" if body else "text/plain")
+
+
+# ------------------------------------------------------------------ workflows (block builder)
+MAX_GRAPH_BYTES = 200_000
+AUTO_TRIGGERS = ("trigger.csv_upload", "trigger.missed_call", "trigger.inbound")
+
+
+def _armed(trigger: str, db: Session) -> Workflow | None:
+    """The switched-on workflow that starts on this trigger (at most one per automatic trigger)."""
+    for wf in db.query(Workflow).filter(Workflow.active.is_(True)).order_by(Workflow.updated_at.desc()).all():
+        if any(n["type"] == trigger for n in workflows.triggers_of(wf.graph)):
+            return wf
+    return None
+
+
+def _run_effects(db: Session, call: Call) -> None:
+    """Carry out what workflow actions queued during this turn (SMS, webhook, callback, status)."""
+    st = call.state
+    effects = workflows.take_effects(st)
+    if not effects:
+        return
+    call.state = st
+    wf = st["wf"]
+    known = call.customer_id != GUEST_ID
+    for ef in effects:
+        done = "skipped"
+        if ef["do"] == "set_status" and known:
+            call.customer.status, done = ef["status"], ef["status"]
+        elif ef["do"] == "callback" and known:
+            cb = jobs.schedule_callback(db, call.customer, "workflow", flow=workflows.FLOW_PREFIX + wf["id"],
+                                        minutes=ef["minutes"])
+            done = f"callback {cb.id}" if cb else "callback limit reached"
+        elif ef["do"] == "sms" and known and call.customer.phone and ef["text"]:
+            ok, info = sms.send(call.customer.phone, ef["text"])
+            db.add(SmsLog(call_id=call.id, to_masked=security.mask_phone(call.customer.phone), body=ef["text"],
+                          provider=info, status="sent" if ok else "failed"))
+            done = "sms sent" if ok else "sms failed"
+        elif ef["do"] == "webhook":
+            payload = {**jobs.crm_payload(call, f"{os.getenv('PUBLIC_BASE_URL', '')}/record.html?id={call.id}"),
+                       "event": "astra.workflow.action", "workflow": {"id": wf["id"], "name": wf["name"]},
+                       "answers": wf.get("vars", {})}
+            threading.Thread(target=jobs.send_webhook, args=(ef["url"], payload), daemon=True).start()
+            done = "webhook queued"
+        log_event(db, "workflow", f"workflow.{ef['do']}", call.id, f"{wf['name']}: {done}")
+
+
+def workflow_schedules(now: datetime | None = None) -> int:
+    """Background tick: daily 'Every day at a time' triggers queue a call per matching customer."""
+    now_ist = (now or datetime.now(timezone.utc)).astimezone(jobs.IST)
+    today, day = now_ist.date().isoformat(), workflows.DAYS[now_ist.weekday()]
+    queued = 0
+    with SessionLocal() as db:
+        for wf in db.query(Workflow).filter(Workflow.active.is_(True)).all():
+            if wf.last_run_on == today:
+                continue
+            for t in workflows.triggers_of(wf.graph):
+                if t["type"] != "trigger.schedule" or day not in workflows.cfg(t, "days"):
+                    continue
+                if now_ist.strftime("%H:%M") < workflows.cfg(t, "time"):
+                    continue
+                wf.last_run_on = today
+                status = workflows.cfg(t, "status")
+                custs = db.query(Customer).filter(Customer.id != GUEST_ID, Customer.status == status).limit(MAX_CSV_ROWS).all()
+                for c in custs:
+                    queued += bool(jobs.schedule_callback(db, c, "workflow", flow=workflows.FLOW_PREFIX + wf.id, minutes=0))
+                log_event(db, "workflow", "workflow.schedule", wf.id, f"{wf.name}: {len(custs)} customers ({status})")
+        db.commit()
+    return queued
+
+
+class WorkflowIn(BaseModel):
+    name: str = Field(min_length=1, max_length=80)
+    description: str = Field(default="", max_length=300)
+    template: str | None = None
+    graph: dict | None = None
+
+
+class ActiveIn(BaseModel):
+    active: bool
+
+
+def _workflow_out(db: Session, wf: Workflow, full: bool = False) -> dict:
+    g = wf.graph
+    out = {"id": wf.id, "name": wf.name, "description": wf.description, "active": wf.active,
+           "triggers": [workflows.BLOCKS[t["type"]]["label"] for t in workflows.triggers_of(g)],
+           "blocks": len(g.get("nodes", [])), "updated_at": _iso(wf.updated_at), "updated_by": wf.updated_by,
+           "calls": db.query(Call).filter(Call.flow == workflows.FLOW_PREFIX + wf.id).count(),
+           "problems": workflows.validate(g)}
+    if full:
+        out["graph"] = g
+    return out
+
+
+def _get_workflow(db: Session, wf_id: str) -> Workflow:
+    wf = db.get(Workflow, wf_id)
+    if not wf:
+        raise HTTPException(404, "Workflow not found")
+    return wf
+
+
+def _clash(db: Session, wf: Workflow) -> str | None:
+    mine = {t["type"] for t in workflows.triggers_of(wf.graph)} & set(AUTO_TRIGGERS)
+    for other in db.query(Workflow).filter(Workflow.active.is_(True), Workflow.id != wf.id).all():
+        both = mine & {t["type"] for t in workflows.triggers_of(other.graph)}
+        if both:
+            return f"'{other.name}' is already switched on for '{workflows.BLOCKS[both.pop()]['label']}'. Switch it off first."
+    return None
+
+
+@app.get("/api/workflows/blocks")
+def workflow_blocks(staff: Staff = Depends(require("customers")), db: Session = Depends(get_db)):
+    own = [_card_out(c) for c in db.query(WorkflowCard).order_by(WorkflowCard.created_at).all()]
+    sectors = dict(workflows.SECTORS)
+    for c in own:
+        sectors.setdefault(c["sector"], c["sector"])   # a company's own sector label
+    return {"blocks": workflows.BLOCKS, "sectors": sectors,
+            "templates": {k: {"name": v["name"], "description": v["description"], "sector": v["sector"]}
+                          for k, v in workflows.TEMPLATES.items()},
+            "cards": workflows.preset_cards() + own,
+            "languages": [{"code": c, "name": LANG_NAMES[c]} for c in LANGS]}
+
+
+class CardIn(BaseModel):
+    name: str = Field(min_length=1, max_length=60)
+    sector: str = Field(default="general", min_length=1, max_length=40)
+    kind: str = "block"
+    block: dict | None = None
+    workflow_id: str | None = None   # kind=flow: save this workflow's drawing as a starting point
+
+
+def _card_out(c: WorkflowCard) -> dict:
+    data = json.loads(c.payload_json)
+    return {"id": c.id, "name": c.name, "sector": c.sector, "kind": c.kind, "preset": False, "from": c.created_by,
+            **({"block": data} if c.kind == "block" else {"blocks": len(data.get("nodes", []))})}
+
+
+@app.post("/api/workflow-cards")
+def create_card(body: CardIn, staff: Staff = Depends(require("admin")), db: Session = Depends(get_db)):
+    sector = re.sub(r"\s+", " ", body.sector).strip()
+    if body.kind == "block":
+        try:
+            payload = workflows.clean_card_block(body.block)
+        except workflows.WorkflowError as e:
+            raise HTTPException(400, str(e))
+    elif body.kind == "flow":
+        payload = _get_workflow(db, body.workflow_id or "").graph
+    else:
+        raise HTTPException(400, "kind must be block or flow")
+    if db.query(WorkflowCard).count() >= 500:
+        raise HTTPException(400, "Too many cards: delete some first")
+    card = WorkflowCard(name=body.name.strip(), sector=sector, kind=body.kind,
+                        payload_json=json.dumps(payload, ensure_ascii=False), created_by=staff.username)
+    db.add(card)
+    db.flush()
+    log_event(db, staff.username, "workflow.card.create", card.id, f"{card.kind}: {card.name} ({sector})")
+    db.commit()
+    return _card_out(card)
+
+
+@app.delete("/api/workflow-cards/{card_id}")
+def delete_card(card_id: str, staff: Staff = Depends(require("admin")), db: Session = Depends(get_db)):
+    card = db.get(WorkflowCard, card_id)
+    if not card:
+        raise HTTPException(404, "Card not found")
+    log_event(db, staff.username, "workflow.card.delete", card.id, card.name)
+    db.delete(card)
+    db.commit()
+    return {"ok": True}
+
+
+@app.get("/api/workflows")
+def list_workflows(staff: Staff = Depends(require("customers")), db: Session = Depends(get_db)):
+    return [_workflow_out(db, wf) for wf in db.query(Workflow).order_by(Workflow.updated_at.desc()).all()]
+
+
+@app.post("/api/workflows")
+def create_workflow(body: WorkflowIn, staff: Staff = Depends(require("admin")), db: Session = Depends(get_db)):
+    if body.template and body.template.startswith("card:"):   # a company's own flow card
+        card = db.get(WorkflowCard, body.template[5:])
+        if not card or card.kind != "flow":
+            raise HTTPException(400, "Unknown card")
+        graph = json.loads(card.payload_json)
+    elif body.template:
+        if body.template not in workflows.TEMPLATES:
+            raise HTTPException(400, "Unknown template")
+        graph = json.loads(json.dumps(workflows.TEMPLATES[body.template]["graph"]))
+    else:
+        graph = {"nodes": [{"id": "t1", "type": "trigger.manual", "x": 60, "y": 120, "config": {}}], "edges": []}
+    wf = Workflow(name=body.name.strip(), description=body.description.strip(), graph_json=json.dumps(graph, ensure_ascii=False),
+                  created_by=staff.username, updated_by=staff.username)
+    db.add(wf)
+    db.flush()
+    log_event(db, staff.username, "workflow.create", wf.id, wf.name)
+    db.commit()
+    return _workflow_out(db, wf, full=True)
+
+
+@app.get("/api/workflows/{wf_id}")
+def get_workflow(wf_id: str, staff: Staff = Depends(require("customers")), db: Session = Depends(get_db)):
+    return _workflow_out(db, _get_workflow(db, wf_id), full=True)
+
+
+@app.put("/api/workflows/{wf_id}")
+def save_workflow(wf_id: str, body: WorkflowIn, staff: Staff = Depends(require("admin")), db: Session = Depends(get_db)):
+    wf = _get_workflow(db, wf_id)
+    graph = body.graph if body.graph is not None else wf.graph
+    raw = json.dumps(graph, ensure_ascii=False)
+    if len(raw.encode()) > MAX_GRAPH_BYTES:
+        raise HTTPException(413, "This workflow is too large")
+    problems = workflows.validate(graph)
+    if wf.active and problems:
+        raise HTTPException(400, "It is switched on, so it must stay valid: " + problems[0])
+    wf.name, wf.description, wf.graph_json = body.name.strip(), body.description.strip(), raw
+    wf.updated_by, wf.updated_at = staff.username, datetime.now(timezone.utc)
+    if wf.active and (clash := _clash(db, wf)):
+        raise HTTPException(409, clash)
+    log_event(db, staff.username, "workflow.save", wf.id, f"{wf.name}: {len(graph.get('nodes', []))} blocks")
+    db.commit()
+    return _workflow_out(db, wf, full=True)
+
+
+@app.post("/api/workflows/{wf_id}/active")
+def set_workflow_active(wf_id: str, body: ActiveIn, staff: Staff = Depends(require("admin")), db: Session = Depends(get_db)):
+    wf = _get_workflow(db, wf_id)
+    if body.active:
+        problems = workflows.validate(wf.graph)
+        if problems:
+            raise HTTPException(400, problems[0])
+        if clash := _clash(db, wf):
+            raise HTTPException(409, clash)
+    wf.active = body.active
+    log_event(db, staff.username, "workflow.on" if body.active else "workflow.off", wf.id, wf.name)
+    db.commit()
+    return _workflow_out(db, wf)
+
+
+@app.delete("/api/workflows/{wf_id}")
+def delete_workflow(wf_id: str, staff: Staff = Depends(require("admin")), db: Session = Depends(get_db)):
+    wf = _get_workflow(db, wf_id)
+    flow = workflows.FLOW_PREFIX + wf.id
+    cancelled = 0
+    for cb in db.query(Callback).filter(Callback.flow == flow, Callback.status == "scheduled").all():
+        cb.status, cancelled = "cancelled", cancelled + 1
+    log_event(db, staff.username, "workflow.delete", wf.id, f"{wf.name}; {cancelled} queued calls cancelled")
+    db.delete(wf)   # past calls keep their own copy of the graph
+    db.commit()
+    return {"ok": True, "callbacks_cancelled": cancelled}
+
+
+# ------------------------------------------------------------------ form designer
+class FormIn(BaseModel):
+    code: str = Field(default="", max_length=8)
+    title: str = Field(min_length=1, max_length=120)
+    fields: list
+
+
+def _new_form_version(db: Session, staff: Staff, body: FormIn, old: FormDoc | None) -> FormDoc:
+    code = re.sub(r"[^A-Za-z0-9]", "", body.code).upper()[:8]
+    try:
+        fields = forms.clean_fields(body.fields, LANGS)
+    except forms.FormError as e:
+        raise HTTPException(400, str(e))
+    for f in db.query(FormDoc).filter(FormDoc.active.is_(True)).all():
+        if f is old or (code and f.code == code):   # the new version replaces the old one
+            f.active = False
+    doc = FormDoc(code=code, title=body.title.strip(), fields_json=json.dumps(fields, ensure_ascii=False),
+                  filename=old.filename if old else f"{(code or 'form').lower()}-designed",
+                  pdf=old.pdf if old else b"", source=old.source if old else "designed",
+                  uploaded_by=old.uploaded_by if old else staff.username, updated_by=staff.username)
+    db.add(doc)
+    db.flush()
+    log_event(db, staff.username, "form.edit" if old else "form.design", doc.id, f"{code} {doc.title}, {len(fields)} boxes")
+    db.commit()
+    return doc
+
+
+@app.get("/api/form-kinds")
+def form_kinds(staff: Staff = Depends(require("customers"))):
+    """Box kinds Astra has a spoken explanation for (the designer's 'Kind' list)."""
+    return {"kinds": forms.KINDS, "languages": [{"code": c, "name": LANG_NAMES[c]} for c in LANGS]}
+
+
+@app.post("/api/forms")
+def design_form(body: FormIn, staff: Staff = Depends(require("admin")), db: Session = Depends(get_db)):
+    return _form_out(_new_form_version(db, staff, body, None))
+
+
+@app.get("/api/forms/{form_id}")
+def get_form(form_id: str, staff: Staff = Depends(require("customers")), db: Session = Depends(get_db)):
+    f = db.get(FormDoc, form_id)
+    if not f:
+        raise HTTPException(404, "Form not found")
+    return {**_form_out(f), "pages": _pdf_pages(f)}
+
+
+@app.put("/api/forms/{form_id}")
+def edit_form(form_id: str, body: FormIn, staff: Staff = Depends(require("admin")), db: Session = Depends(get_db)):
+    old = db.get(FormDoc, form_id)
+    if not old or not old.active:
+        raise HTTPException(404, "Form not found (or it was replaced: reload)")
+    return _form_out(_new_form_version(db, staff, body, old))
+
+
+def _pdf_pages(f: FormDoc) -> int:
+    if not f.pdf:
+        return 0
+    try:
+        import pypdfium2 as pdfium
+        return len(pdfium.PdfDocument(f.pdf))
+    except Exception:
+        return 0
+
+
+def _png(width: int, height: int, stride: int, gray: bytes) -> bytes:
+    import struct
+    import zlib
+    rows = b"".join(b"\x00" + gray[y * stride:y * stride + width] for y in range(height))
+
+    def chunk(kind: bytes, data: bytes) -> bytes:
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data) & 0xFFFFFFFF)
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 0, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(rows, 6)) + chunk(b"IEND", b""))
+
+
+@app.get("/api/forms/{form_id}/page/{page}.png")
+def form_page_image(form_id: str, page: int, staff: Staff = Depends(require("customers")), db: Session = Depends(get_db)):
+    """One page of an uploaded form as a picture, so boxes can be marked on it in the designer."""
+    f = db.get(FormDoc, form_id)
+    if not f or not f.pdf:
+        raise HTTPException(404, "This form has no PDF")
+    import pypdfium2 as pdfium
+    doc = pdfium.PdfDocument(f.pdf)
+    if not 1 <= page <= min(len(doc), forms.MAX_PAGES):
+        raise HTTPException(404, "No such page")
+    pg = doc[page - 1]
+    scale = min(2.0, 1400 / max(pg.get_width(), 1))
+    bm = pg.render(scale=scale, grayscale=True)
+    body = _png(bm.width, bm.height, bm.stride, bytes(bm.buffer))
+    return Response(body, media_type="image/png", headers={"Cache-Control": "private, max-age=300"})
+
+
+# ------------------------------------------------------------------ dashboard
+@app.get("/api/dashboard")
+def dashboard(staff: Staff = Depends(require("records")), db: Session = Depends(get_db)):
+    now = datetime.now(timezone.utc)
+    today = now.astimezone(jobs.IST).date()
+    days = [today - timedelta(days=i) for i in range(13, -1, -1)]
+    per_day = {d.isoformat(): {"date": d.isoformat(), "calls": 0, "completed": 0} for d in days}
+    statuses: dict[str, int] = {}
+    calls = db.query(Call).filter(Call.started_at >= now - timedelta(days=15)).all()
+    langs: dict[str, int] = {}
+    for c in calls:
+        d = c.started_at.replace(tzinfo=c.started_at.tzinfo or timezone.utc).astimezone(jobs.IST).date().isoformat()
+        if d in per_day:
+            per_day[d]["calls"] += 1
+            per_day[d]["completed"] += c.status == dialogue.STATUS_COMPLETED
+        langs[c.state.get("lang", "en")] = langs.get(c.state.get("lang", "en"), 0) + 1
+    for (st, n) in db.query(Customer.status, func.count()).filter(Customer.id != GUEST_ID).group_by(Customer.status).all():
+        statuses[st] = n
+    recent = db.query(Call).order_by(Call.started_at.desc()).limit(8).all()
+    pending_reviews = 0
+    for c in db.query(Call).filter(Call.ended_at.isnot(None)).order_by(Call.started_at.desc()).limit(500).all():
+        pending_reviews += sum(1 for x in c.state.get("corrections", []) if x.get("status") == "Flagged for staff review")
+    week = [c for c in calls if c.started_at.replace(tzinfo=c.started_at.tzinfo or timezone.utc) >= now - timedelta(days=7)]
+    done = [c for c in week if c.ended_at]
+    return {
+        "customers": sum(statuses.values()), "customer_status": statuses,
+        "calls_today": per_day[today.isoformat()]["calls"],
+        "calls_7d": len(week),
+        "completion_7d": round(100 * sum(c.status == dialogue.STATUS_COMPLETED for c in done) / len(done)) if done else None,
+        "in_progress": db.query(Call).filter(Call.ended_at.is_(None)).count(),
+        "pending_reviews": pending_reviews,
+        "callbacks_scheduled": db.query(Callback).filter(Callback.status == "scheduled").count(),
+        "workflows": {"total": db.query(Workflow).count(), "active": db.query(Workflow).filter(Workflow.active.is_(True)).count()},
+        "forms": db.query(FormDoc).filter(FormDoc.active.is_(True)).count(),
+        "per_day": list(per_day.values()), "languages": langs,
+        "recent": [{"id": c.id, "customer": c.customer.name, "status": c.status, "flow": c.flow,
+                    "workflow": (c.state.get("wf") or {}).get("name"), "channel": c.channel,
+                    "started_at": _iso(c.started_at), "lang": c.state.get("lang")} for c in recent],
+    }
 
 
 # ------------------------------------------------------------------ web UI

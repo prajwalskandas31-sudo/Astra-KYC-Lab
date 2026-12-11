@@ -1,0 +1,118 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Workflows · Astra Voice</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='8' fill='%234f46e5'/><path d='M10 22V12m6 13V7m6 15V12' stroke='white' stroke-width='3' stroke-linecap='round'/></svg>">
+  <link rel="stylesheet" href="/css/app.css">
+  <link rel="stylesheet" href="/css/immersive.css">
+  <link rel="stylesheet" href="/css/builder.css">
+  <script type="module" src="/js/fx.js"></script>
+</head>
+<body>
+  <header class="top">
+    <a class="logo" href="/"><span class="logo-mark" aria-hidden="true">
+      <svg width="18" height="18" viewBox="0 0 32 32"><path d="M8 22V12m8 13V7m8 15V12" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" fill="none"/></svg>
+    </span>Astra Voice</a>
+    <span class="sub">Workflows</span>
+    <span class="spacer"></span>
+  </header>
+
+  <!-- list of workflows -->
+  <main id="listView" hidden>
+    <div class="toolbar">
+      <div><h1>Workflows</h1>
+        <p class="lede" style="margin:0">Design what Astra says and does on a call, block by block: <strong>triggers</strong> start it, <strong>call steps</strong> are the conversation, <strong>actions</strong> follow up. Start from a ready-made flow for your sector or build your own.</p></div>
+      <span class="spacer"></span>
+      <button class="btn primary" id="newBtn" hidden>+ New workflow</button>
+    </div>
+    <div id="msg"></div>
+    <div class="wf-grid" id="wfList"><p class="sub">Loading…</p></div>
+  </main>
+
+  <!-- the builder -->
+  <main id="editView" class="wide builder-main" hidden>
+    <div class="builder-bar">
+      <a class="btn small" href="/workflows.html" id="backBtn">← All</a>
+      <input id="wfName" class="input wf-name" maxlength="80" aria-label="Workflow name">
+      <span id="wfState"></span>
+      <span class="spacer"></span>
+      <span class="sub" id="dirty"></span>
+      <button class="btn small" id="testBtn">▶ Test call</button>
+      <button class="btn small" id="cardFlowBtn" title="Save this whole flow as a card your team can start from">Save as card</button>
+      <button class="btn small" id="toggleBtn"></button>
+      <button class="btn small primary" id="saveBtn">Save</button>
+    </div>
+    <div id="editMsg"></div>
+    <div class="builder">
+      <aside class="palette card" aria-label="Blocks and cards">
+        <div class="tabs" role="tablist">
+          <button role="tab" class="on" data-tab="blocks">Blocks</button>
+          <button role="tab" data-tab="sector">Sector cards</button>
+          <button role="tab" data-tab="mine">My cards</button>
+        </div>
+        <input class="input" id="palSearch" placeholder="Search…" aria-label="Search blocks and cards">
+        <select class="input" id="palSector" aria-label="Sector" hidden></select>
+        <div id="palList" class="pal-list"></div>
+        <p class="sub pal-tip">Drag a block onto the canvas, or click it. Drag from a block's ● exit to another block to link them.</p>
+      </aside>
+
+      <section class="canvas-wrap card" id="wrap" tabindex="0" aria-label="Workflow canvas. Arrow keys move the selected block, Delete removes it.">
+        <div class="world" id="world">
+          <svg class="edges" id="edges" width="6000" height="4000" aria-hidden="true"></svg>
+          <div id="nodes"></div>
+        </div>
+        <div class="zoom">
+          <button class="btn small" id="zoomOut" aria-label="Zoom out">−</button>
+          <button class="btn small" id="zoomFit">Fit</button>
+          <button class="btn small" id="zoomIn" aria-label="Zoom in">+</button>
+        </div>
+        <div class="problems" id="problems" hidden></div>
+      </section>
+
+      <aside class="inspector card" id="inspector" aria-label="Block settings"></aside>
+    </div>
+  </main>
+
+  <dialog id="newDlg" class="dlg wide-dlg">
+    <form method="dialog" class="stack" id="newForm">
+      <h2 style="margin:0">New workflow</h2>
+      <label>Name <input class="input" id="newName" required maxlength="80" placeholder="e.g. Gold loan renewal"></label>
+      <div><strong style="font-size:14px">Start from</strong>
+        <div class="chips" id="sectorChips" role="radiogroup" aria-label="Sector"></div>
+        <div class="tpl-grid" id="tplGrid"></div>
+      </div>
+      <div class="toolbar" style="margin:0"><span class="spacer"></span>
+        <button class="btn" value="cancel" formnovalidate>Cancel</button>
+        <button class="btn primary" value="ok" id="createBtn">Create</button></div>
+    </form>
+  </dialog>
+
+  <dialog id="testDlg" class="dlg">
+    <form method="dialog" class="stack">
+      <h2 style="margin:0">Test this workflow</h2>
+      <p class="sub" style="margin:0">Runs a real conversation in the browser with the customer's record (save first).</p>
+      <label>Customer <select class="input" id="testWho"></select></label>
+      <div class="toolbar" style="margin:0"><span class="spacer"></span>
+        <button class="btn" value="cancel">Cancel</button>
+        <button class="btn primary" value="ok">Start test call</button></div>
+    </form>
+  </dialog>
+
+  <dialog id="cardDlg" class="dlg">
+    <form method="dialog" class="stack">
+      <h2 style="margin:0" id="cardTitle">Save as a card</h2>
+      <p class="sub" style="margin:0" id="cardHelp"></p>
+      <label>Card name <input class="input" id="cardName" required maxlength="60"></label>
+      <label>Sector <input class="input" id="cardSector" list="sectorList" maxlength="40" placeholder="e.g. Gold loans"></label>
+      <datalist id="sectorList"></datalist>
+      <div class="toolbar" style="margin:0"><span class="spacer"></span>
+        <button class="btn" value="cancel" formnovalidate>Cancel</button>
+        <button class="btn primary" value="ok">Save card</button></div>
+    </form>
+  </dialog>
+
+  <script type="module" src="/js/workflows.js"></script>
+</body>
+</html>
