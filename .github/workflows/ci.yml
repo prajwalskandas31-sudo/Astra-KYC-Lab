@@ -90,10 +90,12 @@ jobs:
           DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
         run: |
           git archive --format=tar -o release.tar HEAD -- . ':!docs/submission'
-          tarball="/tmp/astra-release-${GITHUB_SHA}.tar"
-          scp -i ~/.ssh/deploy -o StrictHostKeyChecking=yes release.tar "$DEPLOY_USER@$DEPLOY_HOST:$tarball"
-          ssh -i ~/.ssh/deploy -o StrictHostKeyChecking=yes "$DEPLOY_USER@$DEPLOY_HOST" \
-            bash -s -- "$tarball" "$GITHUB_SHA" < deploy/remote_deploy.sh
+          name="astra-release-${GITHUB_SHA}.tar"
+          ssh_opts="-i $HOME/.ssh/deploy -o StrictHostKeyChecking=yes"
+          # Private upload folder (mode 700), never the shared /tmp.
+          ssh $ssh_opts "$DEPLOY_USER@$DEPLOY_HOST" 'install -d -m 700 ~/.astra-releases && chmod 700 ~/.astra-releases'
+          scp $ssh_opts release.tar "$DEPLOY_USER@$DEPLOY_HOST:.astra-releases/$name"
+          ssh $ssh_opts "$DEPLOY_USER@$DEPLOY_HOST" bash -s -- "$name" "$GITHUB_SHA" < deploy/remote_deploy.sh
       - name: Public smoke test
         run: |
           for i in $(seq 1 20); do curl -sf "$PUBLIC_URL/api/health" && break; sleep 3; done

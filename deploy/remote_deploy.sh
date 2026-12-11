@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Runs ON the server (piped over SSH by .github/workflows/ci.yml).
-#   bash -s -- <release.tar> <git-sha>  < deploy/remote_deploy.sh
+#   bash -s -- <release file name> <git-sha>  < deploy/remote_deploy.sh
+# The release archive must already be in ~/.astra-releases (mode 700, owned by the deploy user),
+# never in a shared directory such as /tmp where another account could plant or swap it.
 #
 # 1. keeps the running image as :previous and the current code in ~/.astra-voice-kyc-prev
 # 2. replaces the code in ~/astra-voice-kyc (the server-only .env is never touched)
@@ -8,7 +10,8 @@
 # 4. waits for /api/health; if it never turns healthy, puts the previous image AND code back, and fails
 set -euo pipefail
 
-RELEASE_TAR="$1"
+RELEASE_DIR="$HOME/.astra-releases"
+RELEASE_TAR="$RELEASE_DIR/$(basename "$1")"
 SHA="$2"
 APP="$HOME/astra-voice-kyc"
 PREV="$HOME/.astra-voice-kyc-prev"
@@ -19,6 +22,9 @@ PORT="${ASTRA_LOCAL_PORT:-3005}"
 cd "$APP"
 [ -f .env ] || { echo "ERROR: $APP/.env is missing; create it on the server first (see deploy/README.md)"; exit 1; }
 [ -f "$RELEASE_TAR" ] || { echo "ERROR: release archive $RELEASE_TAR not found"; exit 1; }
+# Refuse anything another account could have written.
+[ "$(stat -c '%U %a' "$RELEASE_DIR")" = "$(id -un) 700" ] || { echo "ERROR: $RELEASE_DIR must be mode 700 and owned by $(id -un)"; exit 1; }
+[ "$(stat -c %U "$RELEASE_TAR")" = "$(id -un)" ] && [ ! -L "$RELEASE_TAR" ] || { echo "ERROR: unexpected owner or symlink: $RELEASE_TAR"; exit 1; }
 
 compose() { docker compose -p "$PROJECT" -f docker-compose.yml -f deploy/docker-compose.server.yml "$@"; }
 
