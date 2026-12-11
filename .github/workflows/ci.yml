@@ -105,7 +105,8 @@ jobs:
           import json, sys
           c = json.load(sys.stdin)
           assert c.get("demo_login") is None, "demo login is exposed on the public server"
-          assert c["telephony"]["ready"], c["telephony"]
-          print("public site OK: login enforced, no demo login, telephony ready")'
+          leaked = {"provider", "sms", "telephony", "conversation_model"} & set(c)
+          assert not leaked, f"settings visible without logging in: {sorted(leaked)}"
+          print("public site OK: login enforced, no demo login, settings hidden")'
       - if: always()
         run: rm -f ~/.ssh/deploy
