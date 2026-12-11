@@ -143,7 +143,7 @@ def verify_password(password: str, stored: str) -> bool:
 def password_problems(password: str) -> str | None:
     if len(password) < 10:
         return "Password must be at least 10 characters"
-    if password.lower() in {"password123", "admin12345", "astra12345", "1234567890"}:
+    if password.lower() in {"password123", "admin12345", "astra12345", "1234567890", "astra-demo"}:
         return "Password is too common"
     return None
 

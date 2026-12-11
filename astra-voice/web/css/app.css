@@ -235,3 +235,5 @@ tr.safety td:first-child { font-weight: 600; }
 .popup p { margin: 0 0 18px; color: #c3c8ea; line-height: 1.5; }
 .popup-icon { font-size: 34px; }
 .popup .controls { display: flex; justify-content: center; gap: 10px; }
+
+.demo-strip { background: var(--warn-soft); color: var(--warn); text-align: center; font-size: 13px; font-weight: 600; padding: 6px 16px; }

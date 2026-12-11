@@ -446,6 +446,7 @@ window.addEventListener("pagehide", () => {
 
 async function showSms() {
   $("smsCard").hidden = false;
+  setTimeout(() => $("smsCard").scrollIntoView({ block: "nearest", behavior: "smooth" }), 400);
   try {
     const msgs = await api(`/calls/${encodeURIComponent(callId)}/sms`);
     $("smsBody").innerHTML = msgs.length ? msgs.map((m) => `<div class="sms"><div class="meta">${esc(m.to)} · ${esc(fmtTime(m.at))}</div>${esc(m.body)}</div>`).join("")

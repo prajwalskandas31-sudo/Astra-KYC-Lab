@@ -39,17 +39,26 @@
     <section class="card login-card">
       <h1>Log in</h1>
       <p class="lede">Staff only. Every login and every action on customer data is recorded.</p>
+      <div id="demo"></div>
       <div id="msg"></div>
       <form id="form" class="stack">
         <label>Username <input id="username" autocomplete="username" required></label>
         <label>Password <input id="password" type="password" autocomplete="current-password" required></label>
         <button class="btn primary" type="submit">Log in</button>
       </form>
-      <p class="foot">First start: the admin password is in <code>astra-voice/data/FIRST_ADMIN_PASSWORD.txt</code> (or the <code>ADMIN_PASSWORD</code> you set). Create named accounts for each staff member on the Admin page.</p>
+      <p class="foot">Staff accounts are managed on the Admin page.</p>
     </section>
   </main>
   <script type="module">
-    import { api, esc, param } from "/js/common.js";
+    import { api, esc, param, loadConfig } from "/js/common.js";
+    loadConfig().then((cfg) => {
+      const d = cfg.demo_login;
+      if (!d) return;
+      document.getElementById("demo").innerHTML =
+        `<div class="banner warn"><strong>Demo login: ${esc(d.username)} / ${esc(d.password)}</strong><br>Demo mode: not for production.</div>`;
+      const u = document.getElementById("username"), p = document.getElementById("password");
+      if (!u.value && !p.value) { u.value = d.username; p.value = d.password; }
+    });
     const next = param("next");
     const safeNext = next && next.startsWith("/") && !next.startsWith("//") ? next : "/";
     document.getElementById("form").addEventListener("submit", async (e) => {
