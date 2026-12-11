@@ -742,8 +742,14 @@ class Call:
             cut = None  # a direct answer given inside the side conversation: fall through
             side = None
 
-        if not dictating and s["step"] != "otp":
-            if side == "future_call" and not self._is_answer(text, side):
+        # At the SMS-code step a customer without their phone at hand often says "call me later":
+        # honour that (and "speak slowly") as long as no digits were spoken, so a code is never misread.
+        # at the code step only a plain "call me later" / "slower please" is acted on here; a question about a future
+        # call ("will you call me tomorrow too?") is a side conversation, answered below, and the code step resumes
+        code_step_request = s["step"] == "otp" and side != "future_call" and not nlu.digit_string(text) and (
+            nlu.wants_callback(text) or nlu.wants_slower(text))
+        if (not dictating and s["step"] != "otp") or code_step_request:
+            if side == "future_call" and not self._is_answer(text, side) and s["step"] != "otp":
                 return self._digress(side, cut)
             if nlu.wants_callback(text):
                 s["callback"] = True

@@ -12,6 +12,7 @@ Each box becomes {"n": 5, "label": "Gender", "section": "PERSONAL DETAILS",
 """
 
 import io
+import math
 import re
 
 MAX_PDF_BYTES = 5 * 1024 * 1024
@@ -113,10 +114,17 @@ def clean_fields(fields, langs) -> list[dict]:
         if isinstance(f.get("box"), dict):   # where the box sits on the uploaded PDF (page, x, y, w, h in %)
             b = f["box"]
             try:
-                box["box"] = {"page": max(1, min(MAX_PAGES, int(b.get("page", 1)))),
-                              **{k: round(max(0.0, min(100.0, float(b[k]))), 2) for k in ("x", "y", "w", "h")}}
-            except (KeyError, TypeError, ValueError):
+                page = int(b.get("page", 1))
+                x, y, w, h = (float(b[k]) for k in ("x", "y", "w", "h"))
+            except (KeyError, TypeError, ValueError, OverflowError):
                 raise FormError(f"Box {i}: bad position on the page")
+            if not all(math.isfinite(v) for v in (x, y, w, h)):
+                raise FormError(f"Box {i}: bad position on the page")
+            x, y = max(0.0, min(99.5, x)), max(0.0, min(99.5, y))
+            w, h = min(100.0 - x, w), min(100.0 - y, h)
+            if w < 0.5 or h < 0.5:
+                raise FormError(f"Box {i}: the box is too small; draw it over the space to fill in")
+            box["box"] = {"page": max(1, min(MAX_PAGES, page)), "x": round(x, 2), "y": round(y, 2), "w": round(w, 2), "h": round(h, 2)}
         out.append(box)
     return out
 

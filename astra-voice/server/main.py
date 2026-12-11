@@ -9,11 +9,13 @@ import os
 import re
 import secrets
 import threading
+import weakref
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Request, Response, UploadFile
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
@@ -24,7 +26,7 @@ from . import (anchors, audit, dialogue, form_agent, forms, jobs, llm, locality,
                telephony, workflows)
 from .db import _id as _new_id
 from .db import (GUEST_ID, Call, Callback, Customer, Form as FormDoc, SessionLocal, guest, SmsLog, StaffEvent, Turn, User,
-                 Workflow, WorkflowCard, init_db, log_event, reset)
+                 RevokedSession, Workflow, WorkflowCard, init_db, log_event, reset)
 from .prompts import LANG_NAMES, LANGS, REVIEW, SPEECH_LOCALES, join, review_sheet
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -129,6 +131,43 @@ async def lifespan(_app: FastAPI):
 
 app = FastAPI(title="Astra Voice", version="2.0.0", lifespan=lifespan)
 
+# Every page and API answer carries these. The app loads nothing from other sites, so the policy is strict:
+# no inline or third-party scripts, no framing (clickjacking), no plugins; the microphone only for this site.
+SECURITY_HEADERS = {
+    "Content-Security-Policy": ("default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+                                "img-src 'self' data: blob:; media-src 'self' data: blob:; font-src 'self' data:; "
+                                "connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; "
+                                "frame-ancestors 'none'"),
+    "X-Content-Type-Options": "nosniff",
+    "X-Frame-Options": "DENY",
+    "Referrer-Policy": "same-origin",
+    "Permissions-Policy": "microphone=(self), camera=(), geolocation=(), payment=()",
+    "Cross-Origin-Opener-Policy": "same-origin",
+}
+
+
+@app.exception_handler(RequestValidationError)
+async def bad_request_body(request: Request, exc: RequestValidationError):
+    """FastAPI's default echoes the whole rejected body back; a hostile body (nested thousands deep, megabytes long)
+    then crashes the error page itself, and the echo reflects attacker data. Answer with where and what, never the input."""
+    parts = []
+    for e in exc.errors()[:5]:
+        where = ".".join(str(x) for x in e.get("loc", ()) if x != "body")[:60]
+        parts.append(f"{where}: {str(e.get('msg', 'invalid'))[:120]}" if where else str(e.get("msg", "invalid"))[:120])
+    return JSONResponse({"detail": "; ".join(parts) or "The request was not valid"}, status_code=422)
+
+
+@app.middleware("http")
+async def security_headers(request: Request, call_next):
+    response = await call_next(request)
+    for k, v in SECURITY_HEADERS.items():
+        response.headers.setdefault(k, v)
+    if request.url.scheme == "https" or request.headers.get("x-forwarded-proto") == "https":
+        response.headers.setdefault("Strict-Transport-Security", "max-age=31536000")
+    if request.url.path.startswith("/api/"):
+        response.headers.setdefault("Cache-Control", "no-store")   # records and personal data are never cached
+    return response
+
 
 def get_db():
     db = SessionLocal()
@@ -152,6 +191,8 @@ def current_staff(request: Request, db: Session = Depends(get_db)) -> Staff:
     user = db.get(User, body["u"])
     if not user or not user.active or user.session_version != body.get("v"):
         raise HTTPException(401, "Session expired, please log in again")
+    if body.get("n") and db.get(RevokedSession, body["n"]):
+        raise HTTPException(401, "You logged out of this session, please log in again")
     # Cookies are SameSite=Strict; state-changing requests must also carry a custom header,
     # which a cross-site form or image cannot send (CSRF defence in depth).
     if request.method not in ("GET", "HEAD", "OPTIONS") and request.headers.get("x-astra") != "1":
@@ -213,7 +254,14 @@ def login(body: LoginIn, request: Request, response: Response, db: Session = Dep
 
 
 @app.post("/api/auth/logout")
-def logout(response: Response):
+def logout(request: Request, response: Response, db: Session = Depends(get_db)):
+    """Ends this session on the server too, so a copied cookie stops working at once."""
+    body = security.read_session(request.cookies.get(COOKIE, ""))
+    if body and body.get("n") and not db.get(RevokedSession, body["n"]):
+        now = datetime.now(timezone.utc)
+        db.query(RevokedSession).filter(RevokedSession.expires_at < now).delete(synchronize_session=False)
+        db.add(RevokedSession(nonce=body["n"], expires_at=datetime.fromtimestamp(body["exp"], timezone.utc)))
+        db.commit()
     response.delete_cookie(COOKIE, path="/")
     return {"ok": True}
 
@@ -394,9 +442,11 @@ def _parse_dob(value: str) -> str | None:
             a, b, c = m.groups()
             y, mo, d = (a, b, c) if order == "ymd" else (c, b, a)
             try:
-                return datetime(int(y), int(mo), int(d)).strftime("%Y-%m-%d")
+                born = datetime(int(y), int(mo), int(d))
             except ValueError:
                 return None
+            # a customer is born after 1900 and is not from the future
+            return born.strftime("%Y-%m-%d") if 1900 <= born.year and born <= datetime.now() else None
     return None
 
 
@@ -797,12 +847,27 @@ def _process_turn(db: Session, call: Call, text: str, confidence: float | None, 
     return utt, note
 
 
+_CALL_LOCKS: "weakref.WeakValueDictionary[str, threading.Lock]" = weakref.WeakValueDictionary()
+_CALL_LOCKS_GUARD = threading.Lock()
+
+
+def _call_lock(call_id: str) -> threading.Lock:
+    """One turn at a time per call. A double-click or a retried webhook would otherwise read the same state twice
+    and write two audit lines with the same sequence number, breaking the record's hash chain."""
+    with _CALL_LOCKS_GUARD:
+        lock = _CALL_LOCKS.get(call_id)
+        if lock is None:
+            lock = _CALL_LOCKS[call_id] = threading.Lock()
+        return lock
+
+
 @app.post("/api/calls/{call_id}/turn")
 def call_turn(call_id: str, body: TurnIn, staff: Staff = Depends(require("calls")), db: Session = Depends(get_db)):
-    call = _get_call(db, call_id)
-    utt, note = _process_turn(db, call, body.text, body.confidence, body.silence, body.interrupted_at)
-    db.commit()
-    return _reply(call, utt, note)
+    with _call_lock(call_id):
+        call = _get_call(db, call_id)
+        utt, note = _process_turn(db, call, body.text, body.confidence, body.silence, body.interrupted_at)
+        db.commit()
+        return _reply(call, utt, note)
 
 
 def _hangup(db: Session, call: Call, reason: str = "Call ended before completion; retry later") -> None:
@@ -819,15 +884,17 @@ def _hangup(db: Session, call: Call, reason: str = "Call ended before completion
 
 @app.post("/api/calls/{call_id}/hangup")
 def hangup(call_id: str, staff: Staff = Depends(require("calls")), db: Session = Depends(get_db)):
-    call = _get_call(db, call_id)
-    _hangup(db, call)
-    db.commit()
-    return {"status": call.status}
+    with _call_lock(call_id):
+        call = _get_call(db, call_id)
+        _hangup(db, call)
+        db.commit()
+        return {"status": call.status}
 
 
 @app.get("/api/calls/{call_id}/sms")
 def call_sms(call_id: str, staff: Staff = Depends(require("calls")), db: Session = Depends(get_db)):
     """Demo only: the SMS 'received' by the customer's phone, shown in the call simulator."""
+    _get_call(db, call_id)   # 404 for a call that does not exist
     if sms.provider() != "demo":
         return []
     return [{"to": m.to_masked, "body": m.body, "at": _iso(m.at), "status": m.status}
@@ -1042,8 +1109,16 @@ def get_metrics(staff: Staff = Depends(require("metrics")), db: Session = Depend
 def list_callbacks(staff: Staff = Depends(require("customers")), db: Session = Depends(get_db)):
     return [{"id": cb.id, "customer_id": cb.customer_id, "customer": cb.customer.name, "language": cb.customer.language,
              "due_at": _iso(cb.due_at), "source": cb.source, "status": cb.status, "attempts": cb.attempts,
-             "last_error": cb.last_error, "call_id": cb.call_id}
+             "last_error": cb.last_error, "call_id": cb.call_id, "flow": cb.flow or "kyc",
+             "workflow": _wf_name(db, cb.flow)}
             for cb in db.query(Callback).order_by(Callback.due_at).all()]
+
+
+def _wf_name(db: Session, flow: str | None) -> str | None:
+    if not (flow or "").startswith(workflows.FLOW_PREFIX):
+        return None
+    wf = db.get(Workflow, flow[len(workflows.FLOW_PREFIX):])
+    return wf.name if wf else "(deleted workflow)"
 
 
 @app.post("/api/callbacks/{cb_id}/cancel")
@@ -1170,27 +1245,33 @@ async def tel_inbound(kind: str, request: Request, key: str = "", db: Session = 
 async def tel_turn(kind: str, request: Request, call_id: str, t: str = "", db: Session = Depends(get_db)):
     form = await _form(request)
     _check_webhook(kind, call_id, t, request, form)
-    call = _get_call(db, call_id)
-    if call.state.get("ended"):
-        return Response(telephony.response_xml(kind, "", call.state["lang"], call.id, True), media_type="application/xml")
     text, conf = telephony.parse_speech(kind, form)
+
+    def turn() -> str:
+        with _call_lock(call_id):
+            call = _get_call(db, call_id)
+            if call.state.get("ended"):
+                return telephony.response_xml(kind, "", call.state["lang"], call.id, True)
+            utt, _ = _process_turn(db, call, text, conf, not text)
+            db.commit()
+            s = call.state
+            return telephony.response_xml(kind, utt["text"], s["lang"], call.id, s["ended"], bool(s.get("slow")),
+                                          wait=telephony.WRITING_TIMEOUT if s.get("cur") else 0)
     # the conversation model may take a few seconds: keep the event loop free
-    utt, _ = await asyncio.to_thread(_process_turn, db, call, text, conf, not text)
-    db.commit()
-    s = call.state
-    return Response(telephony.response_xml(kind, utt["text"], s["lang"], call.id, s["ended"], bool(s.get("slow")),
-                                           wait=telephony.WRITING_TIMEOUT if s.get("cur") else 0),
-                    media_type="application/xml")
+    return Response(await asyncio.to_thread(turn), media_type="application/xml")
 
 
 @app.post("/api/telephony/{kind}/status")
 async def tel_status(kind: str, request: Request, call_id: str, t: str = "", db: Session = Depends(get_db)):
     form = await _form(request)
     _check_webhook(kind, call_id, t, request, form)
-    call = _get_call(db, call_id)
-    reason = form.get("CallStatus") or form.get("HangupCause") or form.get("Status") or "hangup"
-    _hangup(db, call, f"Phone call ended by network/customer ({reason}); retry later")
-    db.commit()
+    reason = str(form.get("CallStatus") or form.get("HangupCause") or form.get("Status") or "hangup")[:40]
+
+    def end() -> None:
+        with _call_lock(call_id):
+            _hangup(db, _get_call(db, call_id), f"Phone call ended by network/customer ({reason}); retry later")
+            db.commit()
+    await asyncio.to_thread(end)
     return {"ok": True}
 
 
@@ -1217,6 +1298,7 @@ async def missed_call(request: Request, key: str = "", db: Session = Depends(get
     if cust:
         wf = _armed("trigger.missed_call", db)
         cb = jobs.schedule_callback(db, cust, "missed_call", flow=workflows.FLOW_PREFIX + wf.id if wf else "kyc")
+        db.flush()   # so the audit line carries the callback's id
         log_event(db, "telephony", "missed_call.matched", cust.id, f"callback {cb.id if cb else 'limit reached'}")
     else:
         log_event(db, "telephony", "missed_call.unknown_number", None, security.mask_phone(caller))
@@ -1376,7 +1458,7 @@ def create_card(body: CardIn, staff: Staff = Depends(require("admin")), db: Sess
     if db.query(WorkflowCard).count() >= 500:
         raise HTTPException(400, "Too many cards: delete some first")
     card = WorkflowCard(name=body.name.strip(), sector=sector, kind=body.kind,
-                        payload_json=json.dumps(payload, ensure_ascii=False), created_by=staff.username)
+                        payload_json=_graph_json(payload), created_by=staff.username)
     db.add(card)
     db.flush()
     log_event(db, staff.username, "workflow.card.create", card.id, f"{card.kind}: {card.name} ({sector})")
@@ -1400,6 +1482,27 @@ def list_workflows(staff: Staff = Depends(require("customers")), db: Session = D
     return [_workflow_out(db, wf) for wf in db.query(Workflow).order_by(Workflow.updated_at.desc()).all()]
 
 
+def _too_deep(value, limit: int = 12) -> bool:
+    """True when JSON nests deeper than any real workflow does (a graph is ~5 levels). Walked without recursion."""
+    stack = [(value, 1)]
+    while stack:
+        v, d = stack.pop()
+        if isinstance(v, (dict, list)):
+            if d > limit:
+                return True
+            stack.extend((x, d + 1) for x in (v.values() if isinstance(v, dict) else v))
+    return False
+
+
+def _graph_json(graph) -> str:
+    if _too_deep(graph):
+        raise HTTPException(400, "This workflow is not valid")
+    try:
+        return json.dumps(graph, ensure_ascii=False, allow_nan=False)
+    except (RecursionError, ValueError):   # NaN / Infinity positions
+        raise HTTPException(400, "This workflow is not valid")
+
+
 @app.post("/api/workflows")
 def create_workflow(body: WorkflowIn, staff: Staff = Depends(require("admin")), db: Session = Depends(get_db)):
     if body.template and body.template.startswith("card:"):   # a company's own flow card
@@ -1413,7 +1516,8 @@ def create_workflow(body: WorkflowIn, staff: Staff = Depends(require("admin")), 
         graph = json.loads(json.dumps(workflows.TEMPLATES[body.template]["graph"]))
     else:
         graph = {"nodes": [{"id": "t1", "type": "trigger.manual", "x": 60, "y": 120, "config": {}}], "edges": []}
-    wf = Workflow(name=body.name.strip(), description=body.description.strip(), graph_json=json.dumps(graph, ensure_ascii=False),
+    graph_json = _graph_json(graph)
+    wf = Workflow(name=body.name.strip(), description=body.description.strip(), graph_json=graph_json,
                   created_by=staff.username, updated_by=staff.username)
     db.add(wf)
     db.flush()
@@ -1431,7 +1535,7 @@ def get_workflow(wf_id: str, staff: Staff = Depends(require("customers")), db: S
 def save_workflow(wf_id: str, body: WorkflowIn, staff: Staff = Depends(require("admin")), db: Session = Depends(get_db)):
     wf = _get_workflow(db, wf_id)
     graph = body.graph if body.graph is not None else wf.graph
-    raw = json.dumps(graph, ensure_ascii=False)
+    raw = _graph_json(graph)
     if len(raw.encode()) > MAX_GRAPH_BYTES:
         raise HTTPException(413, "This workflow is too large")
     if bad := workflows.structural_error(graph):
