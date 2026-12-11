@@ -114,6 +114,8 @@ async function portBusy(port) {
 ensureVenv();
 const env = loadDotEnv();
 
+// Tests and benchmarks never call a paid/rate-limited conversation model (free tiers allow a few calls a minute).
+if (has("--test") || has("--benchmark")) env.ASTRA_LLM = "off";
 if (has("--test")) process.exit(run(PY, ["-m", "pytest", "-q"], { cwd: APP, env }) ? 0 : 1);
 if (has("--benchmark")) process.exit(run(PY, ["tools/benchmark_nlu.py"], { cwd: APP, env }) ? 0 : 1);
 

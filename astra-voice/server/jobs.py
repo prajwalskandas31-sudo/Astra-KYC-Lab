@@ -54,16 +54,17 @@ def in_window(dt: datetime) -> datetime:
     return local.astimezone(timezone.utc)
 
 
-def schedule_callback(db: Session, customer: Customer, source: str, now: datetime | None = None) -> Callback | None:
+def schedule_callback(db: Session, customer: Customer, source: str, now: datetime | None = None,
+                      flow: str = "kyc") -> Callback | None:
     """Create (or reuse) a pending callback. Returns None when the attempt limit is reached."""
     now = now or datetime.now(timezone.utc)
-    pending = next((c for c in customer.callbacks if c.status == "scheduled"), None)
+    pending = next((c for c in customer.callbacks if c.status == "scheduled" and (c.flow or "kyc") == flow), None)
     if pending:
         return pending
     recent = [c for c in customer.callbacks if c.source == source and c.status in ("done", "failed")]
     if source != "missed_call" and len(recent) >= MAX_CALLBACK_ATTEMPTS:
         return None
-    cb = Callback(customer=customer, source=source,
+    cb = Callback(customer=customer, source=source, flow=flow,
                   due_at=in_window(now + timedelta(minutes=DELAYS_MIN.get(source, 60))))
     db.add(cb)
     return cb
@@ -74,6 +75,7 @@ def crm_payload(call: Call, record_url: str) -> dict:
     s = call.state
     return {
         "event": "astra.call.ended",
+        "flow": call.flow or "kyc",
         "call_id": call.id,
         "customer_id": call.customer_id,
         "status": call.status,
@@ -147,7 +149,8 @@ def dial_due_callbacks(start_call) -> int:
         for cb in due:
             cb.attempts += 1
             cb.status = "dialing"
-            call = start_call(db, cb.customer, telephony.provider(), "callback-worker")
+            extra = {"flow": "form"} if cb.flow == "form" else {}
+            call = start_call(db, cb.customer, telephony.provider(), "callback-worker", **extra)
             ok, ref = telephony.place_call(cb.customer.phone, call.id)
             call.channel_ref = ref if ok else None
             cb.call_id = call.id

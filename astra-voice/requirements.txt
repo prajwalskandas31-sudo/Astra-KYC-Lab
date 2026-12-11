@@ -4,3 +4,5 @@ sqlalchemy==2.0.40
 python-multipart==0.0.20
 httpx==0.28.1
 cryptography==44.0.2
+anthropic>=2.18.0
+pypdf==5.4.0

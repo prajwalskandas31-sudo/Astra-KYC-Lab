@@ -12,7 +12,9 @@ import os
 
 import httpx
 
-from .prompts import SPEECH_LOCALES
+from .prompts import SARVAM_CODES, SPEECH_LOCALES
+
+_FROM_SARVAM = {v[:2]: k for k, v in SARVAM_CODES.items()}   # "od" -> "or"
 
 SARVAM_BASE = os.getenv("SARVAM_BASE_URL", "https://api.sarvam.ai")
 SARVAM_TTS_MODEL = os.getenv("SARVAM_TTS_MODEL", "bulbul:v2")
@@ -54,7 +56,7 @@ def _headers() -> dict:
 async def sarvam_tts(text: str, lang: str, pace: float = 1.0) -> dict:
     payload = {
         "text": text[:1500],
-        "target_language_code": SPEECH_LOCALES.get(lang, "en-IN"),
+        "target_language_code": SARVAM_CODES.get(lang, "en-IN"),
         "speaker": SARVAM_TTS_SPEAKER,
         "model": SARVAM_TTS_MODEL,
         "pace": pace,   # slower speech on request (accessibility)
@@ -70,7 +72,7 @@ async def sarvam_tts(text: str, lang: str, pace: float = 1.0) -> dict:
 
 
 async def sarvam_stt(audio: bytes, filename: str, content_type: str, lang: str | None) -> dict:
-    data = {"model": SARVAM_STT_MODEL, "language_code": SPEECH_LOCALES.get(lang or "", "unknown")}
+    data = {"model": SARVAM_STT_MODEL, "language_code": SARVAM_CODES.get(lang or "", "unknown")}
     files = {"file": (filename or "speech.webm", audio, content_type or "audio/webm")}
     async with httpx.AsyncClient(timeout=30) as client:
         r = await client.post(f"{SARVAM_BASE}/speech-to-text", data=data, files=files, headers=_headers())
@@ -78,7 +80,7 @@ async def sarvam_stt(audio: bytes, filename: str, content_type: str, lang: str |
         raise ProviderError(f"Sarvam STT failed ({r.status_code}): {r.text[:200]}")
     body = r.json()
     code = (body.get("language_code") or "")[:2]
-    return {"transcript": body.get("transcript", ""), "lang": code if code in SPEECH_LOCALES else None}
+    return {"transcript": body.get("transcript", ""), "lang": _FROM_SARVAM.get(code)}
 
 
 def b64(data: bytes) -> str:

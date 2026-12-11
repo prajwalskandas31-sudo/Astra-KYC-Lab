@@ -1,20 +1,48 @@
 import { api, esc, pill, param, loadConfig, providerBanner, staffNav, fmtTime } from "./common.js";
 import { Voice, canRecognise } from "./voice.js";
+import { BargeInDetector, BARGE_MODES } from "./bargein.js";
 
 const $ = (id) => document.getElementById(id);
 const STEP_GROUP = {
   consent: "consent", helper_check: "consent", dob: "identity", pan: "identity", otp: "identity",
   confirm_name: "name", capture_name: "name", confirm_address: "address", capture_address: "address",
-  ended: "done",
+  menu: "menu", form_select: "form", form_fill: "fill", ended: "done",
 };
-const ORDER = ["consent", "identity", "name", "address", "done"];
-const LANG_NAME = { kn: "Kannada", hi: "Hindi", en: "English", ta: "Tamil", te: "Telugu" };
+const KYC_ORDER = ["consent", "identity", "name", "address", "done"];
+let ORDER = param("flow") === "form" ? ["menu", "form", "fill", "done"] : KYC_ORDER;
+// Yes/no questions: a short pause means the customer has finished.
+const QUICK_STEPS = new Set(["form_select", "consent", "helper_check", "confirm_name", "confirm_address", "confirm_correction"]);
+// What a person says while thinking about a reply. Spoken only when the server takes
+// longer than FILLER_AFTER_MS (in practice: a conversation-model turn), so Astra is never
+// silent for long. Needs the same native-speaker review as the other lines.
+const FILLER_AFTER_MS = 900;
+const FILLER = {
+  en: { text: "Hmm, okay…", roman: "Hmm, okay…" },
+  hi: { text: "हम्म, अच्छा…", roman: "Hmm, achha…" },
+  kn: { text: "ಹ್ಮ್, ಸರಿ…", roman: "Hmm, sari…" },
+  ta: { text: "ம்ம், சரி…", roman: "Mm, sari…" },
+  te: { text: "అలాగా, సరే…", roman: "Alaaga, sare…" },
+  mr: { text: "हं, बरं…", roman: "Hm, bara…" },
+  bn: { text: "হুম, আচ্ছা…", roman: "Hum, achchha…" },
+  gu: { text: "હમ્મ, બરાબર…", roman: "Hmm, barabar…" },
+  ml: { text: "ഉം, ശരി…", roman: "Um, shari…" },
+  pa: { text: "ਹਮ, ਅੱਛਾ…", roman: "Hm, achha…" },
+  or: { text: "ହଁ, ଆଚ୍ଛା…", roman: "Han, achha…" },
+};
+const LANG_NAME = { kn: "Kannada", hi: "Hindi", en: "English", ta: "Tamil", te: "Telugu",
+                    mr: "Marathi", bn: "Bengali", gu: "Gujarati", ml: "Malayalam", pa: "Punjabi", or: "Odia" };
 const TRY = {
   kn: ["ಹೌದು", "ಇಲ್ಲ, 21 MG Road, Hubli", "ಮನುಷ್ಯರ ಜೊತೆ ಮಾತಾಡಬೇಕು", "Hindi mein baat karo"],
   hi: ["हाँ जी", "नहीं, मेरा पता 21 MG Road है", "किसी इंसान से बात कराइए", "ಕನ್ನಡದಲ್ಲಿ ಮಾತಾಡಿ"],
   en: ["Yes", "No, it's 21 MG Road, Hubli", "Talk to a person", "Speak in Kannada"],
   ta: ["ஆமாம்", "இல்லை, 21 MG Road, Chennai", "ஒரு மனிதரிடம் பேச வேண்டும்", "English please"],
   te: ["అవును", "కాదు, 21 MG Road, Hyderabad", "మనిషితో మాట్లాడాలి", "English please"],
+  mr: ["होय", "नाही, माझा पत्ता 21 MG Road, Pune आहे", "माणसाशी बोलायचे आहे", "Hindi mein baat karo"],
+  bn: ["হ্যাঁ", "না, আমার ঠিকানা 21 MG Road, Kolkata", "একজন মানুষের সাথে কথা বলতে চাই", "English please"],
+  gu: ["હા", "ના, મારું સરનામું 21 MG Road, Ahmedabad છે", "કોઈ માણસ સાથે વાત કરવી છે", "Hindi mein baat karo"],
+  ml: ["അതെ", "അല്ല, എന്റെ വിലാസം 21 MG Road, Kochi ആണ്", "ഒരു ജീവനക്കാരനോട് സംസാരിക്കണം", "English please"],
+  pa: ["ਹਾਂ ਜੀ", "ਨਹੀਂ, ਮੇਰਾ ਪਤਾ 21 MG Road, Ludhiana ਹੈ", "ਕਿਸੇ ਬੰਦੇ ਨਾਲ ਗੱਲ ਕਰਾਓ", "Hindi mein baat karo"],
+  or: ["ହଁ", "ନା, ମୋ ଠିକଣା 21 MG Road, Bhubaneswar", "ଜଣେ କର୍ମଚାରୀଙ୍କ ସହ କଥା ହେବି", "English please"],
 };
 const MORE = {
   kn: ["ನಿಲ್ಲಿಸಿ", "ಆಮೇಲೆ ಕರೆ ಮಾಡಿ", "ನಿಧಾನವಾಗಿ ಹೇಳಿ", "ಹೌದು, ನನ್ನ ಮಗ"],
@@ -22,10 +50,93 @@ const MORE = {
   en: ["Stop", "Call me later", "Please speak slowly", "Yes, my son is helping"],
   ta: ["நிறுத்துங்கள்", "பிறகு அழையுங்கள்", "மெதுவாக பேசுங்கள்", "ஆமாம், என் மகன்"],
   te: ["ఆపండి", "తర్వాత కాల్ చేయండి", "నెమ్మదిగా మాట్లాడండి", "అవును, నా కొడుకు"],
+  mr: ["कॉल बंद करा", "नंतर कॉल करा", "हळू बोला", "होय, माझा मुलगा"],
+  bn: ["কল বন্ধ করুন", "পরে ফোন করুন", "আস্তে বলুন", "হ্যাঁ, আমার ছেলে"],
+  gu: ["બંધ કરો", "પછી કૉલ કરો", "ધીમે બોલો", "હા, મારો દીકરો"],
+  ml: ["നിർത്തൂ", "പിന്നെ വിളിക്കൂ", "പതുക്കെ പറയൂ", "അതെ, എന്റെ മകൻ"],
+  pa: ["ਕਾਲ ਬੰਦ ਕਰੋ", "ਬਾਅਦ ਵਿੱਚ ਕਾਲ ਕਰੋ", "ਹੌਲੀ ਬੋਲੋ", "ਹਾਂ, ਮੇਰਾ ਪੁੱਤ"],
+  or: ["ବନ୍ଦ କରନ୍ତୁ", "ପରେ କଲ୍ କରନ୍ତୁ", "ଧୀରେ କୁହନ୍ତୁ", "ହଁ, ମୋ ପୁଅ"],
 };
 
-let customer = null, cfg = null, voice = null, callId = null;
+// ------------------------------------------------------------------ the customer calls us (?flow=form): form help or KYC
+let FORM_MODE = param("flow") === "form";
+const FORM_LANGS = ["en", "hi", "kn", "ta", "te"];
+const FORM_TRY = {
+  en: ["I need help", "Option 1 (form) or Option 2 (KYC)", "Form A", "Start", "Number 18", "Where do I sign?", "Next", "I don't have email", "Give me an example", "Number 9, then say 5000"],
+  hi: ["मुझे मदद चाहिए", "विकल्प एक", "फॉर्म ए", "शुरू", "नंबर अठारह", "हस्ताक्षर कहाँ करना है?", "आगे", "ईमेल नहीं है", "उदाहरण बताइए", "समझ नहीं आया"],
+  kn: ["ನನಗೆ ಸಹಾಯ ಬೇಕು", "ಆಯ್ಕೆ ಒಂದು", "ಫಾರ್ಮ್ ಎ", "ಶುರು", "ಸಂಖ್ಯೆ ಹದಿನೆಂಟು", "ಸಹಿ ಎಲ್ಲಿ?", "ಮುಂದೆ", "ಇಮೇಲ್ ಇಲ್ಲ", "ಉದಾಹರಣೆ ಹೇಳಿ", "ಅರ್ಥ ಆಗಲಿಲ್ಲ"],
+  ta: ["எனக்கு உதவி வேண்டும்", "விருப்பம் ஒன்று", "படிவம் ஏ", "ஆரம்பி", "எண் ஐந்து", "கையெழுத்து எங்கே?", "அடுத்து", "மின்னஞ்சல் இல்லை", "உதாரணம் சொல்லுங்கள்"],
+  te: ["నాకు సహాయం కావాలి", "ఆప్షన్ ఒకటి", "ఫారం ఎ", "మొదలు", "నంబర్ ఐదు", "సంతకం ఎక్కడ?", "తర్వాత", "ఈమెయిల్ లేదు", "ఉదాహరణ చెప్పండి"],
+};
+let forms = [];
+let kycSteps = "";
+
+function renderForm(p) {
+  if (!p) return;
+  $("formCard").hidden = false;
+  const form = forms.find((f) => f.id === p.form_id);
+  if (!form) {
+    $("formBoxes").innerHTML = `<p class="sub">Option 1: Astra asks which form the customer has: ${forms.map((f) => esc(f.code ? `Form ${f.code}` : f.title)).join(", ")}.</p>`;
+    return;
+  }
+  $("formTitle").textContent = `${form.code ? `Form ${form.code}: ` : ""}${form.title}`;
+  $("formPdf").hidden = false;
+  $("formPdf").href = `/api/forms/${encodeURIComponent(form.id)}/pdf`;
+  $("formBoxes").innerHTML = form.fields.map((f) => {
+    const state = f.n === p.cur ? "now" : p.skipped.includes(f.n) ? "skipped" : p.explained.includes(f.n) ? "done" : "";
+    return `<div class="form-box ${state}"><span class="n">${f.n}</span><span>${esc(f.label)}${f.options.length ? `<small>${f.options.map((o) => `(${esc(o.letter)}) ${esc(o.label)}`).join(" ")}</small>` : ""}</span>${state === "skipped" ? "<em>left blank</em>" : state === "done" ? "<em>✓</em>" : ""}</div>`;
+  }).join("");
+  // Scroll only the list, never the page.
+  const now = $("formBoxes").querySelector(".now");
+  if (now) $("formBoxes").scrollTop = now.offsetTop - $("formBoxes").clientHeight / 2;
+}
+
+// Option 2: a pop-up starts the KYC call. Resolves true on "Start KYC call", false on "Hang up".
+function confirmKyc() {
+  const popup = $("kycPopup");
+  $("kycPopupWho").textContent = customer.name;
+  setOrb("", "The customer chose KYC. Start the KYC call?");
+  return new Promise((resolve) => {
+    let chosen = false;
+    const close = (go) => { chosen = true; popup.close(); resolve(go); };
+    // Esc must not leave the call hanging; browsers force the pop-up shut on a second Esc, so reopen it.
+    popup.oncancel = (e) => e.preventDefault();
+    popup.onclose = () => { if (!chosen) popup.showModal(); };
+    $("kycPopupStart").onclick = () => close(true);
+    $("kycPopupEnd").onclick = () => close(false);
+    popup.showModal();
+  });
+}
+
+// The same call then goes on as a KYC call.
+function switchToKyc() {
+  FORM_MODE = false;
+  ORDER = KYC_ORDER;
+  $("formCard").hidden = true;
+  $("steps").innerHTML = kycSteps;
+  $("cheatTitle").textContent = "Demo cheat sheet: record on file and things to try";
+  $("hint").textContent = "KYC call. The customer only speaks, and can interrupt, say “stop”, “call me later” or “slowly” at any time.";
+  renderCheat();
+}
+
+async function initFormMode() {
+  kycSteps = $("steps").innerHTML;
+  document.querySelector("header .sub").textContent = "The customer calls Astra (simulated)";
+  document.querySelectorAll("#lang option").forEach((o) => { if (o.value !== "auto" && !FORM_LANGS.includes(o.value)) o.remove(); });
+  $("steps").innerHTML = ["1 · Form or KYC?", "2 · Which form", "3 · Box by box", "4 · Close"]
+    .map((t, i) => `<span data-s="${["menu", "form", "fill", "done"][i]}">${t}</span>`).join("");
+  $("hint").textContent = "The customer holds the paper form and writes on it. They say a box number, the name of a box, or “next”. Astra never asks for the answers.";
+  $("cheatTitle").textContent = "Demo cheat sheet: things to say";
+  forms = await api("/forms");
+  renderForm({ form_id: null });
+  if (!forms.length) {
+    banner('No form uploaded yet. An admin uploads the PDFs on the <a href="/forms.html">Forms page</a>.', "warn", "noforms");
+  }
+}
+
+let customer = null, cfg = null, voice = null, callId = null, detector = null;
 let active = false, ended = false, typedOnly = false, typedResolve = null;
+let pendingTyped = null; // answer typed while Astra was still talking (typed barge-in)
 let startedAt = 0, tick = 0;
 const notified = new Set();
 
@@ -59,9 +170,26 @@ function addBubble(who, html) {
   return div;
 }
 
-function agentBubble({ say, lang }) {
+function agentBubble({ say, lang, digression }) {
   const showEn = lang !== "en" && say.en && say.en !== say.text;
-  addBubble("agent", `<div class="meta">Astra · ${esc(LANG_NAME[lang] || lang)}</div><div>${esc(say.text)}</div>${showEn ? `<div class="en">EN: ${esc(say.en)}</div>` : ""}`);
+  const clauses = say.clauses && say.clauses.length ? say.clauses : [say];
+  const body = clauses.map((c, i) => `<span class="said" data-i="${i}">${esc(c.text)}</span>`).join(" ");
+  const tag = digression ? " · <span class=\"kind-tag\">side conversation</span>" : "";
+  return addBubble("agent", `<div class="meta">Astra · ${esc(LANG_NAME[lang] || lang)}${tag}</div><div>${body}</div>${showEn ? `<div class="en">EN: ${esc(say.en)}</div>` : ""}`);
+}
+
+// The customer talked over Astra at clause `at`: show what they never heard.
+function markCut(bubble, at) {
+  bubble.classList.add("cut");
+  bubble.querySelectorAll("span[data-i]").forEach((el) => {
+    const i = Number(el.dataset.i);
+    if (i > at) el.className = "unsaid";
+    if (i === at) el.insertAdjacentHTML("afterend", ` <span class="cut-mark">✋ interrupted</span>`);
+  });
+}
+
+function bargeEnabled() {
+  return detector?.ready && detector.mode !== "off";
 }
 
 function warnIfNoNativeVoice(lang) {
@@ -93,16 +221,17 @@ const MIC_HELP = {
   "service-not-allowed": "The browser blocked its speech service. Use Chrome or Edge on http://localhost:3000, or type answers below.",
 };
 
-async function getAnswer(reply) {
+async function getAnswer(reply, afterBargeIn = false) {
   $("interim").textContent = "";
   const typed = typedAnswer();
   if (typedOnly) {
     setOrb("listening", "Waiting for the typed answer…");
     return typed;
   }
-  setOrb("listening", "Listening… speak now");
+  setOrb("listening", afterBargeIn ? "Astra stopped. Go ahead, I'm listening…" : reply.form?.cur ? "Customer is writing… listening" : "Listening… speak now");
   const typedWins = typed.then((r) => { voice.cancelListening(); return r; });
-  const spoken = voice.listen(reply.lang, reply.locale, (t) => { $("interim").textContent = t; })
+  const opts = { quick: QUICK_STEPS.has(reply.step) && !reply.digression, afterBargeIn, writing: Boolean(reply.form?.cur) };
+  const spoken = voice.listen(reply.lang, reply.locale, (t) => { $("interim").textContent = t; }, opts)
     .catch((err) => {
       banner(MIC_HELP[err.message] || `Speech recognition error (${esc(err.message)}). Type the customer's answers below.`, "bad", "mic");
       typedOnly = true;
@@ -115,34 +244,65 @@ async function getAnswer(reply) {
 }
 
 async function runCall(reply) {
-  let group = "consent";
+  let group = ORDER[0];
+  if (reply.lang_source) banner(`🌐 ${esc(reply.lang_source)}. The customer can switch by saying a language's name.`, "info", "lang-auto");
   while (!ended) {
-    agentBubble(reply);
+    if (FORM_MODE && !reply.form) {
+      if (!(await confirmKyc())) return hangUp();
+      switchToKyc();
+      group = "consent";
+    }
+    const bubbleA = agentBubble(reply);
     voice.slow = Boolean(reply.slow);
     group = setStep(reply.step, group);
+    renderForm(reply.form);
     if (reply.step === "otp") showSms();
     warnIfNoNativeVoice(reply.lang);
-    setOrb("speaking", "Astra is speaking…");
-    await voice.speak(reply.say, reply.lang);
+    if (reply.barge_in === false && detector && detector.mode !== "off") {
+      detector.mode = "off";
+      banner("Background noise kept interrupting Astra, so interruptions are switched off for the rest of this call. The customer can still answer after each question.", "info", "barge-off");
+    }
+    setOrb("speaking", reply.digression ? "Astra is speaking (side conversation)…" : bargeEnabled() ? "Astra is speaking… (the customer can interrupt)" : "Astra is speaking…");
+    if (bargeEnabled() && !reply.ended) detector.arm();
+    const spoken = await voice.speak(reply.say, reply.lang);
+    detector?.disarm();
     if (ended) return;
     if (reply.ended) return finishCall(reply.status);
+    if (spoken.interrupted) markCut(bubbleA, spoken.at);
 
-    const ans = await getAnswer(reply);
+    let ans;
+    if (pendingTyped) {
+      ans = pendingTyped;
+      pendingTyped = null;
+    } else {
+      ans = await getAnswer(reply, spoken.interrupted);
+    }
     if (ended) return;
     const text = (ans.text || "").trim();
     const bubble = addBubble("customer", `<div class="meta">Customer</div><div>${text ? esc(text) : "<em>(silence)</em>"}</div>`);
     setOrb("thinking", "Understanding…");
     $("interim").textContent = "";
+    const lang = reply.lang;
+    let filler = null;
+    const fillerTimer = text && !voice.captionsOnly
+      ? setTimeout(() => { filler = voice.speak(FILLER[lang] || FILLER.en, lang).catch(() => {}); }, FILLER_AFTER_MS)
+      : null;
     try {
       reply = await api(`/calls/${callId}/turn`, {
         method: "POST",
-        body: { text, confidence: ans.confidence ?? null, silence: !text },
+        body: { text, confidence: ans.confidence ?? null, silence: !text,
+                interrupted_at: spoken.interrupted ? spoken.at : null },
       });
     } catch (e) {
+      clearTimeout(fillerTimer);
       banner(`The server could not process that answer (${esc(e.message)}). The call record so far is saved.`, "bad", "server");
       return finishCall();
+    } finally {
+      clearTimeout(fillerTimer);
     }
+    if (filler) await filler; // let "hmm, okay…" finish before the reply
     if (ended) return;
+    if (reply.private) bubble.children[1].textContent = "[private number said aloud, not stored]";
     if (reply.note) bubble.insertAdjacentHTML("beforeend", `<div class="note">→ ${esc(reply.note)}</div>`);
   }
 }
@@ -151,6 +311,7 @@ function finishCall(status) {
   ended = true;
   active = false;
   clearInterval(tick);
+  detector?.stop();
   voice.stopSpeaking();
   voice.cancelListening();
   typedResolve?.({ cancelled: true });
@@ -166,6 +327,7 @@ function finishCall(status) {
 async function start() {
   $("start").disabled = true;
   $("lang").disabled = true;
+  $("barge").disabled = true;
   // Ask for the mic up front so permission problems show before the call starts.
   if (!typedOnly && navigator.mediaDevices?.getUserMedia) {
     try {
@@ -177,9 +339,15 @@ async function start() {
     }
   }
   await voice.voicesReady();
+  // Barge-in: keep the mic open while Astra speaks so the customer can interrupt her.
+  detector.mode = $("barge").value;
+  localStorage.setItem("astra.barge", detector.mode);
+  if (!typedOnly && detector.mode !== "off" && !(await detector.start())) {
+    banner("Could not keep the microphone open while Astra speaks, so the customer can't interrupt her by voice. Typing an answer while she talks still interrupts.", "warn", "barge");
+  }
   let reply;
   try {
-    reply = await api("/calls", { method: "POST", body: { customer_id: customer.id, language: $("lang").value } });
+    reply = await api("/calls", { method: "POST", body: { customer_id: customer.id, language: $("lang").value, flow: FORM_MODE ? "form" : "kyc" } });
   } catch (e) {
     banner(`Could not start the call: ${esc(e.message)}`, "bad", "start");
     $("start").disabled = $("lang").disabled = false;
@@ -208,8 +376,13 @@ async function hangUp() {
 }
 
 function renderCheat() {
-  const t = TRY[$("lang").value];
-  const m = MORE[$("lang").value];
+  if (FORM_MODE) {
+    $("cheatBody").innerHTML = `<ul style="margin:0;padding-left:18px">${(FORM_TRY[$("lang").value] || FORM_TRY.en).map((t) => `<li>“${esc(t)}”</li>`).join("")}
+      <li>Interrupt her with another number while she talks</li><li>Say an account number aloud: she refuses it and it is not stored</li><li>Stay quiet: she waits while you write</li></ul>`;
+    return;
+  }
+  const t = TRY[$("lang").value] || TRY.en;
+  const m = MORE[$("lang").value] || MORE.en;
   $("cheatBody").innerHTML = `
     <dl class="kv">
       <dt>Date of birth</dt><dd>${esc(customer.date_of_birth)}</dd>
@@ -224,11 +397,22 @@ function renderCheat() {
       <li>A correction at the address step: “${esc(t[1])}”</li>
       <li>Handoff at any time: “${esc(t[2])}”</li>
       <li>Switch language: “${esc(t[3])}”</li>
-      <li>“Can you repeat that?” repeats the question; gibberish gets a simpler question, then yes/no options</li>
-      <li>Stay silent for 6 s twice in a row: the call ends as No answer</li>
+      <li>“Can you repeat that?” repeats the question; gibberish gets a simpler question, then yes/no options, then a choice (Astra never hangs up on you)</li>
+      <li>Ask like a person would: “What details do you need?” · “Is there any fee?” · “Where did you get my number?” · “How are you?”</li>
+      <li>Say how you feel: “How many times will you call me?” · “I'm driving” · “My father passed away” (she offers another time)</li>
+      <li>End the call only when you want: “Cut the call” · “Phone rakh do” · “ಕಾಲ್ ಕಟ್ ಮಾಡಿ”</li>
+      <li>Stay silent three times in a row: “Are you still there?”, then the call ends as No answer</li>
       <li>Any time: “${esc(m[0])}” (stop) · “${esc(m[1])}” (callback) · “${esc(m[2])}” (slower)</li>
       <li>Helper question: “${esc(m[3])}” records an assisted call</li>
       <li>After the date of birth, read the 4-digit code from the <strong>Customer's phone</strong> panel</li>
+    </ul>
+    <p style="margin:10px 0 4px"><strong>Interrupt Astra (barge-in) and side conversations:</strong></p>
+    <ul style="margin:0;padding-left:18px">
+      <li>Just start talking while Astra is speaking: she stops at once and listens</li>
+      <li>“Mm-hmm” / “okay” while she talks: she carries on from the sentence she was on</li>
+      <li>A side question: “Will you call me tomorrow?” → “okay” → she asks “Shall we continue?” → “yes” → she resumes exactly where she stopped</li>
+      <li>Also try “Who are you?”, “Why are you calling?”, “How long will this take?”, “Wait, one minute”</li>
+      <li>Saying “yes” over the privacy notice doesn't count as consent: she finishes the notice first</li>
     </ul>`;
 }
 
@@ -240,6 +424,13 @@ $("skip").addEventListener("click", () => voice.stopSpeaking());
 $("typebox").addEventListener("submit", (e) => {
   e.preventDefault();
   const v = $("typed").value.trim();
+  if (v && voice?.speaking) {
+    // Typed while Astra is talking: that's a barge-in too.
+    $("typed").value = "";
+    pendingTyped = { text: v, confidence: null };
+    voice.interrupt();
+    return;
+  }
   if (!v || !typedResolve) return;
   $("typed").value = "";
   const r = typedResolve;
@@ -266,7 +457,7 @@ async function showSms() {
 async function phoneCall() {
   $("phone").disabled = true;
   try {
-    const r = await api("/calls", { method: "POST", body: { customer_id: customer.id, language: $("lang").value, channel: "phone" } });
+    const r = await api("/calls", { method: "POST", body: { customer_id: customer.id, language: $("lang").value, channel: "phone", flow: FORM_MODE ? "form" : "kyc" } });
     banner(`Dialling ${esc(customer.phone)} via ${esc(r.channel)}. The conversation runs on the phone; <a href="/record.html?id=${encodeURIComponent(r.call_id)}">open the live record</a>.`, "info", "phone");
   } catch (e) {
     banner(`Phone call failed: ${esc(e.message)}`, "bad", "phonefail");
@@ -281,6 +472,12 @@ async function phoneCall() {
   providerBanner(cfg, $("banners"));
   voice = new Voice(cfg.provider.active);
   voice.onNotice = (msg) => banner(esc(msg), "info", msg);
+  detector = new BargeInDetector();
+  detector.onBargeIn = () => {
+    if (voice.interrupt()) setOrb("listening", "Customer is talking: Astra stopped. Listening…");
+  };
+  $("barge").innerHTML = Object.entries(BARGE_MODES).map(([k, v]) => `<option value="${k}">${esc(v)}</option>`).join("");
+  $("barge").value = BARGE_MODES[localStorage.getItem("astra.barge")] ? localStorage.getItem("astra.barge") : "speaker";
   if (!window.isSecureContext) {
     banner(`The microphone only works on <strong>http://localhost:3000</strong> or HTTPS. This page is open on <code>${esc(location.origin)}</code>, so answers must be typed. Open it on localhost for voice.`, "bad", "insecure");
     typedOnly = true;
@@ -288,8 +485,11 @@ async function phoneCall() {
     banner(MIC_HELP.unsupported, "warn", "unsupported");
     typedOnly = true;
   }
+  if (FORM_MODE) await initFormMode();
   const id = param("customer");
-  try {
+  if (FORM_MODE && !id) {
+    customer = { id: "guest", name: "Walk-in caller", phone: "Not in the customer list", language: "en" };
+  } else try {
     customer = await api(`/customers/${encodeURIComponent(id || "-")}`);
   } catch {
     $("who").textContent = "Customer not found";
@@ -300,6 +500,11 @@ async function phoneCall() {
   $("who").textContent = customer.name;
   $("num").textContent = customer.phone;
   $("avatar").textContent = customer.name.split(/\s+/).map((w) => w[0]).join("").slice(0, 2).toUpperCase();
-  $("lang").value = customer.language;
+  const want = param("lang") || customer.language;
+  $("lang").value = want;
+  if (!$("lang").value) { // form help: Marathi, Gujarati, Punjabi -> Hindi, others -> English (same as the server)
+    $("lang").value = ["mr", "gu", "pa"].includes(want) ? "hi" : "en";
+  }
+  if (FORM_MODE && customer.id === "guest") { $("phone").hidden = true; $("lang").querySelector('[value="auto"]').remove(); }
   renderCheat();
 })();
