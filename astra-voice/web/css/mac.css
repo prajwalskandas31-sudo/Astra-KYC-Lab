@@ -13,6 +13,7 @@ body { font-family: var(--sys), "Noto Sans", "Noto Sans Kannada", "Noto Sans Dev
 html.immersive {
   --bg: #090a11;
   --surface: rgba(19, 20, 30, .74);
+  --surface-solid: #14151f;   /* opaque, for sticky table columns and menus */
   --surface-2: rgba(255, 255, 255, .045);
   --text: #ececf2;
   --muted: #9799ad;

@@ -1,10 +1,11 @@
 """Background work: callbacks, data retention and the CRM webhook.
 
 * Callbacks: "call me later", no answer, and missed calls create a Callback row.
-  Due times are moved into the allowed calling window (CALL_WINDOW, default
-  09:00-20:00 IST, inside TRAI's 9 am - 9 pm limit). The worker dials due
-  callbacks when telephony is configured; otherwise they wait on the staff
-  Callbacks page.
+  Staff can also queue calls to one or many customers (source "staff").
+  Due times are moved into the organisation's calling hours (hours.py: CALL_WINDOW,
+  default 09:00-18:00 IST, narrowed per organisation). The worker dials due
+  callbacks when telephony is configured, a few per round, and never outside the
+  hours: a call still waiting at the hard stop moves to the next opening.
 * Retention (DPDP): calls, transcripts and SMS logs older than RETENTION_DAYS are
   deleted daily. The audit anchor log keeps only hashes, never personal data.
 * CRM: when a call ends, a summary (no transcript) is POSTed to CRM_WEBHOOK_URL,
@@ -22,13 +23,16 @@ from datetime import datetime, time, timedelta, timezone
 import httpx
 from sqlalchemy.orm import Session
 
-from . import settings, telephony
+from . import hours, recordings, settings, telephony
 from .db import Call, Callback, Customer, SessionLocal, SmsLog, log_event
 
 log = logging.getLogger("astra.jobs")
 IST = timezone(timedelta(hours=5, minutes=30))
 
 RETENTION_DAYS = int(os.getenv("RETENTION_DAYS") or "180")
+# Calls placed per worker round (every 30 s). Phone providers limit calls per second per account; a big queue
+# drains steadily instead of ringing everyone at once.
+MAX_DIALS_PER_ROUND = int(os.getenv("MAX_DIALS_PER_ROUND") or "5")
 MAX_CALLBACK_ATTEMPTS = int(os.getenv("MAX_CALLBACK_ATTEMPTS") or "3")
 DELAYS_MIN = {
     "missed_call": int(os.getenv("MISSED_CALL_CALLBACK_MINUTES") or "1"),
@@ -38,41 +42,25 @@ DELAYS_MIN = {
 }
 
 
-def _window() -> tuple[time, time]:
-    try:
-        a, b = os.getenv("CALL_WINDOW", "09:00-20:00").split("-")
-        start, end = time.fromisoformat(a.strip()), time.fromisoformat(b.strip())
-        if start < end:
-            return start, end
-    except ValueError:
-        pass
-    log.warning("CALL_WINDOW should look like 09:00-20:00; using that")
-    return time(9, 0), time(20, 0)
-
-
-def in_window(dt: datetime) -> datetime:
-    """Move a UTC datetime into the next allowed IST calling slot."""
-    start, end = _window()
-    local = dt.astimezone(IST)
-    if local.time() < start:
-        local = local.replace(hour=start.hour, minute=start.minute, second=0, microsecond=0)
-    elif local.time() >= end:
-        local = (local + timedelta(days=1)).replace(hour=start.hour, minute=start.minute, second=0, microsecond=0)
-    return local.astimezone(timezone.utc)
+def in_window(dt: datetime, org_id: str | None = None) -> datetime:
+    """Move a UTC datetime into the next allowed calling slot of the organisation (hours.py)."""
+    return hours.next_open(dt, org_id)
 
 
 def schedule_callback(db: Session, customer: Customer, source: str, now: datetime | None = None,
-                      flow: str = "kyc", minutes: int | None = None) -> Callback | None:
+                      flow: str = "kyc", minutes: int | None = None, by: str | None = None) -> Callback | None:
     """Create (or reuse) a pending callback. Returns None when the attempt limit is reached."""
     now = now or datetime.now(timezone.utc)
     pending = next((c for c in customer.callbacks if c.status == "scheduled" and (c.flow or "kyc") == flow), None)
     if pending:
         return pending
     recent = [c for c in customer.callbacks if c.source == source and c.status in ("done", "failed")]
-    if source != "missed_call" and len(recent) >= MAX_CALLBACK_ATTEMPTS:
+    # automatic retries stop after a few tries; a missed call from the customer or staff choosing to call does not
+    if source not in ("missed_call", "staff") and len(recent) >= MAX_CALLBACK_ATTEMPTS:
         return None
-    cb = Callback(customer=customer, source=source, flow=flow,
-                  due_at=in_window(now + timedelta(minutes=DELAYS_MIN.get(source, 60) if minutes is None else minutes)))
+    due = now + timedelta(minutes=DELAYS_MIN.get(source, 60) if minutes is None else minutes)
+    cb = Callback(customer=customer, source=source, flow=flow, created_by=by,
+                  due_at=in_window(due, org_id=customer.org_id))
     db.add(cb)
     return cb
 
@@ -164,6 +152,7 @@ def purge(db: Session, days: int = RETENTION_DAYS, now: datetime | None = None, 
     n_calls = len(old_calls)
     n_turns = sum(len(c.turns) for c in old_calls)
     for c in old_calls:
+        recordings.delete(c.id)   # Astra's copy of the call audio is kept no longer than the transcript
         db.delete(c)
     n_sms = 0
     for m in db.query(SmsLog).all():
@@ -181,23 +170,37 @@ def purge(db: Session, days: int = RETENTION_DAYS, now: datetime | None = None, 
 
 
 # ------------------------------------------------------------------ worker loops
-def dial_due_callbacks(start_call) -> int:
-    """Place calls for due callbacks. `start_call(db, customer, channel, by)` -> Call."""
+def _utc(dt: datetime) -> datetime:
+    return dt.replace(tzinfo=dt.tzinfo or timezone.utc)
+
+
+def dial_due_callbacks(start_call, limit: int | None = None) -> int:
+    """Place calls for due callbacks, oldest first, at most `limit` (MAX_DIALS_PER_ROUND) this round.
+    `start_call(db, customer, channel, by)` -> Call."""
     n = 0
+    limit = MAX_DIALS_PER_ROUND if limit is None else limit
     now = datetime.now(timezone.utc)
-    with SessionLocal() as db:
-        due = [c for c in db.query(Callback).filter(Callback.status == "scheduled").all()
-               if c.due_at.replace(tzinfo=c.due_at.tzinfo or timezone.utc) <= now]
+    with settings.use_org(None), SessionLocal() as db:   # each callback switches organisation; restored afterwards
+        due = sorted((c for c in db.query(Callback).filter(Callback.status == "scheduled").all() if _utc(c.due_at) <= now),
+                     key=lambda c: _utc(c.due_at))
         for cb in due:
+            if n >= limit:
+                break
+            org = cb.customer.org_id
             # each organisation may use its own phone credentials (Secrets screen); skip those without any
-            settings.set_org(cb.customer.org_id)
+            settings.set_org(org)
             if not telephony.status()["ready"]:
+                continue
+            if not hours.can_start(now, org):
+                # hard stop: past closing time (or too close to it) the call waits for the next opening
+                cb.due_at = in_window(now + timedelta(seconds=hours.MIN_CALL_SECONDS), org_id=org)
+                db.commit()
                 continue
             cb.attempts += 1
             cb.status = "dialing"
             extra = {"flow": cb.flow} if (cb.flow or "kyc") != "kyc" else {}
             try:
-                call = start_call(db, cb.customer, telephony.provider(), "callback-worker", **extra)
+                call = start_call(db, cb.customer, telephony.provider(), cb.created_by or "callback-worker", **extra)
             except Exception as e:   # e.g. the workflow was deleted: do not block the other callbacks
                 db.rollback()
                 cb = db.get(Callback, cb.id)
@@ -213,7 +216,7 @@ def dial_due_callbacks(start_call) -> int:
             else:
                 cb.last_error = ref
                 cb.status = "failed" if cb.attempts >= MAX_CALLBACK_ATTEMPTS else "scheduled"
-                cb.due_at = in_window(now + timedelta(minutes=30))
+                cb.due_at = in_window(now + timedelta(minutes=30), org_id=org)
                 st = call.state
                 st.update(ended=True, status="No answer", step="ended", ended_reason=f"Dial failed: {ref}")
                 call.state = st

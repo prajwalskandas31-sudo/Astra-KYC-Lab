@@ -246,13 +246,14 @@ def test_a_bad_calling_window_setting_does_not_break_hang_ups(monkeypatch):
     no_crash([("hangup", c.post(f"/api/calls/{cid}/hangup"))])
 
 
-@pytest.mark.parametrize("ist_time,expect_next_day", [("20:30", True), ("23:59", True), ("00:05", False), ("08:59", False), ("12:00", False)])
-def test_callbacks_land_inside_calling_hours(ist_time, expect_next_day):
+@pytest.mark.parametrize("ist_time,expect_next_day", [("18:00", True), ("20:30", True), ("23:59", True), ("00:05", False), ("08:59", False), ("12:00", False), ("17:59", False)])
+def test_callbacks_land_inside_calling_hours(ist_time, expect_next_day, monkeypatch):
+    monkeypatch.setenv("CALL_WINDOW", "09:00-18:00")
     ist = timezone(timedelta(hours=5, minutes=30))
     h, m = map(int, ist_time.split(":"))
     local = datetime(2026, 12, 11, h, m, tzinfo=ist)
     due = jobs.in_window(local.astimezone(timezone.utc)).astimezone(ist)
-    assert 9 <= due.hour < 20, due
+    assert 9 <= due.hour < 18, due
     assert (due.date() > local.date()) == expect_next_day, due
 
 

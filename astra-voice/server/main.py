@@ -28,10 +28,10 @@ from sqlalchemy import case, func
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from . import (anchors, audit, dialogue, form_agent, forms, jobs, llm, locality, metrics, nlu, providers, review, security, settings,
+from . import (anchors, audit, dialogue, form_agent, forms, hours, jobs, llm, locality, metrics, nlu, providers, recordings, review, security, settings,
                sms, sso, telephony, workflows)
 from .db import _id as _new_id
-from .db import (GUEST_ID, Call, Callback, Customer, Form as FormDoc, Invite, Organization, OrgSecret, SessionLocal, guest,
+from .db import (GUEST_ID, Call, Callback, Customer, Form as FormDoc, Invite, NumberRequest, Organization, OrgSecret, SessionLocal, guest,
                  SmsLog, StaffEvent, StaffIdentity, TestCall, Turn, User, RevokedSession, Workflow, WorkflowCard, init_db,
                  log_event, reset)
 from .prompts import LANG_NAMES, LANGS, REVIEW, SPEECH_LOCALES, join, line, review_sheet
@@ -50,7 +50,22 @@ BUSINESS = {
 # Optional conversation model: human replies to off-script talk. Chosen per organisation on the Secrets screen
 # (falls back to the platform's choice, then .env). None = offline answers only.
 def _brain():
-    return llm.current(BUSINESS_NAME)
+    return llm.current(_biz_name(settings.current_org()))
+
+
+def _biz_name(org_id: str | None) -> str:
+    """The name Astra says on calls: the organisation's own (Organisation page), else BUSINESS_NAME."""
+    if not org_id:
+        return BUSINESS_NAME
+    with SessionLocal() as s:
+        org = s.get(Organization, org_id)
+        return ((org.profile.get("spoken_name") if org else "") or BUSINESS_NAME)
+
+
+def _biz() -> dict:
+    """BUSINESS for the organisation of the call being handled (settings.use_org is set where calls start)."""
+    name = _biz_name(settings.current_org())
+    return BUSINESS if name == BUSINESS_NAME else {**BUSINESS, "name": name}
 
 
 def _cust_org(cust: Customer) -> str | None:
@@ -209,6 +224,39 @@ async def bad_request_body(request: Request, exc: RequestValidationError):
         where = ".".join(str(x) for x in e.get("loc", ()) if x != "body")[:60]
         parts.append(f"{where}: {str(e.get('msg', 'invalid'))[:120]}" if where else str(e.get("msg", "invalid"))[:120])
     return JSONResponse({"detail": "; ".join(parts) or "The request was not valid"}, status_code=422)
+
+
+# ------------------------------------------------------------------ audit trail (root-cause analysis)
+# Every change made through the API (POST/PUT/PATCH/DELETE), and every look at a single customer, call record,
+# recording or the secrets, is written to the audit log with who, what, the result, how long it took and from where.
+# Named events (auth.login, customer.edited with old and new values, ...) are written by the handlers themselves.
+# Not logged here: the phone network's webhooks and each spoken turn (the call record keeps those, hash-chained).
+_AUDIT_SKIP = re.compile(r"^/api/(telephony/|calls/[^/]+/turn$|tts$|stt$|health$)")
+_AUDIT_READS = re.compile(r"^/api/(customers/[^/]+(/calls)?|calls/[^/]+(/recording|/download|/sms)?|secrets|admin/events(\.csv)?)$")
+
+
+@app.middleware("http")
+async def audit_trail(request: Request, call_next):
+    t0 = time.monotonic()
+    response = await call_next(request)
+    path, method = request.url.path, request.method
+    if path.startswith("/api/") and not _AUDIT_SKIP.match(path) and (
+            method in ("POST", "PUT", "PATCH", "DELETE") or (method == "GET" and _AUDIT_READS.match(path))):
+        await asyncio.to_thread(_audit_write, request.cookies.get(COOKIE, ""), method, path, response.status_code,
+                                _client_ip(request), int((time.monotonic() - t0) * 1000))
+    return response
+
+
+def _audit_write(cookie: str, method: str, path: str, status: int, ip: str, ms: int) -> None:
+    body = security.read_session(cookie) or {}
+    try:
+        with SessionLocal() as db:
+            u = db.get(User, body.get("u")) if body.get("u") else None
+            log_event(db, u.username if u else "anonymous", f"http.{method.lower()}", path[:200],
+                      f"{status} · {ms} ms · {ip}")
+            db.commit()
+    except Exception:   # the audit log must never break the request it describes
+        log.exception("Could not write the audit line for %s %s", method, path)
 
 
 @app.middleware("http")
@@ -446,6 +494,9 @@ def login(body: LoginIn, request: Request, response: Response, db: Session = Dep
 def logout(request: Request, response: Response, db: Session = Depends(get_db)):
     """Ends this session on the server too, so a copied cookie stops working at once."""
     body = security.read_session(request.cookies.get(COOKIE, ""))
+    if body and (u := db.get(User, body.get("u"))):
+        log_event(db, u.username, "auth.logout", None, f"from {_client_ip(request)}")
+        db.commit()
     if body and body.get("n") and not db.get(RevokedSession, body["n"]):
         now = datetime.now(timezone.utc)
         db.query(RevokedSession).filter(RevokedSession.expires_at < now).delete(synchronize_session=False)
@@ -619,7 +670,8 @@ def _org_out(db: Session, o: Organization) -> dict:
     return {"id": o.id, "name": o.name, "features": o.features, "active": o.active, "created_at": _iso(o.created_at),
             "members": db.query(User).filter(User.org_id == o.id).count(),
             "admins": [u.username for u in db.query(User).filter(User.org_id == o.id, User.role == "org_admin")],
-            "customers": db.query(Customer).filter(Customer.org_id == o.id).count()}
+            "customers": db.query(Customer).filter(Customer.org_id == o.id).count(),
+            "calling_number": o.calling_number, "call_hours": hours.fmt(hours.window(o.id))}
 
 
 def _features(values: list[str]) -> list[str]:
@@ -799,6 +851,7 @@ def accept_invite(body: AcceptIn, request: Request, response: Response, db: Sess
              org_id=inv.org_id, last_login=now)
     db.add(u)
     log_event(db, body.username, "invite.accepted", inv.id, f"{inv.role}, invited by {inv.created_by}")
+    log_event(db, body.username, "auth.login", None, f"on joining, from {_client_ip(request)}")
     try:
         db.commit()
     except IntegrityError:
@@ -820,9 +873,7 @@ def _set_session(request: Request, response: Response, user: User) -> None:
 
 
 def _home_for(user: User, next_path: str | None = None) -> str:
-    """Admins land on their profile on the Admin page; everyone else where they were going."""
-    if user.role in ("admin", "org_admin"):
-        return "/admin.html#profile"
+    """Everyone lands on the Dashboard after signing in, unless they were sent to sign in on the way to a page."""
     return next_path if next_path and _NEXT_OK.match(next_path) else "/"
 
 
@@ -1059,6 +1110,20 @@ class CustomerPatch(BaseModel):
 _DETAILS = ("name", "phone", "date_of_birth", "pan_last4", "address", "purpose")
 
 
+@app.get("/api/customers/{customer_id}/calls")
+def customer_calls(customer_id: str, staff: Staff = Depends(require("records")), db: Session = Depends(get_db)):
+    """Every call with this customer, newest first: the Customer records tab of Customer info."""
+    cust = _get_customer(db, staff, customer_id)
+    out = []
+    for c in cust.calls[:100]:
+        st = c.state
+        out.append({"id": c.id, "started_at": _iso(c.started_at), "status": c.status, "channel": c.channel,
+                    "flow": c.flow or "kyc", "workflow": (st.get("wf") or {}).get("name"), "started_by": c.started_by,
+                    "language": st.get("lang"), "corrections": len(st.get("corrections", [])),
+                    "recording": bool((st.get("recording") or {}).get("sid"))})
+    return out
+
+
 @app.patch("/api/customers/{customer_id}")
 def update_customer(customer_id: str, body: CustomerPatch, staff: Staff = Depends(require("customers")),
                     db: Session = Depends(get_db)):
@@ -1087,7 +1152,11 @@ def update_customer(customer_id: str, body: CustomerPatch, staff: Staff = Depend
             setattr(cust, k, getattr(fresh, k))
         if "phone" in sent:
             cust.set_phone(fresh.phone)
-        log_event(db, staff.username, "customer.edited", customer_id, ", ".join(changed))   # which fields, never values
+        after = {"name": cust.name, "phone": cust.phone, "date_of_birth": cust.date_of_birth,
+                 "pan_last4": cust.pan_last4, "address": cust.address, "purpose": cust.purpose}
+        diff = {k: [current[k], after[k]] for k in after if current[k] != after[k]}
+        # field names in the visible detail; the old and new values only in the encrypted `changes`
+        log_event(db, staff.username, "customer.edited", customer_id, ", ".join(diff) or "no change", changes=diff or None)
     else:
         warning = None
     if "language" in sent:
@@ -1106,6 +1175,11 @@ def erase_customer(customer_id: str, staff: Staff = Depends(require("erase")), d
     call_ids = [c.id for c in cust.calls]
     if call_ids:
         db.query(SmsLog).filter(SmsLog.call_id.in_(call_ids)).delete(synchronize_session=False)
+    for cid in call_ids:
+        recordings.delete(cid)   # the audio goes with the transcript
+    # the audit log keeps that the edits happened, but not the erased person's old and new values
+    db.query(StaffEvent).filter(StaffEvent.target == customer_id, StaffEvent.changes.isnot(None)) \
+        .update({StaffEvent.changes: None}, synchronize_session=False)
     db.delete(cust)
     log_event(db, staff.username, "customer.erased", customer_id, f"{n} call(s) deleted")
     db.commit()
@@ -1483,6 +1557,7 @@ def _call_forms(db: Session, state: dict) -> list[dict]:
 def _start(db: Session, cust: Customer, channel: str, by: str, language: str | None = None,
            flow: str = "kyc") -> tuple[Call, dict]:
     settings.set_org(_cust_org(cust))
+    biz = _biz()
     info = cust.as_engine_dict()
     want = language if (language in LANGS or language == AUTO) else cust.language
     if want == AUTO:   # "Auto (by location)": the language of the customer's area
@@ -1500,15 +1575,15 @@ def _start(db: Session, cust: Customer, channel: str, by: str, language: str | N
         if workflows.validate(wf.graph):
             raise HTTPException(400, f"Workflow '{wf.name}' has problems: open it in the builder and fix them first")
         db.add(call)
-        state, utt = workflows.start(wf.as_engine_dict(), info, BUSINESS, otp_sender=_otp_sender(db, call),
+        state, utt = workflows.start(wf.as_engine_dict(), info, biz, otp_sender=_otp_sender(db, call),
                                      inbound=by == "inbound")
         state, utt = _handover(db, call, state, utt, info)
     elif flow == "form":
         if cust.id == GUEST_ID:
             info["name"] = ""
-        state, utt = form_agent.start(info, BUSINESS, _call_forms(db, {}), ask_lang=by == "inbound")
+        state, utt = form_agent.start(info, biz, _call_forms(db, {}), ask_lang=by == "inbound")
     else:
-        state, utt = dialogue.start(info, BUSINESS)
+        state, utt = dialogue.start(info, biz)
     if channel != "browser":
         state["tel_org"] = None if by == "inbound" else _cust_org(cust)
     call.state = state
@@ -1529,9 +1604,9 @@ def _handover(db: Session, call: Call, state: dict, utt: dict, info: dict) -> tu
         return state, utt
     info = {**info, "language": state["lang"]}
     if to == "form":
-        new_state, first = form_agent.start(info, BUSINESS, _call_forms(db, {}))
+        new_state, first = form_agent.start(info, _biz(), _call_forms(db, {}))
     else:
-        new_state, first = dialogue.start(info, BUSINESS)
+        new_state, first = dialogue.start(info, _biz())
     wf.pop("handover", None)
     wf.pop("handover_intro", None)
     new_state["wf"] = wf          # keeps the workflow's after-call actions
@@ -1572,7 +1647,7 @@ def _otp_sender(db: Session, call: Call):
         code = f"{secrets.randbelow(10000):04d}"
         salt = secrets.token_hex(8)
         state.update(otp_salt=salt, otp_hash=dialogue.otp_hash(salt, code), otp_expires=dialogue.otp_expiry())
-        text = sms.body(code, BUSINESS_NAME)
+        text = sms.body(code, _biz()["name"])
         ok, info = sms.send(call.customer.phone, text)
         stored = text if sms.provider() == "demo" else text.replace(code, "****")
         db.add(SmsLog(call_id=call.id, to_masked=security.mask_phone(call.customer.phone), body=stored,
@@ -1601,6 +1676,8 @@ def start_call(body: StartCall, staff: Staff = Depends(require("calls")), db: Se
         if not tst["ready"]:
             raise HTTPException(400, "Phone calls are not set up: " + ("; ".join(tst["warnings"]) or "the phone call provider is none")
                                 + ". Fix it on the Secrets screen, or use the browser call.")
+        if not hours.can_start(org_id=_cust_org(cust)):
+            raise HTTPException(409, hours.closed_message(_cust_org(cust)) + " Queue the call instead: it is dialled when calls open.")
         call = new_call(db, cust, tst["provider"], staff.username, body.language, body.flow)
         ok, ref = telephony.place_call(cust.phone, call.id)
         if not ok:
@@ -1623,6 +1700,7 @@ def start_call(body: StartCall, staff: Staff = Depends(require("calls")), db: Se
 def _process_turn(db: Session, call: Call, text: str, confidence: float | None, silence: bool,
                   interrupted_at: int | None = None) -> tuple[dict, str]:
     settings.set_org(_cust_org(call.customer))
+    biz = _biz()
     state = call.state
     if state.get("ended"):
         raise HTTPException(409, "Call has already ended")
@@ -1630,7 +1708,7 @@ def _process_turn(db: Session, call: Call, text: str, confidence: float | None, 
     raw = (text or "").strip()
     if call.flow == "form":
         heard, private = form_agent.safe_transcript(raw, state) if raw and not silence else ("(silence)", False)
-        state, utt, note = form_agent.handle(state, _engine_customer(call), BUSINESS, _call_forms(db, state), raw,
+        state, utt, note = form_agent.handle(state, _engine_customer(call), biz, _call_forms(db, state), raw,
                                              confidence, silence, interrupted_at, _brain())
         if private:
             state.setdefault("redactions", []).append("private")
@@ -1643,10 +1721,10 @@ def _process_turn(db: Session, call: Call, text: str, confidence: float | None, 
         return utt, note
     is_wf = (call.flow or "").startswith(workflows.FLOW_PREFIX)
     if is_wf:
-        state, utt, note = workflows.handle(state, call.customer.as_engine_dict(), BUSINESS, raw, confidence, silence,
+        state, utt, note = workflows.handle(state, call.customer.as_engine_dict(), biz, raw, confidence, silence,
                                             otp_sender=_otp_sender(db, call))
     else:
-        state, utt, note = dialogue.handle(state, call.customer.as_engine_dict(), BUSINESS, raw, confidence, silence,
+        state, utt, note = dialogue.handle(state, call.customer.as_engine_dict(), biz, raw, confidence, silence,
                                            otp_sender=_otp_sender(db, call), interrupted_at=interrupted_at,
                                            model=_brain())
     if silence or not raw:
@@ -1664,7 +1742,7 @@ def _process_turn(db: Session, call: Call, text: str, confidence: float | None, 
         state, utt = _handover(db, call, state, utt, _engine_customer(call))
     if not state.get("ended") and sum(t.speaker == "customer" for t in call.turns) >= MAX_CALL_TURNS:
         # "never hang up on someone still talking" needs a ceiling: hand the call to staff instead of going on forever
-        utt = line("handoff", state["lang"], business=BUSINESS_NAME)
+        utt = line("handoff", state["lang"], business=biz["name"])
         state.update(ended=True, status=dialogue.STATUS_NEEDS_HUMAN, step="ended",
                      ended_reason=f"Call reached {MAX_CALL_TURNS} customer turns without finishing")
         note = f"{note}; turn limit reached, handed to staff"
@@ -1807,7 +1885,8 @@ def _record(db: Session, call: Call) -> dict:
 def get_call(call_id: str, staff: Staff = Depends(require("records")), db: Session = Depends(get_db)):
     call = _get_call(db, call_id, staff)
     rec = call.state.get("recording") or {}
-    return {**_record(db, call), "recording": {"seconds": rec.get("seconds")} if rec.get("sid") else None}
+    return {**_record(db, call), "recording": {"seconds": rec.get("seconds"), "stored": bool(rec.get("stored"))}
+            if rec.get("sid") else None}
 
 
 @app.get("/api/calls/{call_id}/download")
@@ -1977,10 +2056,49 @@ def run_retention(staff: Staff = Depends(require("admin")), db: Session = Depend
     return jobs.purge(db, by=staff.username)
 
 
+def _event_rows(db: Session, staff: Staff, q: str, user: str, action: str, days: int, limit: int) -> list[dict]:
+    rows = _org_events(db, staff)
+    if days:
+        rows = rows.filter(StaffEvent.at >= (datetime.now(timezone.utc) - timedelta(days=days)).replace(tzinfo=None))
+    if user:
+        rows = rows.filter(func.lower(StaffEvent.username) == user.strip().lower())
+    if action:
+        rows = rows.filter(StaffEvent.action.like(f"{action.strip()}%"))
+    if q:
+        like = f"%{q.strip()}%"
+        rows = rows.filter((StaffEvent.action.ilike(like)) | (StaffEvent.target.ilike(like)) | (StaffEvent.detail.ilike(like))
+                           | (StaffEvent.username.ilike(like)))
+    out = []
+    for e in rows.order_by(StaffEvent.id.desc()).limit(max(1, min(limit, 5000))).all():
+        try:
+            changes = json.loads(e.changes) if e.changes else None
+        except ValueError:
+            changes = None
+        out.append({"id": e.id, "at": _iso(e.at), "user": e.username, "action": e.action, "target": e.target,
+                    "detail": e.detail, "changes": changes})
+    return out
+
+
 @app.get("/api/admin/events")
-def staff_events(staff: Staff = Depends(require("audit")), db: Session = Depends(get_db)):
-    return [{"at": _iso(e.at), "user": e.username, "action": e.action, "target": e.target, "detail": e.detail}
-            for e in _org_events(db, staff).order_by(StaffEvent.id.desc()).limit(300).all()]
+def staff_events(q: str = "", user: str = "", action: str = "", days: int = 0, limit: int = 500,
+                 staff: Staff = Depends(require("audit")), db: Session = Depends(get_db)):
+    return _event_rows(db, staff, q[:100], user[:80], action[:60], max(0, min(days, 3650)), limit)
+
+
+@app.get("/api/admin/events.csv")
+def staff_events_csv(q: str = "", user: str = "", action: str = "", days: int = 0,
+                     staff: Staff = Depends(require("audit")), db: Session = Depends(get_db)):
+    """The audit log as a spreadsheet, for root-cause analysis outside Astra."""
+    buf = io.StringIO()
+    w = csv.writer(buf)
+    w.writerow(["id", "when (UTC)", "user", "action", "target", "detail", "changes"])
+    for r in _event_rows(db, staff, q[:100], user[:80], action[:60], max(0, min(days, 3650)), 5000):
+        # a cell starting with = + - @ would run as a formula in a spreadsheet: prefix it
+        cells = [r["id"], r["at"], r["user"], r["action"], r["target"] or "", r["detail"] or "",
+                 json.dumps(r["changes"], ensure_ascii=False) if r["changes"] else ""]
+        w.writerow([("'" + c) if isinstance(c, str) and c[:1] in "=+-@\t\r" else c for c in cells])
+    return Response(buf.getvalue(), media_type="text/csv; charset=utf-8",
+                    headers={"Content-Disposition": 'attachment; filename="astra-audit-log.csv"'})
 
 
 def _org_events(db: Session, staff: Staff):
@@ -2068,12 +2186,22 @@ async def _form(request: Request) -> dict:
         return {}
 
 
-def _customer_by_phone(db: Session, caller: str) -> Customer | None:
-    """The customer a caller ID belongs to. A withheld or junk number matches nobody (not even the guest record)."""
+def _org_by_number(db: Session, dialled: str) -> Organization | None:
+    """The organisation whose dedicated number was dialled, if any."""
+    number = re.sub(r"[^\d+]", "", dialled or "")
+    return db.query(Organization).filter(Organization.calling_number == number).first() if number else None
+
+
+def _customer_by_phone(db: Session, caller: str, dialled: str = "") -> Customer | None:
+    """The customer a caller ID belongs to. A withheld or junk number matches nobody (not even the guest record).
+    A call to an organisation's dedicated number only ever matches that organisation's customers."""
     if not security.indian_mobile(caller):
         return None
-    found = db.query(Customer).filter(Customer.phone_hash == security.phone_index(caller), Customer.id != GUEST_ID) \
-        .order_by(Customer.created_at, Customer.id).limit(50).all()
+    q = db.query(Customer).filter(Customer.phone_hash == security.phone_index(caller), Customer.id != GUEST_ID)
+    owner = _org_by_number(db, dialled)
+    if owner:
+        q = q.filter(Customer.org_id == owner.id)
+    found = q.order_by(Customer.created_at, Customer.id).limit(50).all()
     # the same number on file in two organisations is ambiguous: match nobody, so one organisation cannot
     # take over another's caller just by uploading the number
     if len({c.org_id for c in found}) != 1:
@@ -2105,7 +2233,7 @@ async def tel_inbound(kind: str, request: Request, key: str = "", db: Session = 
         if not telephony.twilio_signature_ok(url, form, request.headers.get("x-twilio-signature", "")):
             raise HTTPException(403, "Bad Twilio signature")
     caller = form.get("From", "")
-    cust = _customer_by_phone(db, caller)
+    cust = _customer_by_phone(db, caller, form.get("To", ""))
     wf = _armed("trigger.inbound", db, cust.org_id) if cust else None
     call, first = _start(db, cust or guest(db), kind, "inbound", flow=workflows.FLOW_PREFIX + wf.id if wf else "form")
     call.channel_ref = form.get("CallSid") or form.get("CallUUID")
@@ -2132,6 +2260,14 @@ async def tel_turn(kind: str, request: Request, call_id: str, t: str = "", db: S
             call = _get_call(db, call_id)
             if call.state.get("ended"):
                 return telephony.response_xml(kind, "", call.state["lang"], call.id, True)
+            if call.started_by == "inbound" and call.channel_ref and not call.state.get("rec_started") \
+                    and telephony.record_calls():
+                # a customer who rang in: record from their first answer (outbound calls record from the start)
+                st = call.state
+                st["rec_started"] = True
+                call.state = st
+                threading.Thread(target=telephony.start_recording, args=(call.channel_ref, call.id, settings.current_org()),
+                                 daemon=True).start()
             utt, _ = _process_turn(db, call, text, conf, not text)
             db.commit()
             s = call.state
@@ -2177,7 +2313,7 @@ async def missed_call(request: Request, key: str = "", db: Session = Depends(get
     params = dict(request.query_params) | await _form(request)
     caller = params.get("From") or params.get("CallFrom") or params.get("from") or ""
     kind = telephony.provider()
-    cust = _customer_by_phone(db, caller)
+    cust = _customer_by_phone(db, caller, params.get("To") or params.get("CallTo") or params.get("to") or "")
     if cust:
         wf = _armed("trigger.missed_call", db, cust.org_id)
         cb = jobs.schedule_callback(db, cust, "missed_call", flow=workflows.FLOW_PREFIX + wf.id if wf else "kyc")
@@ -2706,6 +2842,9 @@ def put_secrets(body: SecretsIn, staff: Staff = Depends(require("secrets")), db:
             raise HTTPException(403, f"{settings.FIELDS[name][0]} is set by the platform admin only")
         if value and (bad := settings.format_problem(name, value)):
             raise HTTPException(400, f"{settings.FIELDS[name][0]} {bad}")
+        if name == "TELEPHONY_FROM" and value and scope is not None and db.query(Organization).filter(
+                Organization.calling_number == re.sub(r"[^\d+]", "", value), Organization.id != scope).first():
+            raise HTTPException(409, "This number is assigned to another organisation")
         row = db.query(OrgSecret).filter(OrgSecret.name == name, _org_eq(OrgSecret.org_id, scope)).first()
         if not value:
             if row:
@@ -2733,7 +2872,7 @@ def put_secrets(body: SecretsIn, staff: Staff = Depends(require("secrets")), db:
     return _secrets_out(db, scope)
 
 
-_LLM_BUNDLE_KEY = {"local": "LOCAL_LLM_URL", "gemini": "GEMINI_API_KEY", "claude": "ANTHROPIC_API_KEY", "openai": "OPENAI_API_KEY"}
+_LLM_BUNDLE_KEY = {"local": "LOCAL_LLM_URL", "gemini": "GEMINI_API_KEY", "claude": "ANTHROPIC_API_KEY", "openai": "OPENAI_API_KEY", "groq": "GROQ_API_KEY"}
 
 
 @app.post("/api/secrets/test")
@@ -2772,7 +2911,7 @@ def _run_secrets_test(what: str) -> dict:
     st = llm.status()
     if not st["active"]:
         return {"ok": False, "detail": "; ".join(st["warnings"]) or "The conversation model is off (offline answers only)."}
-    brain = llm.current(BUSINESS_NAME)
+    brain = _brain()
     if brain is None:
         return {"ok": False, "detail": "The model could not be set up; see the server log."}
     t0 = time.monotonic()
@@ -2828,6 +2967,8 @@ def start_test_call(body: TestCallIn, staff: Staff = Depends(require("test_call"
         why = "; ".join(w for w in tst["warnings"] if "WEBHOOK_SECRET" not in w)
         raise HTTPException(400, "Phone calls are not set up" + (f": {why}" if why else "")
                             + ". An admin can fix this on the Secrets screen.")
+    if not hours.can_start(org_id=staff.org_id):
+        raise HTTPException(409, hours.closed_message(staff.org_id))
     if _test_calls_today(db, staff.username) >= TEST_CALLS_PER_DAY:
         raise HTTPException(429, f"You have used your {TEST_CALLS_PER_DAY} test calls for today. Try again tomorrow.")
     since = (datetime.now(timezone.utc) - timedelta(days=1)).replace(tzinfo=None)
@@ -2883,7 +3024,39 @@ async def tel_recording(kind: str, request: Request, call_id: str, t: str = "", 
             log_event(db, "telephony", "call.recording_ready", call.id)
             db.commit()
     await asyncio.to_thread(save)
+    # keep Astra's own encrypted copy of the audio; Twilio answers the webhook first, so download afterwards
+    threading.Thread(target=_keep_recording, args=(call_id, rec_sid, org_of_call(call_id)), daemon=True).start()
     return {"ok": True}
+
+
+def org_of_call(call_id: str) -> str | None:
+    with SessionLocal() as s:
+        call = s.get(Call, call_id)
+        return _tel_org(call) if call else None
+
+
+def _keep_recording(call_id: str, rec_sid: str, org: str | None) -> bytes | None:
+    """Download the recording with the account that made the call and store it encrypted (recordings.py)."""
+    with settings.use_org(org):
+        got = telephony.fetch_recording(rec_sid)
+    if not got:
+        return None
+    audio = got[0]
+    try:
+        size = recordings.save(call_id, audio)
+    except (OSError, ValueError) as e:
+        log.warning("Could not keep the recording of call %s: %s", call_id, e)
+        return audio
+    with _call_lock(call_id), SessionLocal() as s:
+        call = s.get(Call, call_id)
+        if call:
+            st = call.state
+            if (st.get("recording") or {}).get("sid") == rec_sid:
+                st["recording"] = {**st["recording"], "stored": True, "bytes": size}
+                call.state = st
+                log_event(s, "telephony", "call.recording_stored", call_id, f"{size} bytes")
+                s.commit()
+    return audio
 
 
 @app.get("/api/calls/{call_id}/recording")
@@ -2892,15 +3065,464 @@ def call_recording(call_id: str, staff: Staff = Depends(require("records")), db:
     rec = call.state.get("recording") or {}
     if not rec.get("sid"):
         raise HTTPException(404, "No recording for this call")
-    settings.set_org(_tel_org(call))
-    got = telephony.fetch_recording(rec["sid"])
-    if not got:
+    audio = recordings.load(call.id)   # Astra's own copy; if the download failed earlier, fetch and keep it now
+    if audio is None:
+        audio = _keep_recording(call.id, rec["sid"], _tel_org(call))
+    if audio is None:
         raise HTTPException(502, "The recording could not be fetched from the phone provider")
     log_event(db, staff.username, "call.recording_played", call.id)
     db.commit()
-    audio, mime = got
+    mime = "audio/mpeg"
     return Response(audio, media_type=mime, headers={"Cache-Control": "private, no-store",
                                                      "Content-Disposition": f'inline; filename="call-{call.id}.mp3"'})
+
+
+# ------------------------------------------------------------------ queue calls to one or many customers
+MAX_QUEUE_CALLS = int(os.getenv("MAX_QUEUE_CALLS") or "200")
+
+
+class QueueCallsIn(BaseModel):
+    customer_ids: list[str] = Field(min_length=1, max_length=MAX_QUEUE_CALLS)
+    flow: str = Field("kyc", max_length=80)
+    at: datetime | None = None    # when to start (IST if no offset); empty = as soon as calls are open
+
+
+class UnqueueIn(BaseModel):
+    customer_ids: list[str] = Field(min_length=1, max_length=MAX_QUEUE_CALLS)
+
+
+@app.post("/api/calls/queue")
+def queue_calls(body: QueueCallsIn, staff: Staff = Depends(require("calls")), db: Session = Depends(get_db)):
+    """Queue phone calls to one or many customers, now or at a set time. The background worker dials them a few
+    at a time (MAX_DIALS_PER_ROUND), from the organisation's calling number, only inside its calling hours."""
+    if body.flow != "kyc" and not body.flow.startswith(workflows.FLOW_PREFIX):
+        raise HTTPException(400, "flow must be kyc or flow:<workflow id>")
+    if body.flow.startswith(workflows.FLOW_PREFIX):
+        wf = db.get(Workflow, body.flow[len(workflows.FLOW_PREFIX):])
+        if not wf or not _mine(staff, wf.org_id):
+            raise HTTPException(404, "Workflow not found")
+        if workflows.validate(wf.graph):
+            raise HTTPException(400, f"Workflow '{wf.name}' has problems: open it in the builder and fix them first")
+    now = datetime.now(timezone.utc)
+    start = now
+    if body.at:
+        at = (body.at if body.at.tzinfo else body.at.replace(tzinfo=hours.IST)).astimezone(timezone.utc)
+        if at > now + timedelta(days=30):
+            raise HTTPException(400, "Schedule calls at most 30 days ahead")
+        start = max(at, now)
+    queued, skipped, ready = [], [], {}
+    for cid in dict.fromkeys(body.customer_ids):
+        cust = db.get(Customer, cid)
+        if not cust or cust.id == GUEST_ID or not _mine(staff, cust.org_id):
+            skipped.append({"customer_id": cid, "name": None, "reason": "not found"})
+            continue
+        org = cust.org_id
+        if org not in ready:
+            settings.set_org(org)
+            ready[org] = telephony.status()["ready"]
+        if not ready[org]:
+            skipped.append({"customer_id": cid, "name": cust.name, "reason": "phone calls are not set up for this organisation"})
+            continue
+        if not cust.phone:
+            skipped.append({"customer_id": cid, "name": cust.name, "reason": "no phone number"})
+            continue
+        pending = next((c for c in cust.callbacks if c.status == "scheduled" and (c.flow or "kyc") == body.flow), None)
+        if pending:
+            skipped.append({"customer_id": cid, "name": cust.name, "reason": f"already queued ({_iso(pending.due_at)})",
+                            "due_at": _iso(pending.due_at)})
+            continue
+        cb = jobs.schedule_callback(db, cust, "staff", now=start, flow=body.flow, minutes=0, by=staff.username)
+        if cb is None:
+            skipped.append({"customer_id": cid, "name": cust.name, "reason": "could not be queued"})
+            continue
+        db.flush()
+        queued.append({"customer_id": cust.id, "name": cust.name, "callback_id": cb.id, "due_at": _iso(cb.due_at),
+                       "moved_to_hours": jobs.in_window(start, org_id=org) > start})
+    if not queued and skipped and all("not set up" in x["reason"] for x in skipped):
+        raise HTTPException(400, "Phone calls are not set up. An admin can add a phone provider on the Secrets screen.")
+    log_event(db, staff.username, "calls.queued", None,
+              f"{len(queued)} queued, {len(skipped)} skipped, flow {body.flow}" + (f", from {_iso(start)}" if body.at else ""))
+    db.commit()
+    settings.set_org(staff.org_id)
+    return {"queued": len(queued), "calls": queued, "skipped": skipped, "hours": hours.fmt(hours.window(staff.org_id)),
+            "open_now": hours.can_start(org_id=staff.org_id), "per_round": jobs.MAX_DIALS_PER_ROUND}
+
+
+@app.post("/api/calls/queue/cancel")
+def unqueue_calls(body: UnqueueIn, staff: Staff = Depends(require("calls")), db: Session = Depends(get_db)):
+    """Cancel every queued (not yet dialled) call to these customers."""
+    n = 0
+    for cid in dict.fromkeys(body.customer_ids):
+        cust = db.get(Customer, cid)
+        if not cust or cust.id == GUEST_ID or not _mine(staff, cust.org_id):
+            continue
+        for cb in cust.callbacks:
+            if cb.status == "scheduled":
+                cb.status = "cancelled"
+                n += 1
+    log_event(db, staff.username, "calls.unqueued", None, f"{n} cancelled")
+    db.commit()
+    return {"cancelled": n}
+
+
+# ------------------------------------------------------------------ call queue page: see, edit, reorder, delete
+SOURCE_LABEL = {"staff": "Queued by staff", "customer_request": "Customer asked to be called back",
+                "no_answer": "Retry after no answer", "missed_call": "Customer gave a missed call",
+                "workflow": "Workflow"}
+
+
+class QueueEditIn(BaseModel):
+    due_at: datetime | None = None
+    flow: str | None = Field(default=None, max_length=80)
+
+
+class QueueOrderIn(BaseModel):
+    ids: list[str] = Field(min_length=1, max_length=1000)
+
+
+def _queue_item(db: Session, cb: Callback) -> dict:
+    c = cb.customer
+    return {"id": cb.id, "customer": {"id": c.id, "name": c.name, "phone": c.phone}, "due_at": _iso(cb.due_at),
+            "status": cb.status, "source": cb.source, "source_label": SOURCE_LABEL.get(cb.source, cb.source),
+            "flow": cb.flow or "kyc", "workflow": _wf_name(db, cb.flow), "created_by": cb.created_by,
+            "attempts": cb.attempts, "last_error": cb.last_error, "call_id": cb.call_id, "created_at": _iso(cb.created_at)}
+
+
+def _my_callback(db: Session, staff: Staff, cb_id: str) -> Callback:
+    cb = db.get(Callback, cb_id)
+    if not cb or not _mine(staff, cb.customer.org_id):
+        raise HTTPException(404, "Queued call not found")
+    return cb
+
+
+@app.get("/api/queue")
+def call_queue(staff: Staff = Depends(require("customers")), db: Session = Depends(get_db)):
+    """Calls waiting to be dialled, in dialling order, and the most recent finished ones."""
+    rows = _scope(db.query(Callback).join(Customer), staff, Customer.org_id)
+    waiting = rows.filter(Callback.status.in_(["scheduled", "dialing"])).order_by(Callback.due_at, Callback.created_at).all()
+    recent = _scope(db.query(Callback).join(Customer), staff, Customer.org_id) \
+        .filter(Callback.status.in_(["done", "failed", "cancelled"])).order_by(Callback.created_at.desc()).limit(50).all()
+    settings.set_org(staff.org_id)
+    tst = telephony.status()
+    return {"waiting": [_queue_item(db, cb) for cb in waiting], "recent": [_queue_item(db, cb) for cb in recent],
+            "hours": hours.fmt(hours.window(staff.org_id)), "open_now": hours.can_start(org_id=staff.org_id),
+            "per_round": jobs.MAX_DIALS_PER_ROUND, "phone_ready": tst["ready"], "number": tst["number"],
+            "can_edit": "calls" in staff.perms}
+
+
+@app.patch("/api/queue/{cb_id}")
+def edit_queued_call(cb_id: str, body: QueueEditIn, staff: Staff = Depends(require("calls")), db: Session = Depends(get_db)):
+    """Change when a waiting call is dialled (moved into calling hours) or which workflow it follows."""
+    cb = _my_callback(db, staff, cb_id)
+    if cb.status != "scheduled":
+        raise HTTPException(409, f"This call is already {cb.status}")
+    before = {"due_at": _iso(cb.due_at), "flow": cb.flow}
+    if body.flow is not None:
+        flow = body.flow.strip() or "kyc"
+        if flow != "kyc" and not flow.startswith(workflows.FLOW_PREFIX):
+            raise HTTPException(400, "flow must be kyc or flow:<workflow id>")
+        if flow.startswith(workflows.FLOW_PREFIX):
+            wf = db.get(Workflow, flow[len(workflows.FLOW_PREFIX):])
+            if not wf or not _mine(staff, wf.org_id):
+                raise HTTPException(404, "Workflow not found")
+        cb.flow = flow
+    if body.due_at is not None:
+        now = datetime.now(timezone.utc)
+        at = (body.due_at if body.due_at.tzinfo else body.due_at.replace(tzinfo=hours.IST)).astimezone(timezone.utc)
+        if at > now + timedelta(days=30):
+            raise HTTPException(400, "Schedule calls at most 30 days ahead")
+        cb.due_at = jobs.in_window(max(at, now), org_id=cb.customer.org_id)
+    after = {"due_at": _iso(cb.due_at), "flow": cb.flow}
+    diff = {k: [before[k], after[k]] for k in after if before[k] != after[k]}
+    log_event(db, staff.username, "queue.edited", cb.id, ", ".join(diff) or "no change", changes=diff or None)
+    db.commit()
+    return _queue_item(db, cb)
+
+
+@app.post("/api/queue/order")
+def reorder_queue(body: QueueOrderIn, staff: Staff = Depends(require("calls")), db: Session = Depends(get_db)):
+    """Put waiting calls in a new dialling order. The calls keep the same set of times, handed out in the new
+    order (a second apart where several shared one time), so nothing is pulled earlier than its slot allowed."""
+    ids = list(dict.fromkeys(body.ids))
+    cbs = [_my_callback(db, staff, i) for i in ids]
+    if any(cb.status != "scheduled" for cb in cbs):
+        raise HTTPException(409, "Only calls still waiting can be moved")
+    utc = lambda d: d.replace(tzinfo=d.tzinfo or timezone.utc)   # noqa: E731
+    slots = sorted(utc(cb.due_at) for cb in cbs)
+    prev = None
+    for cb, slot in zip(cbs, slots):
+        due = slot if prev is None or slot > prev else prev + timedelta(seconds=1)
+        cb.due_at = due
+        prev = due
+    log_event(db, staff.username, "queue.reordered", None, f"{len(cbs)} calls")
+    db.commit()
+    return {"ok": True}
+
+
+@app.post("/api/queue/{cb_id}/next")
+def call_next(cb_id: str, staff: Staff = Depends(require("calls")), db: Session = Depends(get_db)):
+    """Move a waiting call to the front: it is dialled in the next round (inside calling hours)."""
+    cb = _my_callback(db, staff, cb_id)
+    if cb.status != "scheduled":
+        raise HTTPException(409, f"This call is already {cb.status}")
+    now = datetime.now(timezone.utc)
+    first = _scope(db.query(Callback).join(Customer), staff, Customer.org_id) \
+        .filter(Callback.status == "scheduled").order_by(Callback.due_at).first()
+    earliest = min(now, first.due_at.replace(tzinfo=first.due_at.tzinfo or timezone.utc)) if first else now
+    before = _iso(cb.due_at)
+    cb.due_at = jobs.in_window(earliest - timedelta(seconds=1), org_id=cb.customer.org_id)
+    log_event(db, staff.username, "queue.call_next", cb.id, changes={"due_at": [before, _iso(cb.due_at)]})
+    db.commit()
+    return _queue_item(db, cb)
+
+
+@app.post("/api/queue/{cb_id}/retry")
+def retry_queued_call(cb_id: str, staff: Staff = Depends(require("calls")), db: Session = Depends(get_db)):
+    """Put a failed or cancelled call back in the queue, for the next opening."""
+    cb = _my_callback(db, staff, cb_id)
+    if cb.status not in ("failed", "cancelled"):
+        raise HTTPException(409, f"Only failed or cancelled calls can be retried (this one is {cb.status})")
+    cb.status, cb.attempts, cb.last_error = "scheduled", 0, None
+    cb.due_at = jobs.in_window(datetime.now(timezone.utc), org_id=cb.customer.org_id)
+    log_event(db, staff.username, "queue.retry", cb.id)
+    db.commit()
+    return _queue_item(db, cb)
+
+
+@app.delete("/api/queue/{cb_id}")
+def delete_queued_call(cb_id: str, staff: Staff = Depends(require("calls")), db: Session = Depends(get_db)):
+    """Take a waiting call out of the queue (kept as cancelled, so the audit log and history still show it)."""
+    cb = _my_callback(db, staff, cb_id)
+    if cb.status != "scheduled":
+        raise HTTPException(409, f"This call is already {cb.status}")
+    cb.status = "cancelled"
+    log_event(db, staff.username, "queue.deleted", cb.id, cb.customer_id)
+    db.commit()
+    return {"ok": True}
+
+
+# ------------------------------------------------------------------ organisation page (org admins)
+PROFILE_KEYS = ("spoken_name", "contact_name", "contact_email", "contact_phone", "address", "website")
+_E164 = re.compile(r"^\+[1-9]\d{7,14}$")
+_EMAIL = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+NUMBER_KINDS = {"local": "Local landline number", "mobile": "Mobile number", "toll_free": "Toll-free number"}
+
+
+class OrgProfileIn(BaseModel):
+    org_id: str | None = None      # platform admins choose the organisation
+    name: str | None = Field(default=None, min_length=2, max_length=80)
+    spoken_name: str = Field("", max_length=60)
+    contact_name: str = Field("", max_length=80)
+    contact_email: str = Field("", max_length=120)
+    contact_phone: str = Field("", max_length=40)
+    address: str = Field("", max_length=300)
+    website: str = Field("", max_length=200)
+    call_hours: str = Field("", max_length=11)   # "09:00-17:00"; empty = the platform's hours
+
+
+class NumberRequestIn(BaseModel):
+    org_id: str | None = None
+    kind: str = "local"
+    area: str = Field("", max_length=80)
+    note: str = Field("", max_length=300)
+
+
+class AssignNumberIn(BaseModel):
+    number: str = Field("", max_length=20)
+
+
+class RejectIn(BaseModel):
+    reason: str = Field("", max_length=200)
+
+
+def _profile_org(staff: Staff, org_id: str | None, db: Session) -> Organization:
+    if staff.org_id:
+        if org_id and org_id != staff.org_id:
+            raise HTTPException(403, "You can only manage your own organisation")
+        org_id = staff.org_id
+    if not org_id:
+        raise HTTPException(400, "Choose an organisation")
+    o = db.get(Organization, org_id)
+    if not o:
+        raise HTTPException(404, "Organisation not found")
+    return o
+
+
+def _request_out(db: Session, r: NumberRequest) -> dict:
+    org = db.get(Organization, r.org_id)
+    return {"id": r.id, "org_id": r.org_id, "org": org.name if org else None, "kind": r.kind,
+            "kind_label": NUMBER_KINDS.get(r.kind, r.kind), "area": r.area, "note": r.note, "status": r.status,
+            "number": r.number, "requested_by": r.requested_by, "created_at": _iso(r.created_at),
+            "decided_by": r.decided_by, "decided_at": _iso(r.decided_at), "reason": r.reason}
+
+
+def _profile_out(db: Session, o: Organization) -> dict:
+    with settings.use_org(o.id):
+        st = telephony.status()
+        own = settings.bundle_owner("TELEPHONY_FROM", o.id)
+    reqs = db.query(NumberRequest).filter(NumberRequest.org_id == o.id).order_by(NumberRequest.created_at.desc()).limit(10)
+    prof = o.profile
+    return {"id": o.id, "name": o.name, "profile": {k: prof.get(k, "") for k in PROFILE_KEYS},
+            "default_spoken_name": BUSINESS_NAME, "call_hours": o.call_hours or "",
+            "hours": hours.fmt(hours.window(o.id)), "platform_hours": hours.fmt(hours.platform_window()),
+            "open_now": hours.can_start(org_id=o.id), "calling_number": o.calling_number,
+            "own_phone_account": own, "phone_ready": st["ready"], "number_in_use": st["number"],
+            "number_kinds": [{"id": k, "label": v} for k, v in NUMBER_KINDS.items()],
+            "requests": [_request_out(db, r) for r in reqs]}
+
+
+def _clean(value: str, label: str) -> str:
+    value = re.sub(r"\s+", " ", value or "").strip()
+    if _CONTROL.search(value) or any(ch in value for ch in "<>{}"):
+        raise HTTPException(400, f"{label} has characters that are not allowed")
+    return value
+
+
+@app.get("/api/org")
+def get_org_profile(org_id: str | None = None, staff: Staff = Depends(require("org_profile")),
+                    db: Session = Depends(get_db)):
+    if not staff.org_id and not org_id:   # platform admins: the list to choose from, and every number request
+        return {"orgs": [{"id": o.id, "name": o.name} for o in db.query(Organization).order_by(Organization.name)],
+                "requests": [_request_out(db, r) for r in db.query(NumberRequest).order_by(NumberRequest.created_at.desc()).limit(100)],
+                "platform_hours": hours.fmt(hours.platform_window())}
+    return _profile_out(db, _profile_org(staff, org_id, db))
+
+
+@app.put("/api/org")
+def put_org_profile(body: OrgProfileIn, staff: Staff = Depends(require("org_profile")), db: Session = Depends(get_db)):
+    o = _profile_org(staff, body.org_id, db)
+    before_name, before_hours = o.name, o.call_hours
+    prof = {k: _clean(getattr(body, k), k.replace("_", " ").capitalize()) for k in PROFILE_KEYS}
+    if prof["contact_email"] and not _EMAIL.match(prof["contact_email"]):
+        raise HTTPException(400, "Contact email does not look like an email address")
+    if prof["website"] and not prof["website"].startswith(("https://", "http://")):
+        raise HTTPException(400, "Website must start with https://")
+    if body.call_hours:
+        w = hours.parse(body.call_hours)
+        if not w:
+            raise HTTPException(400, "Calling hours must look like 09:00-18:00, with the start before the end")
+        if not hours.within_platform(w):
+            raise HTTPException(400, f"Calling hours must stay inside {hours.fmt(hours.platform_window())} IST")
+        o.call_hours = hours.fmt(w)
+    else:
+        o.call_hours = None
+    if body.name:
+        name = _clean(body.name, "Name")
+        if db.query(Organization).filter(func.lower(Organization.name) == name.lower(), Organization.id != o.id).first():
+            raise HTTPException(409, "An organisation with this name already exists")
+        o.name = name
+    before = {**o.profile, "name": before_name, "call_hours": before_hours}
+    after = {**prof, "name": o.name, "call_hours": o.call_hours}
+    diff = {k: [before.get(k) or "", after.get(k) or ""] for k in after if (before.get(k) or "") != (after.get(k) or "")}
+    o.profile = prof
+    log_event(db, staff.username, "org.profile", o.id, ", ".join(diff) or "no change", changes=diff or None)
+    db.commit()
+    hours.invalidate()
+    return _profile_out(db, o)
+
+
+@app.post("/api/org/number-requests")
+def request_number(body: NumberRequestIn, staff: Staff = Depends(require("org_profile")), db: Session = Depends(get_db)):
+    o = _profile_org(staff, body.org_id, db)
+    if body.kind not in NUMBER_KINDS:
+        raise HTTPException(400, f"Choose one of: {', '.join(NUMBER_KINDS)}")
+    if db.query(NumberRequest).filter(NumberRequest.org_id == o.id, NumberRequest.status == "pending").first():
+        raise HTTPException(409, "You already have a request waiting. Cancel it to ask for something different.")
+    r = NumberRequest(org_id=o.id, requested_by=staff.username, kind=body.kind,
+                      area=_clean(body.area, "Area"), note=_clean(body.note, "Note"))
+    db.add(r)
+    db.flush()
+    log_event(db, staff.username, "number.requested", o.id, f"{body.kind} {r.area}"[:200])
+    db.commit()
+    return _profile_out(db, o)
+
+
+@app.post("/api/org/number-requests/{req_id}/cancel")
+def cancel_number_request(req_id: str, staff: Staff = Depends(require("org_profile")), db: Session = Depends(get_db)):
+    r = db.get(NumberRequest, req_id)
+    if not r or not _mine(staff, r.org_id):
+        raise HTTPException(404, "Request not found")
+    if r.status != "pending":
+        raise HTTPException(409, f"This request is already {r.status}")
+    r.status, r.decided_by, r.decided_at = "cancelled", staff.username, datetime.now(timezone.utc)
+    log_event(db, staff.username, "number.request_cancelled", r.org_id)
+    db.commit()
+    return _profile_out(db, db.get(Organization, r.org_id))
+
+
+def _number_taken(db: Session, number: str, org_id: str) -> str | None:
+    """Why this number cannot be an organisation's dedicated number, or None."""
+    if number == re.sub(r"[^\d+]", "", settings.get("TELEPHONY_FROM", org_id=None)):
+        return "This is the platform's shared number; buy a separate number for the organisation"
+    if db.query(Organization).filter(Organization.calling_number == number, Organization.id != org_id).first():
+        return "This number is already assigned to another organisation"
+    for row in db.query(OrgSecret).filter(OrgSecret.name == "TELEPHONY_FROM", OrgSecret.org_id.isnot(None),
+                                          OrgSecret.org_id != org_id):
+        if re.sub(r"[^\d+]", "", row.value or "") == number:
+            return "Another organisation calls from this number with its own phone account"
+    return None
+
+
+def _assign(db: Session, staff: Staff, o: Organization, raw: str) -> None:
+    number = re.sub(r"[\s\-()]", "", raw or "")
+    if number and not _E164.match(number):
+        raise HTTPException(400, "Enter the number in +E.164 form, e.g. +918045671234")
+    if number and (why := _number_taken(db, number, o.id)):
+        raise HTTPException(409, why)
+    before = o.calling_number
+    o.calling_number = number or None
+    log_event(db, staff.username, "number.assigned" if number else "number.released", o.id,
+              f"{security.mask_phone(before) if before else '-'} -> {security.mask_phone(number) if number else '-'}")
+
+
+@app.post("/api/number-requests/{req_id}/assign")
+def assign_number(req_id: str, body: AssignNumberIn, staff: Staff = Depends(require("orgs")), db: Session = Depends(get_db)):
+    """Platform admin: the number was bought on the platform's phone account; give it to the organisation."""
+    r = db.get(NumberRequest, req_id)
+    if not r:
+        raise HTTPException(404, "Request not found")
+    if r.status != "pending":
+        raise HTTPException(409, f"This request is already {r.status}")
+    if not body.number.strip():
+        raise HTTPException(400, "Enter the number to assign")
+    o = db.get(Organization, r.org_id)
+    _assign(db, staff, o, body.number)
+    r.status, r.number, r.decided_by, r.decided_at = "assigned", o.calling_number, staff.username, datetime.now(timezone.utc)
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(409, "This number is already assigned to another organisation")
+    return _request_out(db, r)
+
+
+@app.post("/api/number-requests/{req_id}/reject")
+def reject_number_request(req_id: str, body: RejectIn, staff: Staff = Depends(require("orgs")), db: Session = Depends(get_db)):
+    r = db.get(NumberRequest, req_id)
+    if not r:
+        raise HTTPException(404, "Request not found")
+    if r.status != "pending":
+        raise HTTPException(409, f"This request is already {r.status}")
+    r.status, r.reason = "rejected", _clean(body.reason, "Reason") or None
+    r.decided_by, r.decided_at = staff.username, datetime.now(timezone.utc)
+    log_event(db, staff.username, "number.request_rejected", r.org_id)
+    db.commit()
+    return _request_out(db, r)
+
+
+@app.put("/api/orgs/{org_id}/calling-number")
+def set_calling_number(org_id: str, body: AssignNumberIn, staff: Staff = Depends(require("orgs")), db: Session = Depends(get_db)):
+    """Platform admin: assign a dedicated number directly, or release it (empty)."""
+    o = db.get(Organization, org_id)
+    if not o:
+        raise HTTPException(404, "Organisation not found")
+    _assign(db, staff, o, body.number)
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(409, "This number is already assigned to another organisation")
+    return _profile_out(db, o)
 
 
 # ------------------------------------------------------------------ web UI

@@ -14,6 +14,8 @@ os.environ["SMS_CODES_PER_HOUR"] = "1000"   # scenario suites call the same seed
 os.environ["LOGIN_FAILS_PER_ADDRESS"] = "100000"   # every test client shares one address; test_lockout sets real limits
 os.environ["LOGIN_FAILS_PER_ACCOUNT"] = "100000"
 os.environ["BACKGROUND_JOBS"] = "off"
+os.environ["MAX_DIALS_PER_ROUND"] = "1000"   # the shared test database holds many queued calls; dial them all
+os.environ["CALL_WINDOW"] = "00:00-23:59"   # suites run at any hour; calling-hours tests set the real 09:00-18:00
 os.environ["WEBHOOK_SECRET"] = "hook-secret"
 os.environ.pop("SARVAM_API_KEY", None)
 os.environ["VOICE_PROVIDER"] = "sarvam"  # requested but no key -> must fall back, not crash

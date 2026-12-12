@@ -479,10 +479,11 @@ class GeminiBrain:
 class OpenAIBrain:
     """Same job as ClaudeBrain, through any OpenAI-compatible chat API: your own model behind the LLM
     monitor's gateway (ASTRA_LLM=local, LOCAL_LLM_URL / LOCAL_LLM_KEY / LOCAL_LLM_MODEL) or OpenAI itself
-    (ASTRA_LLM=openai). Same data rules: only the redacted payload leaves the server, and the reply passes
+    (ASTRA_LLM=openai) or Groq (ASTRA_LLM=groq, GROQ_API_KEY / GROQ_MODEL). Same data rules: only the redacted payload leaves the server, and the reply passes
     _safe_reply before Astra speaks it. Slow or failing: offline answers for that turn."""
 
-    def __init__(self, business: str, base_url: str, api_key: str, model: str, timeout: float):
+    def __init__(self, business: str, base_url: str, api_key: str, model: str, timeout: float,
+                 extra: dict | None = None):
         import httpx
 
         self._httpx = httpx
@@ -497,6 +498,7 @@ class OpenAIBrain:
                                  follow_redirects=False)
         self.base_url = base_url
         self.recheck = False
+        self.extra = extra or {}   # provider-specific request fields (Groq: reasoning effort)
 
     def converse(self, ctx: dict) -> dict | None:
         if self.recheck:
@@ -527,7 +529,7 @@ class OpenAIBrain:
                                 "json_schema": {"name": "astra_reply", "strict": True, "schema": SCHEMA}},
             "max_tokens": 600,
             "temperature": 0.4,
-        }
+        } | self.extra
         with self._lock:
             self.stats["calls"] += 1
         try:
@@ -572,6 +574,10 @@ class OpenAIBrain:
 LOCAL_TIMEOUT = float(os.getenv("ASTRA_LOCAL_LLM_TIMEOUT", "8"))   # a self-hosted model may need a little longer
 
 
+GROQ_URL = "https://api.groq.com/openai/v1"
+GROQ_MODEL = "openai/gpt-oss-120b"
+
+
 def _setting(name: str, default: str = "") -> str:
     from . import settings
     return settings.get(name, default).strip()
@@ -587,6 +593,8 @@ def _provider() -> str:
         return "local"
     if requested == "openai":
         return "openai"
+    if requested == "groq":
+        return "groq"
     return "off"
 
 
@@ -613,6 +621,12 @@ def status() -> dict:
             warnings.append("ASTRA_LLM=openai but OPENAI_API_KEY is empty; Astra uses offline answers only.")
         return {"requested": requested, "provider": provider, "active": ok,
                 "model": (_setting("OPENAI_MODEL") or "gpt-5-mini") if ok else None, "warnings": warnings}
+    if provider == "groq":
+        ok = bool(_setting("GROQ_API_KEY"))
+        if not ok:
+            warnings.append("ASTRA_LLM=groq but GROQ_API_KEY is empty; Astra uses offline answers only.")
+        return {"requested": requested, "provider": provider, "active": ok,
+                "model": (_setting("GROQ_MODEL") or GROQ_MODEL) if ok else None, "warnings": warnings}
     on = provider == "claude"
     try:
         import anthropic  # noqa: F401
@@ -645,13 +659,19 @@ def _build(business: str):
     if p == "openai":
         return OpenAIBrain(business, "https://api.openai.com/v1", _setting("OPENAI_API_KEY"),
                            _setting("OPENAI_MODEL") or "gpt-5-mini", TIMEOUT)
+    if p == "groq":
+        model = _setting("GROQ_MODEL") or GROQ_MODEL
+        # gpt-oss models think before answering: keep that short (a caller is waiting) and leave room for it
+        extra = {"reasoning_effort": "low", "max_tokens": 1500} if model.startswith("openai/gpt-oss") else {}
+        return OpenAIBrain(business, GROQ_URL, _setting("GROQ_API_KEY"), model, TIMEOUT, extra)
     return ClaudeBrain(business, _setting("ANTHROPIC_API_KEY") or None, _setting("ASTRA_LLM_MODEL") or MODEL)
 
 
 _BRAINS: dict[tuple, object] = {}
 _BRAINS_LOCK = threading.Lock()
 _FINGERPRINT_KEYS = ("ASTRA_LLM", "GEMINI_API_KEY", "ASTRA_GEMINI_MODEL", "ANTHROPIC_API_KEY", "ASTRA_LLM_MODEL",
-                     "LOCAL_LLM_URL", "LOCAL_LLM_KEY", "LOCAL_LLM_MODEL", "OPENAI_API_KEY", "OPENAI_MODEL")
+                     "LOCAL_LLM_URL", "LOCAL_LLM_KEY", "LOCAL_LLM_MODEL", "OPENAI_API_KEY", "OPENAI_MODEL",
+                     "GROQ_API_KEY", "GROQ_MODEL")
 
 
 def current(business: str):

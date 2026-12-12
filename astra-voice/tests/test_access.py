@@ -260,7 +260,7 @@ def test_connect_google_on_profile_then_sign_in_lands_on_admin_profile(google):
 
     with TestClient(main.app) as c:
         r, _ = _go(c, "/api/auth/sso/google/start")
-        assert r.status_code == 303 and r.headers["location"] == "/admin.html#profile"
+        assert r.status_code == 303 and r.headers["location"] == "/"
         c.headers.update(H)
         assert c.get("/api/auth/me").json()["username"] == "admin"
         assert c.get("/api/users").status_code == 200
@@ -303,7 +303,7 @@ def test_admin_email_signs_in_the_admin_only_when_verified(google, monkeypatch):
     google.update(email_verified=True)
     with TestClient(main.app) as c:
         r, _ = _go(c, "/api/auth/sso/google/start")
-        assert r.headers["location"] == "/admin.html#profile"
+        assert r.headers["location"] == "/"
         c.headers.update(H)
         assert c.get("/api/auth/me").json()["username"] == "admin"
     with SessionLocal() as db:                                          # it was linked on the way

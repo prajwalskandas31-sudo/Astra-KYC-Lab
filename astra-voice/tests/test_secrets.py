@@ -157,14 +157,14 @@ def test_test_calls_use_the_orgs_twilio_are_limited_and_recorded(org_twilio, mon
     # Twilio reports the recording; the webhook is checked with the org's own auth token
     q = f"call_id={cid}&t={telephony.call_token(cid)}"
     rec = {"RecordingSid": "RE" + "a" * 32, "RecordingStatus": "completed", "RecordingDuration": "41"}
+    monkeypatch.setattr(telephony, "fetch_recording", lambda sid: (b"ID3fake-mp3", "audio/mpeg") if sid == rec["RecordingSid"] else None)
     from fastapi.testclient import TestClient
     from server.main import app
     raw = TestClient(app)
     assert hook(raw, f"/api/telephony/twilio/recording?{q}", rec, sign=False).status_code == 403
     signed = {"x-twilio-signature": twilio_sign(f"http://testserver/api/telephony/twilio/recording?{q}", rec, ORG_TOKEN)}
     assert raw.post(f"/api/telephony/twilio/recording?{q}", data=rec, headers=signed).status_code == 200
-    assert boss.get(f"/api/calls/{cid}").json()["recording"] == {"seconds": 41}
-    monkeypatch.setattr(telephony, "fetch_recording", lambda sid: (b"ID3fake-mp3", "audio/mpeg") if sid == rec["RecordingSid"] else None)
+    assert boss.get(f"/api/calls/{cid}").json()["recording"]["seconds"] == 41
     audio = boss.get(f"/api/calls/{cid}/recording")
     assert audio.status_code == 200 and audio.content == b"ID3fake-mp3" and audio.headers["content-type"] == "audio/mpeg"
     other_org_admin, _, _ = invite_and_join(admin(), "org_admin", new_org())
