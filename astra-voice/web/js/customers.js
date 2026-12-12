@@ -1,4 +1,5 @@
 import { api, esc, pill, loadConfig, providerBanner, LANG_LABEL, staffNav, fmtTime } from "./common.js";
+import { openCustomerForm as openForm } from "./customer-form.js";
 
 const STATUSES = ["Pending", "Completed", "Needs human", "No answer", "Callback requested", "Refused"];
 let me = { role: "agent", permissions: [] };
@@ -21,7 +22,7 @@ function renderStats(customers) {
 
 function renderRows(customers) {
   if (!customers.length) {
-    $("rows").innerHTML = `<tr><td colspan="9" class="empty">No customers yet.${me.permissions.includes("upload") ? " Upload a CSV to add them." : " Ask an admin to upload a customer list."}</td></tr>`;
+    $("rows").innerHTML = `<tr><td colspan="9" class="empty">No customers yet.${me.permissions.includes("upload") ? " Click “Add customer” or upload a CSV." : " Ask an admin to upload a customer list."}</td></tr>`;
     return;
   }
   $("rows").innerHTML = customers.map((c) => {
@@ -42,6 +43,7 @@ function renderRows(customers) {
         ${canCall ? `<a class="btn small primary" href="/call.html?customer=${encodeURIComponent(c.id)}${flowParam()}">${rec ? "Call again" : "Start call"}</a>` : ""}
         ${canCall ? `<a class="btn small" href="/call.html?flow=form&customer=${encodeURIComponent(c.id)}" title="Simulate this customer calling Astra: form help or KYC">Customer calls in</a>` : ""}
         ${rec ? `<a class="btn small" href="/record.html?id=${encodeURIComponent(rec.id)}">Record</a>` : ""}
+        ${me.permissions.includes("upload") ? `<button class="btn small" data-edit="${esc(c.id)}" title="Change this customer's details">Edit</button>` : ""}
         ${me.permissions.includes("erase") ? `<button class="btn small danger" data-erase="${esc(c.id)}" data-name="${esc(c.name)}" title="Delete this customer and all their call records (right to erasure)">Erase</button>` : ""}
       </td>
     </tr>`;
@@ -88,6 +90,7 @@ async function loadWorkflows() {
 async function refresh() {
   try {
     const customers = await api("/customers");
+    customersById = Object.fromEntries(customers.map((c) => [c.id, c]));
     renderStats(customers);
     renderRows(customers);
   } catch (e) {
@@ -96,6 +99,8 @@ async function refresh() {
 }
 
 $("rows").addEventListener("click", async (e) => {
+  const ed = e.target.closest("button[data-edit]");
+  if (ed) return customersById[ed.dataset.edit] && openCustomerForm(customersById[ed.dataset.edit]);
   const er = e.target.closest("button[data-erase]");
   if (er) {
     if (!confirm(`Erase ${er.dataset.name} and all their call records? This cannot be undone.`)) return;
@@ -122,6 +127,15 @@ $("csv").addEventListener("change", async (e) => {
   }
   e.target.value = "";
 });
+
+// "Add customer" and "Edit": the shared form (customer-form.js).
+let customersById = {};
+function savedMsg(c, edited) {
+  showMsg(`${edited ? "Saved changes to" : "Added"} ${esc(c.name)}.${c.warning ? ` Note: ${esc(c.warning)}.` : ""}`, c.warning ? "warn" : "info");
+  refresh();
+}
+function openCustomerForm(c = null) { openForm(c, savedMsg); }
+$("addBtn").addEventListener("click", () => openCustomerForm());
 
 // Two clicks to reset, so call records aren't wiped by accident.
 let resetArmed = null;
@@ -155,7 +169,7 @@ window.addEventListener("pageshow", (e) => { if (e.persisted) refresh(); });
   await loadWorkflows();
   const isAdmin = me.role === "admin";
   $("reset").hidden = !isAdmin || !cfg.demo_mode;
-  document.querySelector('label[for="csv"]').hidden = !me.permissions.includes("upload");
+  document.querySelector('label[for="csv"]').hidden = $("addBtn").hidden = !me.permissions.includes("upload");
   $("wf").hidden = document.querySelector('label[for="wf"]').hidden = !me.permissions.includes("workflows");
   if (me.org) $("listTitle").textContent = `${me.org} customers`;
   refresh();

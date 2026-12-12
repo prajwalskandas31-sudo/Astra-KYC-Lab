@@ -205,6 +205,10 @@ async def security_headers(request: Request, call_next):
         response.headers.setdefault("Strict-Transport-Security", "max-age=31536000")
     if request.url.path.startswith("/api/"):
         response.headers.setdefault("Cache-Control", "no-store")   # records and personal data are never cached
+    else:
+        # Pages, scripts and styles: the browser keeps a copy but asks each time whether it changed (a quick 304 if not),
+        # so an update shows on the next normal reload instead of an old script running from the cache.
+        response.headers.setdefault("Cache-Control", "no-cache")
     return response
 
 
@@ -1019,22 +1023,56 @@ def get_customer(customer_id: str, staff: Staff = Depends(require("customers")),
 
 
 class CustomerPatch(BaseModel):
-    language: str
+    """Only the fields sent change; a field left out keeps its value."""
+    language: str | None = Field(None, max_length=1000)
+    name: str | None = Field(None, max_length=1000)
+    phone: str | None = Field(None, max_length=100)
+    date_of_birth: str | None = Field(None, max_length=40)
+    pan_last4: str | None = Field(None, max_length=40)
+    address: str | None = Field(None, max_length=5000)
+    purpose: str | None = Field(None, max_length=1000)
+
+
+_DETAILS = ("name", "phone", "date_of_birth", "pan_last4", "address", "purpose")
 
 
 @app.patch("/api/customers/{customer_id}")
 def update_customer(customer_id: str, body: CustomerPatch, staff: Staff = Depends(require("customers")),
                     db: Session = Depends(get_db)):
-    """Set the language Astra calls this customer in. A fixed language wins over the PIN code / city in the address;
-    'auto' goes back to choosing by location."""
+    """Edit a customer. The language (anyone who works with customers) wins over the PIN code / city in the address;
+    'auto' goes back to choosing by location. The other details need the right to add customers and pass the same
+    checks as a new customer."""
     cust = _get_customer(db, staff, customer_id)
-    lang = _LANG_ALIASES.get(body.language.strip().lower())
-    if not lang:
+    sent = body.model_dump(exclude_none=True)
+    if not sent:
+        raise HTTPException(400, "Nothing to change")
+    if "language" in sent and not _LANG_ALIASES.get(sent["language"].strip().lower()):
         raise HTTPException(400, f"language must be auto or one of {', '.join(LANGS)}")
-    old, cust.language = cust.language, lang
-    log_event(db, staff.username, "customer.language", customer_id, f"{old} -> {lang}")
+    changed = [k for k in _DETAILS if k in sent]
+    if changed:
+        if "upload" not in staff.perms:
+            raise HTTPException(403, f"Your role ({staff.role}) cannot edit customer details")
+        current = {"name": cust.name, "phone": cust.phone, "date_of_birth": cust.date_of_birth,
+                   "pan_last4": cust.pan_last4, "address": cust.address, "purpose": cust.purpose,
+                   "language": cust.language}
+        known = {h for (h,) in db.query(Customer.phone_hash).filter(Customer.id != GUEST_ID, Customer.id != cust.id,
+                                                                       _org_eq(Customer.org_id, staff.org_id))}
+        fresh, problem, warning = _new_customer({**current, **sent}, known, staff.org_id)
+        if not fresh:
+            raise HTTPException(409 if "already on the list" in problem else 400, problem[:1].upper() + problem[1:])
+        for k in ("name", "date_of_birth", "pan_last4", "address", "purpose"):
+            setattr(cust, k, getattr(fresh, k))
+        if "phone" in sent:
+            cust.set_phone(fresh.phone)
+        log_event(db, staff.username, "customer.edited", customer_id, ", ".join(changed))   # which fields, never values
+    else:
+        warning = None
+    if "language" in sent:
+        lang = _LANG_ALIASES[sent["language"].strip().lower()]
+        old, cust.language = cust.language, lang
+        log_event(db, staff.username, "customer.language", customer_id, f"{old} -> {lang}")
     db.commit()
-    return _customer_out(cust)
+    return {**_customer_out(cust), "warning": warning}
 
 
 @app.delete("/api/customers/{customer_id}")
@@ -1078,6 +1116,60 @@ def _parse_dob(value: str) -> str | None:
     return None
 
 
+def _new_customer(row: dict, known: set, org_id) -> tuple[Customer | None, str | None, str | None]:
+    """One customer from a CSV row or the "Add customer" form, checked the same way for both.
+    Returns (customer, problem, warning): no customer when there is a problem; a warning (Aadhaar masked) still adds.
+    `known`: phone indexes already on this organisation's list; the new number is added to it."""
+    row = {str(k).strip().lower(): _CONTROL.sub(" ", v if isinstance(v, str) else "").strip()
+           for k, v in row.items() if k}
+    get = lambda k: row.get(k) or ""   # noqa: E731
+    lang = _LANG_ALIASES.get(get("language").lower())
+    dob = _parse_dob(get("date_of_birth"))
+    pan = re.sub(r"\D", "", get("pan_last4"))[-4:]
+    if not get("name") or not lang or not dob or len(pan) != 4 or not get("address"):
+        return None, ("check name, language (en/hi/kn/ta/te/mr/bn/gu/ml/pa/or or auto), "
+                      "date_of_birth (YYYY-MM-DD) and 4-digit pan_last4"), None
+    phone = security.indian_mobile(get("phone"))
+    if not phone:
+        return None, "phone must be a 10-digit Indian mobile number", None
+    if security.phone_index(phone) in known:
+        return None, f"{security.mask_phone(phone)} is already on the list; not added again", None
+    too_long = [k for k, cap in CSV_CELL_CAPS.items() if len(get(k)) > cap]
+    if too_long:
+        return None, (f"{', '.join(too_long)} too long (name up to {CSV_CELL_CAPS['name']} characters, "
+                      f"address up to {CSV_CELL_CAPS['address']})"), None
+    known.add(security.phone_index(phone))
+    address, red = nlu.redact(get("address"))
+    c = Customer(name=get("name"), language=lang, date_of_birth=dob, pan_last4=pan, address=address,
+                 purpose=get("purpose") or "KYC confirmation", org_id=org_id)
+    c.set_phone(phone)
+    return c, None, "an Aadhaar/PAN number in the address was masked" if red else None
+
+
+class CustomerIn(BaseModel):
+    name: str = Field("", max_length=1000)
+    phone: str = Field("", max_length=100)
+    language: str = Field("auto", max_length=40)
+    date_of_birth: str = Field("", max_length=40)
+    pan_last4: str = Field("", max_length=40)
+    address: str = Field("", max_length=5000)
+    purpose: str = Field("", max_length=1000)
+
+
+@app.post("/api/customers")
+def add_customer(body: CustomerIn, staff: Staff = Depends(require("upload")), db: Session = Depends(get_db)):
+    """Add one customer by hand: the same checks as a CSV row (Indian mobile, no repeats, PAN last 4 only)."""
+    known = {h for (h,) in db.query(Customer.phone_hash).filter(Customer.id != GUEST_ID,
+                                                                   _org_eq(Customer.org_id, staff.org_id))}
+    c, problem, warning = _new_customer(body.model_dump(), known, staff.org_id)
+    if not c:
+        raise HTTPException(409 if "already on the list" in problem else 400, problem[:1].upper() + problem[1:])
+    db.add(c)
+    log_event(db, staff.username, "customer.added", None, "1 added by hand")
+    db.commit()
+    return {**_customer_out(c), "warning": warning}
+
+
 @app.post("/api/customers/upload")
 async def upload_customers(file: UploadFile = File(...), staff: Staff = Depends(require("upload")),
                            db: Session = Depends(get_db)):
@@ -1099,32 +1191,12 @@ async def upload_customers(file: UploadFile = File(...), staff: Staff = Depends(
         if added >= MAX_CSV_ROWS:
             errors.append(f"Stopped after {MAX_CSV_ROWS} rows")
             break
-        row = {k.strip().lower(): _CONTROL.sub(" ", v if isinstance(v, str) else "").strip() for k, v in row.items() if k}
-        lang = _LANG_ALIASES.get(row["language"].lower())
-        dob = _parse_dob(row["date_of_birth"])
-        pan = re.sub(r"\D", "", row["pan_last4"])[-4:]
-        if not row["name"] or not lang or not dob or len(pan) != 4 or not row["address"]:
-            errors.append(f"Row {i}: check name, language (en/hi/kn/ta/te/mr/bn/gu/ml/pa/or or auto), date_of_birth (YYYY-MM-DD) and 4-digit pan_last4")
+        c, problem, warning = _new_customer(row, known, staff.org_id)
+        if warning:
+            errors.append(f"Row {i}: {warning}")
+        if not c:
+            errors.append(f"Row {i}: {problem}")
             continue
-        phone = security.indian_mobile(row["phone"])
-        if not phone:
-            errors.append(f"Row {i}: phone must be a 10-digit Indian mobile number")
-            continue
-        if security.phone_index(phone) in known:
-            errors.append(f"Row {i}: {security.mask_phone(phone)} is already on the list; not added again")
-            continue
-        too_long = [k for k, cap in CSV_CELL_CAPS.items() if len(row.get(k) or "") > cap]
-        if too_long:
-            errors.append(f"Row {i}: {', '.join(too_long)} too long (name up to {CSV_CELL_CAPS['name']} characters, "
-                          f"address up to {CSV_CELL_CAPS['address']})")
-            continue
-        known.add(security.phone_index(phone))
-        address, red = nlu.redact(row["address"])
-        if red:
-            errors.append(f"Row {i}: an Aadhaar/PAN number in the address was masked")
-        c = Customer(name=row["name"], language=lang, date_of_birth=dob, pan_last4=pan, address=address,
-                     purpose=row.get("purpose") or "KYC confirmation", org_id=staff.org_id)
-        c.set_phone(phone)
         db.add(c)
         new.append(c)
         added += 1
@@ -1355,7 +1427,7 @@ def _start(db: Session, cust: Customer, channel: str, by: str, language: str | N
     elif flow == "form":
         if cust.id == GUEST_ID:
             info["name"] = ""
-        state, utt = form_agent.start(info, BUSINESS, _call_forms(db, {}))
+        state, utt = form_agent.start(info, BUSINESS, _call_forms(db, {}), ask_lang=by == "inbound")
     else:
         state, utt = dialogue.start(info, BUSINESS)
     call.state = state
@@ -1953,7 +2025,14 @@ async def tel_inbound(kind: str, request: Request, key: str = "", db: Session = 
     call.channel_ref = form.get("CallSid") or form.get("CallUUID")
     log_event(db, "telephony", "call.inbound", call.id)
     db.commit()
-    return Response(telephony.response_xml(kind, first["text"], call.state["lang"], call.id, False), media_type="application/xml")
+    return Response(telephony.response_xml(kind, first["text"], call.state["lang"], call.id, False,
+                                           parts=first.get("parts"), hints=_lang_hints(call.state)),
+                    media_type="application/xml")
+
+
+def _lang_hints(state: dict) -> str | None:
+    """While the caller picks a language, tell the phone's speech recogniser to expect language names."""
+    return form_agent.fp.LANG_PICK_HINTS if state.get("step") == "lang_pick" else None
 
 
 @app.post("/api/telephony/{kind}/turn")
@@ -1971,7 +2050,8 @@ async def tel_turn(kind: str, request: Request, call_id: str, t: str = "", db: S
             db.commit()
             s = call.state
             return telephony.response_xml(kind, utt["text"], s["lang"], call.id, s["ended"], bool(s.get("slow")),
-                                          wait=telephony.WRITING_TIMEOUT if s.get("cur") else 0)
+                                          wait=telephony.WRITING_TIMEOUT if s.get("cur") else 0,
+                                          parts=utt.get("parts"), hints=_lang_hints(s))
     # the conversation model may take a few seconds: keep the event loop free
     return Response(await asyncio.to_thread(turn), media_type="application/xml")
 

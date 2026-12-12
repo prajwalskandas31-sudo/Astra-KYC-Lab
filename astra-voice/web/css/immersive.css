@@ -55,7 +55,6 @@ html.immersive .logo-mark::after {
 @property --spin { syntax: "<angle>"; inherits: false; initial-value: 0deg; }
 @keyframes spin { to { --spin: 360deg; } }
 html.immersive .nav a.active { background: var(--brand-soft); color: #fff; box-shadow: 0 0 0 1px rgba(139,133,255,.35) inset; }
-html.immersive .fx-toggle { margin-left: 4px; }
 
 /* ---------------------------------------------------------------- type */
 html.immersive h1 {
@@ -150,7 +149,6 @@ html.immersive .phone {
   border-radius: 30px; overflow: visible;
   backdrop-filter: blur(2px) saturate(130%); -webkit-backdrop-filter: blur(2px) saturate(130%);   /* let the 3D core show through */
 }
-html.fx-off .phone { backdrop-filter: blur(16px); }
 html.immersive .avatar { background: var(--grad); box-shadow: 0 0 30px -4px rgba(139, 92, 246, .8); color: #fff; }
 /* the 3D voice core (scene3d.js) shows through here */
 html.immersive:not(.fx-off) .orb { width: 150px; height: 150px; margin: 22px auto; background: transparent !important; color: rgba(255,255,255,.92); }
@@ -200,7 +198,7 @@ html.immersive main.has-core > h1:not(:has(+ .lede)) { min-height: 190px; }
 }
 
 /* ---------------------------------------------------------------- off / still */
-html.fx-off .tilt, html.fx-still .tilt { transform: none !important; }
+html.fx-still .tilt { transform: none !important; }
 html.fx-still .reveal, html.fx-still .bubble { opacity: 1 !important; transform: none !important; animation: none !important; }
 html.fx-still .logo-mark::after, html.fx-still .kicker i { animation: none; }
 @media (prefers-reduced-motion: reduce) {

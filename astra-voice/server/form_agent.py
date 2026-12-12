@@ -167,6 +167,8 @@ class FormCall(Call):
 
     def ask(self) -> dict:
         step = self.s["step"]
+        if step == "lang_pick":
+            return fp.lang_pick(self.business)
         if step == "menu":
             return self.F("menu" if self.s.get("awaiting") == "option" else "how_help")
         if step == "form_select":
@@ -424,6 +426,8 @@ class FormCall(Call):
             return self.L("thanks"), "Call already ended"
         if cut is not None:
             s["barge_ins"] += 1
+        if s["step"] == "lang_pick":
+            return self._on_lang_pick(text, silence)
         if silence or not text.strip():
             return self._silence(cut)
         s["silences"] = s["false_barge_ins"] = 0
@@ -470,6 +474,38 @@ class FormCall(Call):
                 self._on_menu(text, ts, cut) if s["step"] == "menu" else
                 self._on_select(text) if s["step"] == "form_select" else self._on_fill(text, toks, ts, side, go_next))
         return (join(prefix, utt) if prefix else utt), note
+
+    def _on_lang_pick(self, text: str, silence: bool) -> tuple[dict, str]:
+        """First turn of an incoming call: the caller names a language, or simply talks in one.
+        Two silences or two unclear answers: go on in the call's starting language (the menu says how to switch)."""
+        s = self.s
+        if silence or not text.strip():
+            s["silences"] += 1
+            if s["silences"] >= 2:
+                return self._picked(s["lang"], text, "No language chosen")
+            return fp.lang_pick(self.business), "Silence; asked again which language"
+        if is_private(text):
+            self._private = True
+        if nlu.wants_stop(text):
+            return self._stop()
+        if nlu.wants_human(text):
+            return self.end(STATUS_NEEDS_HUMAN, self.L("handoff"), "Customer asked for a person"), "Asked for a human"
+        lang = nlu.requested_lang(text) or nlu.detect_lang(text, None)
+        if lang:
+            return self._picked(fp.form_lang(lang), text, f"Caller chose {lang}")
+        s["fails"] += 1
+        if s["fails"] >= 2:
+            return self._picked(s["lang"], text, "Language not recognised")
+        return fp.lang_pick(self.business), "Language not recognised; asked again"
+
+    def _picked(self, lang: str, text: str, note: str) -> tuple[dict, str]:
+        s = self.s
+        s.update(lang=lang, step="menu", fails=0, silences=0, lang_source=f"{note}; call went on in {lang}")
+        ts = set(nlu.tokens(text))
+        if ts & _WANT_FORM or ts & _WANT_KYC:   # "Hindi, form bharna hai": the language and the request together
+            utt, more = self._on_menu(text, ts, None)
+            return join(self.F("recorded"), utt), f"{note}. {more}"
+        return join(self.F("recorded"), self.F("how_help")), note
 
     def _says_next(self, text: str, ts: set[str]) -> bool:
         if ts & _CALL or nlu.yes_no(text) == "no":
@@ -567,14 +603,18 @@ class FormCall(Call):
         return self._unclear(self.F("which_number")), "Unclear"
 
 
-def start(customer: dict, business, forms: list[dict]) -> tuple[dict, dict]:
+def start(customer: dict, business, forms: list[dict], ask_lang: bool = False) -> tuple[dict, dict]:
+    """`ask_lang`: open with "which language?" (incoming phone calls, where nobody chose a language beforehand)."""
     state = new_state(fp.form_lang(customer.get("language")))
-    state.update(flow="form", step="menu", own_lang=customer.get("language"), form_id=None, cur=None, explained=[], skipped=[], awaiting=None,
-                 form_kind=None, turn_kind="form")
+    state.update(flow="form", step="lang_pick" if ask_lang else "menu", own_lang=customer.get("language"), form_id=None,
+                 cur=None, explained=[], skipped=[], awaiting=None, form_kind=None, turn_kind="form")
     if customer.get("lang_source"):
         state["lang_source"] = customer["lang_source"]
     call = FormCall(state, customer, business, forms)
-    utt = join(call.F("greeting" if customer.get("name") else "greeting_guest"), call.F("recorded"), call.F("how_help"))
+    if ask_lang:
+        utt = fp.lang_pick(call.business)
+    else:
+        utt = join(call.F("greeting" if customer.get("name") else "greeting_guest"), call.F("recorded"), call.F("how_help"))
     call.remember(utt)
     return state, utt
 
