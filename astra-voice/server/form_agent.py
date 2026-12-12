@@ -17,6 +17,7 @@ normal here, because the customer is busy writing.
 
 import re
 from datetime import datetime
+from difflib import SequenceMatcher
 
 from . import brain, dialogue, nlu
 from . import form_prompts as fp
@@ -139,8 +140,88 @@ def speakable(label: str) -> str:
 
 
 def form_name(form: dict) -> str:
+    """'Form 3, Account Opening': the number callers can say, then the name."""
     title = speakable(form["title"])
+    if form.get("serial"):
+        return f"Form {form['serial']}, {title}"
     return f"Form {form['code']}, {title}" if form.get("code") else title
+
+
+_POSITION = {"first": 1, "second": 2, "third": 3, "fourth": 4, "last": -1, "1st": 1, "2nd": 2, "3rd": 3, "4th": 4,
+             **{k: v for k, v in _ORDINALS.items()}, "दूसरे": 2, "दूसरी": 2, "तीसरी": 3, "आखिरी": -1, "आख़िरी": -1,
+             "ಎರಡನೇ": 2, "ಎರಡನೆಯ": 2, "ಮೂರನೇ": 3, "ಕೊನೆಯ": -1, "இரண்டாவது": 2, "மூன்றாவது": 3, "கடைசி": -1,
+             "రెండవ": 2, "రెండో": 2, "మూడవ": 3, "చివరి": -1}
+LIST_ALL_UP_TO = 4   # more forms than this: ask for the number instead of reading every name
+# Words in a form's name that say nothing about which form it is.
+_TITLE_FILLER = {"form", "the", "of", "for", "and", "or", "a", "an", "to", "in", "application", "request", "slip", "no", "number"}
+
+
+def _title_words(form: dict) -> set[str]:
+    words = {w for w in nlu.tokens(speakable(form["title"])) if w not in _TITLE_FILLER and len(w) > 1}
+    return words or set(nlu.tokens(form["title"]))
+
+
+def _close(word: str, said: set[str]) -> bool:
+    """'acount' ~ 'account', 'withdrawl' ~ 'withdrawal': speech recognisers and callers misspell names."""
+    if word in said:
+        return True
+    if len(word) < 4:
+        return False
+    return any(len(s) >= 3 and SequenceMatcher(None, word, s).ratio() >= 0.8 for s in said)
+
+
+def match_forms(forms: list[dict], text: str, need_word: bool = False, whole_name: bool = False) -> list[dict]:
+    """The forms a caller means: [one] when clear, [several] when more than one fits, [] when none.
+
+    By number ("form 3", "number 3", "ಮೂರನೇ ಫಾರ್ಮ್"; a bare "3" only when not `need_word`), by the code printed
+    on the paper ("form B"), or by name ("the account opening form", also misspelt or in the caller's words).
+    `need_word`: only when the caller says "form" (in the middle of a form, "3" is a box, not a form).
+    `whole_name`: a name counts only if every word of it was said (switching forms mid-call)."""
+    toks = [_LETTERS.get(t, t) for t in nlu.tokens(text)]
+    said = set(toks)
+    has_word = bool(said & _FORM_WORD)
+    if need_word and not has_word:
+        return []
+    if has_word:   # the number must sit next to "form": "form 3", "form number 3", "3rd form"; not "box 3 of this form"
+        near = []
+        for i, t in enumerate(toks):
+            if t in _FORM_WORD:
+                near += [w for w in toks[i + 1:i + 3] if w not in ("number", "no")][:1] + toks[max(0, i - 1):i]
+        # "form to fill" is not form 2: sound-alikes count only in a short reply ("form to")
+        nums = numbers(" ".join(w for w in near if w not in _HOMOPHONES or len(toks) <= 3))
+    else:
+        nums = [] if need_word else numbers(text)
+    if nums:
+        hit = [f for f in forms if f.get("serial") in nums]
+        if len(hit) == 1 or (hit and len(nums) == 1):
+            return hit[:1]
+    for i, t in enumerate(toks):   # "form B", "B form"
+        if t in _FORM_WORD:
+            before = [w for w in toks[max(0, i - 1):i] if w != "a"]   # "I have a form" is not form A
+            for near in toks[i + 1:i + 2] + before:
+                hit = [f for f in forms if f.get("code") and near == f["code"].lower()]
+                if hit:
+                    return hit[:1]
+    if not need_word:
+        coded = [f for f in forms if f.get("code") and f["code"].lower() in said and not f["code"].isdigit()]
+        if len(coded) > 1:   # "a" is also an English word
+            coded = [f for f in coded if f["code"] != "A"]
+        if len(coded) == 1:
+            return coded
+    words = said | {eng for eng, native in _FORM_TOPIC.items() if said & native}
+    scored = []
+    for f in forms:
+        title = _title_words(f)
+        hits = sum(_close(w, words) for w in title)
+        if hits:
+            scored.append((hits / len(title), hits, f))
+    if not scored:
+        return []
+    scored.sort(key=lambda x: (-x[0], -x[1]))
+    best = scored[0]
+    if whole_name and best[0] < 1:
+        return []
+    return [f for sc, h, f in scored if sc >= best[0] - 0.01 and h >= best[1]]
 
 
 class FormCall(Call):
@@ -172,6 +253,11 @@ class FormCall(Call):
         if step == "menu":
             return self.F("menu" if self.s.get("awaiting") == "option" else "how_help")
         if step == "form_select":
+            choices = [f for f in self.forms if f["id"] in (self.s.get("form_choices") or [])]
+            if choices:
+                return self.F("form_which", ", ".join(form_name(f) for f in choices))
+            if len(self.forms) > LIST_ALL_UP_TO:
+                return self.F("choose_form_many", form_name(self.forms[0]))
             return self.F("choose_form", ", ".join(form_name(f) for f in self.forms))
         if self.s.get("awaiting") == "more":
             return self.F("last_done")
@@ -250,7 +336,8 @@ class FormCall(Call):
 
     # ------------------------------------------------------------ choosing the form
     def _select(self, form: dict) -> tuple[dict, str]:
-        self.s.update(form_id=form["id"], cur=None, awaiting=None, explained=[], skipped=[], form_kind=None)
+        self.s.update(form_id=form["id"], cur=None, awaiting=None, explained=[], skipped=[], form_kind=None,
+                      form_choices=None, fails=0)
         self.goto("form_fill")
         return (join(self.F("form_ready", form_name(form), count=len(form["fields"])), self.F("how_start")),
                 f"Customer has {form_name(form)}")
@@ -301,30 +388,10 @@ class FormCall(Call):
         return (join(opening.L("safety_notice"), opening.L("privacy_notice"), opening.L("consent_ask")),
                 "Option 2: KYC call")
 
-    def _find_form(self, text: str, need_word: bool = False) -> dict | None:
-        toks = [_LETTERS.get(t, t) for t in nlu.tokens(text)]
-        s = set(toks)
-        for i, t in enumerate(toks):   # "form B", "B form"
-            if t in _FORM_WORD:
-                before = [w for w in toks[max(0, i - 1):i] if w != "a"]   # "I have a form" is not form A
-                for near in toks[i + 1:i + 2] + before:
-                    for f in self.forms:
-                        if f.get("code") and near == f["code"].lower():
-                            return f
-        if need_word:
-            return None
-        coded = [f for f in self.forms if f.get("code") and f["code"].lower() in s]
-        if len(coded) > 1:   # "a" is also an English word
-            coded = [f for f in coded if f["code"] != "A"]
-        if len(coded) == 1:
-            return coded[0]
-        said = s | {eng for eng, native in _FORM_TOPIC.items() if s & native}
-        scores = [len(said & set(nlu.tokens(f["title"]))) for f in self.forms]
-        best = max(scores, default=0)
-        if best and scores.count(best) == 1:
-            return self.forms[scores.index(best)]
-        nums = numbers(text)
-        return self.forms[nums[0] - 1] if len(nums) == 1 and 1 <= nums[0] <= len(self.forms) else None
+    def _find_form(self, text: str, need_word: bool = False, whole_name: bool = False) -> dict | None:
+        """The one form the caller means, or None (none fits, or several do)."""
+        found = match_forms(self.forms, text, need_word, whole_name)
+        return found[0] if len(found) == 1 else None
 
     # ------------------------------------------------------------ finding a box by name
     def _find_field(self, text: str) -> dict | None:
@@ -466,7 +533,7 @@ class FormCall(Call):
         if cut is not None and nlu.is_backchannel(text):
             s["turn_kind"] = "backchannel"
             utt, note = self._again(cut), "Backchannel while Astra was speaking; continued"
-        elif s["step"] != "menu" and ts & _WANT_KYC:
+        elif s["step"] != "menu" and ts & _WANT_KYC and not (s["step"] == "form_select" and self._find_form(text)):
             utt, note = self._start_kyc() if self.c.get("date_of_birth") else (
                 join(self.F("not_registered"), self._short_prompt()), "KYC not possible: caller is not a known customer")
         else:
@@ -529,14 +596,32 @@ class FormCall(Call):
         return self.F("take_time") if self.s.get("cur") else self.ask()
 
     def _on_select(self, text: str) -> tuple[dict, str]:
-        form = self._find_form(text)
-        if form:
-            return self._select(form)
+        s = self.s
+        choices = [f for f in self.forms if f["id"] in (s.get("form_choices") or [])]
+        if choices:   # Astra asked "Form 2, Cash Deposit, or Form 5, Cash Withdrawal?"
+            pos = next((_POSITION[t] for t in nlu.tokens(text) if t in _POSITION), None)   # "the second one"
+            picked = [choices[pos if pos < 0 else pos - 1]] if pos and abs(pos) <= len(choices) else match_forms(choices, text)
+            if len(picked) != 1:
+                nums = numbers(text)   # "the second one"
+                if len(nums) == 1 and 1 <= nums[0] <= len(choices) and not any(f.get("serial") == nums[0] for f in self.forms):
+                    picked = [choices[nums[0] - 1]]
+            if len(picked) == 1:
+                return self._select(picked[0])
+        found = match_forms(self.forms, text)
+        if len(found) == 1:
+            return self._select(found[0])
+        if len(found) > 1:
+            s["form_choices"] = [f["id"] for f in found[:4]]
+            return self.ask(), f"{len(found)} forms fit; asked which: {', '.join(form_name(f) for f in found[:4])}"
+        s["fails"] += 1
+        s["form_choices"] = None
+        if s["fails"] >= 2:
+            return join(self.F("form_not_found"), self.ask()), "Form not recognised"
         return join(self.L("unclear"), self.ask()), "Form not recognised"
 
     def _on_fill(self, text: str, toks: list[str], ts: set[str], side: str | None, go_next: bool) -> tuple[dict, str]:
         s, count = self.s, len(self.form["fields"])
-        other = self._find_form(text, need_word=True)
+        other = self._find_form(text, need_word=True, whole_name=True)
         if other and other["id"] != s["form_id"]:
             return self._select(other)
         if any(words <= ts for words in _ALL_DONE) and nlu.yes_no(text) != "no":

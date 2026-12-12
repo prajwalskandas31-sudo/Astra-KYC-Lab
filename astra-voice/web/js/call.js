@@ -477,6 +477,11 @@ async function phoneCall() {
   }
   $("phone").hidden = !cfg.telephony?.ready;
   providerBanner(cfg, $("banners"));
+  // a phone setup that was started but is incomplete: say why only browser calls are offered
+  const phoneWhy = (cfg.telephony?.warnings || []).filter((w) => !w.includes("WEBHOOK_SECRET"));
+  if (!cfg.telephony?.ready && phoneWhy.length) {
+    banner(`Phone calls are off, so this call runs in the browser. ${phoneWhy.map(esc).join(" ")} <a href="/secrets.html">Open Secrets</a>.`, "warn", "phoneoff");
+  }
   voice = new Voice(cfg.provider.active);
   voice.onNotice = (msg) => banner(esc(msg), "info", msg);
   detector = new BargeInDetector();

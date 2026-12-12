@@ -67,7 +67,8 @@ def provider() -> str:
 
 
 def base_url() -> str:
-    return os.getenv("PUBLIC_BASE_URL", "").rstrip("/")
+    # platform level only (Secrets screen, then .env): an organisation never redirects the webhooks
+    return settings.get("PUBLIC_BASE_URL", "", org_id=None).strip().rstrip("/")
 
 
 def status() -> dict:
@@ -77,15 +78,21 @@ def status() -> dict:
         "plivo": ["PLIVO_AUTH_ID", "PLIVO_AUTH_TOKEN", "TELEPHONY_FROM", "PUBLIC_BASE_URL"],
         "exotel": ["EXOTEL_SID", "EXOTEL_API_KEY", "EXOTEL_API_TOKEN", "TELEPHONY_FROM", "EXOTEL_FLOW_URL"],
     }.get(p, [])
-    missing = [k for k in need if not settings.get(k)]
+    missing = [k for k in need if not (base_url() if k == "PUBLIC_BASE_URL" else settings.get(k))]
     warnings = []
+    if p == "none" and settings.get("TWILIO_ACCOUNT_SID"):
+        warnings.append("Twilio keys are saved but the Phone call provider is 'none'. Choose twilio on the Secrets screen.")
     if p not in ("none", "twilio", "plivo", "exotel"):
         warnings.append(f"Unknown TELEPHONY_PROVIDER '{p}'. Phone calls are disabled.")
     elif missing:
         warnings.append(f"TELEPHONY_PROVIDER={p} but {', '.join(missing)} not set. Phone calls are disabled.")
+    bad_token = p == "twilio" and settings.get("TWILIO_AUTH_TOKEN").startswith("SK")
+    if bad_token:
+        warnings.append("The Twilio Auth Token is an API key SID (starts with SK). Twilio will refuse it: "
+                        "paste the Auth Token from Account Info instead.")
     if p != "none" and not os.getenv("WEBHOOK_SECRET"):
         warnings.append("WEBHOOK_SECRET not set: the missed-call webhook is disabled.")
-    ready = p in ("twilio", "plivo", "exotel") and not missing
+    ready = p in ("twilio", "plivo", "exotel") and not missing and not bad_token
     return {"provider": p, "ready": ready, "speech_dialogue": ready and p in ("twilio", "plivo"),
             "missed_call": ready and bool(os.getenv("WEBHOOK_SECRET")), "warnings": warnings}
 
@@ -142,6 +149,19 @@ def _e164(phone: str) -> str:
     return "+" + ("91" + d if len(d) == 10 else d)
 
 
+def _twilio_error(r) -> str:
+    """Twilio's own reason (e.g. an unverified number on a trial account), so staff know what to fix."""
+    if r.status_code == 401:
+        return ("Twilio refused the Account SID and Auth Token (HTTP 401). On the Secrets screen paste the Auth Token "
+                "from the Twilio Console home page, Account Info (32 characters, not an SK... API key)")
+    try:
+        body = r.json()
+    except ValueError:
+        body = {}
+    msg = str(body.get("message") or "")[:300]
+    return f"Twilio HTTP {r.status_code}" + (f" (error {body.get('code')}): {msg}" if msg else "")
+
+
 def place_call(to_phone: str, call_id: str) -> tuple[bool, str]:
     """Start a real phone call. Returns (ok, provider call id or error)."""
     st = status()
@@ -151,19 +171,29 @@ def place_call(to_phone: str, call_id: str) -> tuple[bool, str]:
     try:
         if p == "twilio":
             sid = settings.get("TWILIO_ACCOUNT_SID")
-            data = {"To": _e164(to_phone), "From": settings.get("TELEPHONY_FROM"),
-                    "Url": webhook_url("answer", call_id), "Method": "POST",
-                    "StatusCallback": webhook_url("status", call_id),
-                    "StatusCallbackEvent": "completed", "Timeout": "30"}
-            if record_calls():
-                # Twilio keeps the audio; we keep only its recording id and stream it to signed-in staff.
-                data |= {"Record": "true", "RecordingChannels": "dual",
-                         "RecordingStatusCallback": webhook_url("recording", call_id),
-                         "RecordingStatusCallbackEvent": "completed"}
-            r = httpx.post(f"https://api.twilio.com/2010-04-01/Accounts/{sid}/Calls.json",
-                           data=data, auth=(sid, settings.get("TWILIO_AUTH_TOKEN")), timeout=15)
-            ok = r.status_code < 300
-            return ok, (r.json().get("sid", "") if ok else f"twilio HTTP {r.status_code}")
+            base = {"To": _e164(to_phone), "From": settings.get("TELEPHONY_FROM"),
+                    "Url": webhook_url("answer", call_id), "Method": "POST"}
+            status_cb = {"StatusCallback": webhook_url("status", call_id), "StatusCallbackEvent": "completed", "Timeout": "30"}
+            # Twilio keeps the audio; we keep only its recording id and stream it to signed-in staff.
+            rec = ({"Record": "true", "RecordingChannels": "dual",
+                    "RecordingStatusCallback": webhook_url("recording", call_id),
+                    "RecordingStatusCallbackEvent": "completed"} if record_calls() else {})
+            # Trial accounts refuse some optional parameters ("trial accounts have limited parameter access").
+            # Then try again with fewer: without recording, then the bare call (the answer webhook still runs it).
+            tries = [base | status_cb | rec, base | {"StatusCallback": status_cb["StatusCallback"]}, base]
+            if not rec:
+                tries = tries[1:]
+            for i, data in enumerate(tries):
+                r = httpx.post(f"https://api.twilio.com/2010-04-01/Accounts/{sid}/Calls.json",
+                               data=data, auth=(sid, settings.get("TWILIO_AUTH_TOKEN")), timeout=15)
+                if r.status_code < 300:
+                    if i:
+                        log.warning("Twilio refused some call options (trial account?); call %s placed with fewer: %s",
+                                    call_id, ", ".join(sorted(data)))
+                    return True, r.json().get("sid", "")
+                if not (r.status_code == 400 and "trial" in _twilio_error(r).lower()):
+                    break
+            return False, _twilio_error(r)
         if p == "plivo":
             aid = settings.get("PLIVO_AUTH_ID")
             r = httpx.post(f"https://api.plivo.com/v1/Account/{aid}/Call/",

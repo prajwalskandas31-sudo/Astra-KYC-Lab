@@ -137,6 +137,29 @@ F: dict[str, dict[str, str]] = {
         "ta": "உங்களிடம் எந்தப் படிவம் உள்ளது? {value}.",
         "te": "మీ దగ్గర ఏ ఫారం ఉంది? {value}.",
     },
+    # Many forms: reading every name out would take minutes, so ask for the number on the paper.
+    "choose_form_many": {
+        "en": "Which form do you have? Please tell me the form number printed at the top, or the form's name. For example: {value}.",
+        "hi": "आपके पास कौन सा फ़ॉर्म है? ऊपर छपा फ़ॉर्म नंबर या फ़ॉर्म का नाम बताइए। जैसे: {value}।",
+        "kn": "ನಿಮ್ಮ ಬಳಿ ಯಾವ ಫಾರ್ಮ್ ಇದೆ? ಮೇಲೆ ಮುದ್ರಿಸಿರುವ ಫಾರ್ಮ್ ಸಂಖ್ಯೆ ಅಥವಾ ಫಾರ್ಮ್‌ನ ಹೆಸರು ಹೇಳಿ. ಉದಾಹರಣೆಗೆ: {value}.",
+        "ta": "உங்களிடம் எந்தப் படிவம் உள்ளது? மேலே அச்சிடப்பட்ட படிவ எண்ணை அல்லது படிவத்தின் பெயரைச் சொல்லுங்கள். உதாரணமாக: {value}.",
+        "te": "మీ దగ్గర ఏ ఫారం ఉంది? పైన ముద్రించిన ఫారం నంబర్ లేదా ఫారం పేరు చెప్పండి. ఉదాహరణకు: {value}.",
+    },
+    # Two or more forms fit what the caller said.
+    "form_which": {
+        "en": "I have more than one form like that: {value}. Which one is yours?",
+        "hi": "ऐसे एक से ज़्यादा फ़ॉर्म हैं: {value}। आपका कौन सा है?",
+        "kn": "ಅಂಥ ಒಂದಕ್ಕಿಂತ ಹೆಚ್ಚು ಫಾರ್ಮ್‌ಗಳಿವೆ: {value}. ನಿಮ್ಮದು ಯಾವುದು?",
+        "ta": "அப்படி ஒன்றுக்கு மேற்பட்ட படிவங்கள் உள்ளன: {value}. உங்களுடையது எது?",
+        "te": "అలాంటి ఫారాలు ఒకటి కంటే ఎక్కువ ఉన్నాయి: {value}. మీది ఏది?",
+    },
+    "form_not_found": {
+        "en": "Sorry, I could not find that form. Please say the form number printed at the top of the paper.",
+        "hi": "माफ़ कीजिए, वह फ़ॉर्म नहीं मिला। कागज़ के ऊपर छपा फ़ॉर्म नंबर बताइए।",
+        "kn": "ಕ್ಷಮಿಸಿ, ಆ ಫಾರ್ಮ್ ಸಿಗಲಿಲ್ಲ. ಕಾಗದದ ಮೇಲ್ಭಾಗದಲ್ಲಿ ಮುದ್ರಿಸಿರುವ ಫಾರ್ಮ್ ಸಂಖ್ಯೆ ಹೇಳಿ.",
+        "ta": "மன்னிக்கவும், அந்தப் படிவம் கிடைக்கவில்லை. தாளின் மேலே அச்சிடப்பட்ட படிவ எண்ணைச் சொல்லுங்கள்.",
+        "te": "క్షమించండి, ఆ ఫారం దొరకలేదు. కాగితం పైన ముద్రించిన ఫారం నంబర్ చెప్పండి.",
+    },
     "form_ready": {
         "en": "Good, {value}. It has {count} numbered boxes.",
         "hi": "अच्छा, {value}। इसमें {count} नंबर वाले खाने हैं।",
