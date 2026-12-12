@@ -238,7 +238,8 @@ def test_daily_schedule_runs_once_per_day():
     assert workflow_schedules(early) == 0
     n = workflow_schedules(monday_1030_ist)
     with SessionLocal() as db:
-        pending = db.query(Customer).filter(Customer.status == "Pending", Customer.id != "guest").count()
+        pending = db.query(Customer).filter(Customer.status == "Pending", Customer.id != "guest",
+                                             Customer.org_id.is_(None)).count()   # platform workflow: platform customers
     assert n == pending and n > 0
     assert workflow_schedules(monday_1030_ist) == 0
     sunday = datetime(2026, 12, 13, 5, 0, tzinfo=timezone.utc)

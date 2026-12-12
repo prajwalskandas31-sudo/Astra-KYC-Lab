@@ -37,6 +37,6 @@ function bars(byStatus) {
     : `<tr><td colspan="6">No finished calls yet.</td></tr>`;
   const a = m.anchors;
   $("anchors").innerHTML = a.valid
-    ? `<p>✅ ${a.entries} anchored call${a.entries === 1 ? "" : "s"}; chain and signatures verify.</p><p class="foot">Stored at <code>${esc(a.path || "")}</code></p>`
-    : `<div class="banner bad">Anchor log broken at entry ${esc(a.broken_at)}: ${esc(a.reason)}</div>`;
+    ? `<p>✅ ${a.entries} anchored call${a.entries === 1 ? "" : "s"}; chain and signatures verify.</p>${a.path ? `<p class="foot">Stored at <code>${esc(a.path)}</code></p>` : ""}`
+    : `<div class="banner bad">${a.broken_at != null ? `Anchor log broken at entry ${esc(a.broken_at)}: ` : ""}${esc(a.reason)}</div>`;
 })();
