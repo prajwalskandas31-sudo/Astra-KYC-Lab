@@ -22,6 +22,9 @@ def test_people_edit_their_own_details_but_not_the_access_they_were_given():
     assert got["profile"] == {"full_name": "Asha Rao", "phone": "+91 98450 00000", "title": "KYC lead", "email": "asha@example.in"}
     assert got["username"] == name and got["role"] == "agent" and got["org"]        # the extra keys changed nothing
     assert agent.get("/api/auth/me").json()["full_name"] == "Asha Rao"
+    assert any(u["full_name"] == "Asha Rao" for u in admin().get("/api/users").json())   # the Team list shows it
+    home = (WEB / "js" / "home.js").read_text(encoding="utf-8")
+    assert "me.full_name" in home                                    # the Dashboard greets people by their name
 
     assert agent.put("/api/me/profile", json={"phone": "call me"}).status_code == 400
     assert agent.put("/api/me/profile", json={"email": "not-an-email"}).status_code == 400

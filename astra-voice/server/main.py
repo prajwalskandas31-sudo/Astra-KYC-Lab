@@ -579,7 +579,8 @@ class UserPatch(BaseModel):
 def _user_out(u: User) -> dict:
     return {"id": u.id, "username": u.username, "role": u.role, "role_label": security.ROLE_LABEL.get(u.role, u.role),
             "active": u.active, "org_id": u.org_id, "org": u.org.name if u.org_id and u.org else None,
-            "created_at": _iso(u.created_at), "last_login": _iso(u.last_login)}
+            "created_at": _iso(u.created_at), "last_login": _iso(u.last_login),
+            "full_name": u.profile.get("full_name") or ""}
 
 
 def _check_role_org(staff: Staff, role: str, org_id: str | None, db: Session) -> str | None:
