@@ -16,7 +16,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from sqlalchemy import (Boolean, Column, DateTime, ForeignKey, Integer, LargeBinary, String, Text, TypeDecorator,
-                        create_engine, inspect, text)
+                        UniqueConstraint, create_engine, inspect, text)
 from sqlalchemy.orm import DeclarativeBase, Session, relationship, sessionmaker
 
 from . import security
@@ -65,6 +65,7 @@ class Customer(Base):
     purpose = Column(String, nullable=False, default="KYC confirmation")
     status = Column(String, nullable=False, default="Pending")
     created_at = Column(DateTime(timezone=True), default=_now)
+    org_id = Column(String, ForeignKey("organizations.id"), nullable=True, index=True)   # None = platform's own
     calls = relationship("Call", back_populates="customer", order_by="Call.started_at.desc()",
                          cascade="all, delete-orphan")
     callbacks = relationship("Callback", back_populates="customer", cascade="all, delete-orphan")
@@ -135,6 +136,57 @@ class User(Base):
     locked_until = Column(DateTime(timezone=True), nullable=True)
     created_at = Column(DateTime(timezone=True), default=_now)
     last_login = Column(DateTime(timezone=True), nullable=True)
+    org_id = Column(String, ForeignKey("organizations.id"), nullable=True, index=True)   # None = platform staff
+    org = relationship("Organization")
+
+
+class Organization(Base):
+    """A business that uses Astra with its own customers, workflows and team (see security.py, Organisations)."""
+    __tablename__ = "organizations"
+    id = Column(String, primary_key=True, default=_id)
+    name = Column(String, unique=True, nullable=False)
+    features_json = Column(Text, nullable=False, default="[]")
+    active = Column(Boolean, nullable=False, default=True)
+    created_by = Column(String, nullable=True)
+    created_at = Column(DateTime(timezone=True), default=_now)
+
+    @property
+    def features(self) -> list[str]:
+        return json.loads(self.features_json or "[]")
+
+    @features.setter
+    def features(self, value: list[str]) -> None:
+        self.features_json = json.dumps(sorted(set(value)))
+
+
+class Invite(Base):
+    """A one-time link to join as a staff member, with the role (and organisation) fixed when it is made."""
+    __tablename__ = "invites"
+    id = Column(String, primary_key=True, default=_id)
+    token_hash = Column(String, unique=True, nullable=False)
+    role = Column(String, nullable=False)
+    org_id = Column(String, ForeignKey("organizations.id"), nullable=True)
+    note = Column(Encrypted, nullable=True)            # who it is for, e.g. their name or email
+    created_by = Column(String, nullable=False)
+    created_at = Column(DateTime(timezone=True), default=_now)
+    expires_at = Column(DateTime(timezone=True), nullable=False)
+    used_at = Column(DateTime(timezone=True), nullable=True)
+    used_by = Column(String, nullable=True)            # username created with it
+    revoked = Column(Boolean, nullable=False, default=False)
+
+
+class StaffIdentity(Base):
+    """A Google / Microsoft / GitHub account linked to a staff login (see sso.py). Matched by the provider's
+    stable account id, never by email."""
+    __tablename__ = "staff_identities"
+    __table_args__ = (UniqueConstraint("provider", "subject"),)
+    id = Column(String, primary_key=True, default=_id)
+    user_id = Column(String, ForeignKey("users.id"), nullable=False, index=True)
+    provider = Column(String, nullable=False)
+    subject = Column(String, nullable=False)
+    email = Column(Encrypted, nullable=True)     # shown on the profile only
+    created_at = Column(DateTime(timezone=True), default=_now)
+    last_used = Column(DateTime(timezone=True), nullable=True)
 
 
 class Callback(Base):
@@ -188,6 +240,7 @@ class Workflow(Base):
     created_at = Column(DateTime(timezone=True), default=_now)
     updated_at = Column(DateTime(timezone=True), default=_now)
     last_run_on = Column(String, nullable=True)                  # IST date of the last scheduled run
+    org_id = Column(String, ForeignKey("organizations.id"), nullable=True, index=True)
 
     @property
     def graph(self) -> dict:
@@ -214,6 +267,7 @@ class WorkflowCard(Base):
     payload_json = Column(Text, nullable=False)
     created_by = Column(String, nullable=True)
     created_at = Column(DateTime(timezone=True), default=_now)
+    org_id = Column(String, ForeignKey("organizations.id"), nullable=True, index=True)
 
 
 GUEST_ID = "guest"
@@ -270,7 +324,10 @@ def _migrate() -> None:
     insp = inspect(engine)
     add = {
         "turns": [("at_iso", "VARCHAR"), ("prev_hash", "VARCHAR"), ("hash", "VARCHAR"), ("kind", "VARCHAR")],
-        "customers": [("phone_hash", "VARCHAR")],
+        "customers": [("phone_hash", "VARCHAR"), ("org_id", "VARCHAR")],
+        "users": [("org_id", "VARCHAR")],
+        "workflows": [("org_id", "VARCHAR")],
+        "workflow_cards": [("org_id", "VARCHAR")],
         "calls": [("channel", "VARCHAR NOT NULL DEFAULT 'browser'"), ("channel_ref", "VARCHAR"),
                   ("started_by", "VARCHAR"), ("anchored", "BOOLEAN NOT NULL DEFAULT 0"),
                   ("flow", "VARCHAR NOT NULL DEFAULT 'kyc'")],

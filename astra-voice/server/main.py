@@ -16,10 +16,11 @@ from collections import OrderedDict
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from urllib.parse import urlencode
 
 from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Request, Response, UploadFile
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse, PlainTextResponse
+from fastapi.responses import JSONResponse, PlainTextResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from sqlalchemy import case, func
@@ -27,10 +28,10 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from . import (anchors, audit, dialogue, form_agent, forms, jobs, llm, locality, metrics, nlu, providers, review, security, sms,
-               telephony, workflows)
+               sso, telephony, workflows)
 from .db import _id as _new_id
-from .db import (GUEST_ID, Call, Callback, Customer, Form as FormDoc, SessionLocal, guest, SmsLog, StaffEvent, Turn, User,
-                 RevokedSession, Workflow, WorkflowCard, init_db, log_event, reset)
+from .db import (GUEST_ID, Call, Callback, Customer, Form as FormDoc, Invite, Organization, SessionLocal, guest, SmsLog,
+                 StaffEvent, StaffIdentity, Turn, User, RevokedSession, Workflow, WorkflowCard, init_db, log_event, reset)
 from .prompts import LANG_NAMES, LANGS, REVIEW, SPEECH_LOCALES, join, line, review_sheet
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -219,6 +220,27 @@ def get_db():
 class Staff:
     def __init__(self, user: User):
         self.id, self.username, self.role = user.id, user.username, user.role
+        org = user.org if user.org_id else None
+        self.org_id, self.org_name = user.org_id, (org.name if org else None)
+        self.perms = security.perms_for(user.role, org.features if org else None)
+
+
+def _org_eq(col, org_id: str | None):
+    """SQL for 'belongs to this organisation' (None = the platform's own)."""
+    return col.is_(None) if org_id is None else col == org_id
+
+
+def _scope(q, staff: Staff, col):
+    """Organisation staff see only their organisation's rows; platform staff see everything."""
+    return q.filter(col == staff.org_id) if staff.org_id else q
+
+
+def _scope_calls(q, staff: Staff):
+    return q.join(Customer, Call.customer_id == Customer.id).filter(Customer.org_id == staff.org_id) if staff.org_id else q
+
+
+def _mine(staff: Staff, org_id: str | None) -> bool:
+    return not staff.org_id or org_id == staff.org_id
 
 
 def current_staff(request: Request, db: Session = Depends(get_db)) -> Staff:
@@ -229,6 +251,8 @@ def current_staff(request: Request, db: Session = Depends(get_db)) -> Staff:
     user = db.get(User, body["u"])
     if not user or not user.active or user.session_version != body.get("v"):
         raise HTTPException(401, "Session expired, please log in again")
+    if user.org_id and not (user.org and user.org.active):
+        raise HTTPException(401, "Your organisation's access is switched off. Ask the platform admin.")
     if body.get("n") and db.get(RevokedSession, body["n"]):
         raise HTTPException(401, "You logged out of this session, please log in again")
     # Cookies are SameSite=Strict; state-changing requests must also carry a custom header,
@@ -240,7 +264,9 @@ def current_staff(request: Request, db: Session = Depends(get_db)) -> Staff:
 
 def require(perm: str):
     def dep(staff: Staff = Depends(current_staff)) -> Staff:
-        if not security.can(staff.role, perm):
+        if perm not in staff.perms:
+            if security.can(staff.role, perm):
+                raise HTTPException(403, "This feature is switched off for your organisation")
             raise HTTPException(403, f"Your role ({staff.role}) cannot do this")
         return staff
     return dep
@@ -383,6 +409,8 @@ def login(body: LoginIn, request: Request, response: Response, db: Session = Dep
             log_event(db, user.username, "auth.failed", None, f"from {ip}")
             db.commit()
         raise HTTPException(401, "Wrong username or password")
+    if user.org_id and not (user.org and user.org.active):
+        raise HTTPException(403, "Your organisation's access is switched off. Ask the platform admin.")
     if not demo:
         _LOGIN_FAILS.clear(("pair", ip, name))
         _LOGIN_FAILS.forget_one(("address", ip))
@@ -392,7 +420,7 @@ def login(body: LoginIn, request: Request, response: Response, db: Session = Dep
     token = security.make_session(user.id, user.role, user.session_version)
     response.set_cookie(COOKIE, token, httponly=True, samesite="strict", secure=_secure_cookie(request),
                         max_age=security.SESSION_TTL, path="/")
-    return {"username": user.username, "role": user.role}
+    return {"username": user.username, "role": user.role, "next": _home_for(user)}
 
 
 @app.post("/api/auth/logout")
@@ -410,8 +438,9 @@ def logout(request: Request, response: Response, db: Session = Depends(get_db)):
 
 @app.get("/api/auth/me")
 def me(staff: Staff = Depends(current_staff)):
-    return {"username": staff.username, "role": staff.role,
-            "permissions": sorted(security.PERMS[staff.role]), "demo_mode": DEMO_MODE}
+    return {"username": staff.username, "role": staff.role, "role_label": security.ROLE_LABEL.get(staff.role, staff.role),
+            "org_id": staff.org_id, "org": staff.org_name,
+            "permissions": sorted(staff.perms), "demo_mode": DEMO_MODE}
 
 
 class PasswordIn(BaseModel):
@@ -446,11 +475,12 @@ def change_password(body: PasswordIn, staff: Staff = Depends(current_staff), db:
     return {"ok": True, "relogin": True}
 
 
-# ------------------------------------------------------------------ users (admin)
+# ------------------------------------------------------------------ team (platform admin: everyone; org admin: own org)
 class UserIn(BaseModel):
     username: str
     password: str
     role: str = "agent"
+    org_id: str | None = None
 
 
 class UserPatch(BaseModel):
@@ -460,47 +490,76 @@ class UserPatch(BaseModel):
 
 
 def _user_out(u: User) -> dict:
-    return {"id": u.id, "username": u.username, "role": u.role, "active": u.active,
+    return {"id": u.id, "username": u.username, "role": u.role, "role_label": security.ROLE_LABEL.get(u.role, u.role),
+            "active": u.active, "org_id": u.org_id, "org": u.org.name if u.org_id and u.org else None,
             "created_at": _iso(u.created_at), "last_login": _iso(u.last_login)}
 
 
+def _check_role_org(staff: Staff, role: str, org_id: str | None, db: Session) -> str | None:
+    """The organisation a new member with this role joins, if `staff` may give it. Raises otherwise."""
+    if role not in security.ROLES:
+        raise HTTPException(400, f"role must be one of {', '.join(security.ROLES)}")
+    if staff.org_id:                       # an organisation admin adds people to their own organisation only
+        if org_id and org_id != staff.org_id:
+            raise HTTPException(403, "You can only add people to your own organisation")
+        org_id = staff.org_id
+    if org_id:
+        org = db.get(Organization, org_id)
+        if not org:
+            raise HTTPException(404, "Organisation not found")
+        if role not in security.ORG_ROLES:
+            raise HTTPException(400, "An organisation's staff can be org_admin, reviewer, agent or auditor")
+    elif role == "org_admin":
+        raise HTTPException(400, "Choose the organisation this admin runs")
+    return org_id
+
+
+# Names the server itself writes into the activity log. No staff account may take one, or it would be shown
+# what those actors did across every organisation.
+RESERVED_NAMES = {"system", "telephony", "unknown", "workflow"}
+
+
+def _username_ok(db: Session, username: str) -> None:
+    if not re.fullmatch(r"[A-Za-z0-9._-]{3,40}", username):
+        raise HTTPException(400, "username: 3-40 letters, digits, dot, dash or underscore")
+    if username.lower() in RESERVED_NAMES:
+        raise HTTPException(400, "This username is reserved. Choose another.")
+    if db.query(User).filter(func.lower(User.username) == username.lower()).first():
+        raise HTTPException(409, "username already exists (names differing only in capital letters count as the same)")
+
+
 @app.get("/api/users")
-def list_users(staff: Staff = Depends(require("users")), db: Session = Depends(get_db)):
-    return [_user_out(u) for u in db.query(User).order_by(User.created_at).all()]
+def list_users(staff: Staff = Depends(require("team")), db: Session = Depends(get_db)):
+    return [_user_out(u) for u in _scope(db.query(User), staff, User.org_id).order_by(User.created_at).all()]
 
 
 @app.post("/api/users")
-def create_user(body: UserIn, staff: Staff = Depends(require("users")), db: Session = Depends(get_db)):
-    if body.role not in security.ROLES:
-        raise HTTPException(400, f"role must be one of {', '.join(security.ROLES)}")
-    if not re.fullmatch(r"[A-Za-z0-9._-]{3,40}", body.username):
-        raise HTTPException(400, "username: 3-40 letters, digits, dot, dash or underscore")
-    taken = HTTPException(409, "username already exists (names differing only in capital letters count as the same)")
-    if db.query(User).filter(func.lower(User.username) == body.username.lower()).first():
-        raise taken
+def create_user(body: UserIn, staff: Staff = Depends(require("team")), db: Session = Depends(get_db)):
+    org_id = _check_role_org(staff, body.role, body.org_id, db)
+    _username_ok(db, body.username)
     if (p := security.password_problems(body.password)):
         raise HTTPException(400, p)
-    u = User(username=body.username, password_hash=security.hash_password(body.password), role=body.role)
+    u = User(username=body.username, password_hash=security.hash_password(body.password), role=body.role, org_id=org_id)
     db.add(u)
-    log_event(db, staff.username, "user.create", body.username, body.role)
+    log_event(db, staff.username, "user.create", body.username, body.role + (f" in {org_id}" if org_id else ""))
     try:
         db.commit()
     except IntegrityError:   # another admin created the same name a moment ago
         db.rollback()
-        raise taken
+        raise HTTPException(409, "username already exists (names differing only in capital letters count as the same)")
     return _user_out(u)
 
 
 @app.patch("/api/users/{user_id}")
-def update_user(user_id: str, body: UserPatch, staff: Staff = Depends(require("users")), db: Session = Depends(get_db)):
+def update_user(user_id: str, body: UserPatch, staff: Staff = Depends(require("team")), db: Session = Depends(get_db)):
     u = db.get(User, user_id)
-    if not u:
+    if not u or not _mine(staff, u.org_id):
         raise HTTPException(404, "User not found")
-    if u.id == staff.id and (body.active is False or (body.role and body.role != "admin")):
+    top = "org_admin" if staff.org_id else "admin"
+    if u.id == staff.id and (body.active is False or (body.role and body.role != top)):
         raise HTTPException(400, "You cannot deactivate or demote yourself")
     if body.role:
-        if body.role not in security.ROLES:
-            raise HTTPException(400, "unknown role")
+        _check_role_org(staff, body.role, u.org_id, db)
         u.role = body.role
     if body.active is not None:
         u.active = body.active
@@ -515,6 +574,346 @@ def update_user(user_id: str, body: UserPatch, staff: Staff = Depends(require("u
     return _user_out(u)
 
 
+@app.get("/api/roles")
+def roles(staff: Staff = Depends(require("team"))):
+    allowed = security.ORG_ROLES if staff.org_id else security.ROLES
+    return [{"id": r, "label": security.ROLE_LABEL[r], "about": security.ROLE_ABOUT[r], "org_only": r == "org_admin",
+             "platform_only": r == "admin"} for r in allowed]
+
+
+# ------------------------------------------------------------------ organisations (platform admin)
+class OrgIn(BaseModel):
+    name: str = Field(min_length=2, max_length=80)
+    features: list[str] = Field(default_factory=lambda: list(security.FEATURES))
+
+
+class OrgPatch(BaseModel):
+    name: str | None = Field(default=None, min_length=2, max_length=80)
+    features: list[str] | None = None
+    active: bool | None = None
+
+
+def _org_out(db: Session, o: Organization) -> dict:
+    return {"id": o.id, "name": o.name, "features": o.features, "active": o.active, "created_at": _iso(o.created_at),
+            "members": db.query(User).filter(User.org_id == o.id).count(),
+            "admins": [u.username for u in db.query(User).filter(User.org_id == o.id, User.role == "org_admin")],
+            "customers": db.query(Customer).filter(Customer.org_id == o.id).count()}
+
+
+def _features(values: list[str]) -> list[str]:
+    bad = [f for f in values if f not in security.FEATURES]
+    if bad:
+        raise HTTPException(400, f"Unknown feature: {', '.join(bad)}. Choose from {', '.join(security.FEATURES)}")
+    return values
+
+
+@app.get("/api/orgs")
+def list_orgs(staff: Staff = Depends(require("orgs")), db: Session = Depends(get_db)):
+    return {"features": [{"id": k, "label": v[0]} for k, v in security.FEATURES.items()],
+            "orgs": [_org_out(db, o) for o in db.query(Organization).order_by(Organization.created_at)]}
+
+
+@app.post("/api/orgs")
+def create_org(body: OrgIn, staff: Staff = Depends(require("orgs")), db: Session = Depends(get_db)):
+    name = re.sub(r"\s+", " ", body.name).strip()
+    if db.query(Organization).filter(func.lower(Organization.name) == name.lower()).first():
+        raise HTTPException(409, "An organisation with this name already exists")
+    o = Organization(name=name, created_by=staff.username)
+    o.features = _features(body.features)
+    db.add(o)
+    db.flush()
+    log_event(db, staff.username, "org.create", o.id, f"{name}: {', '.join(o.features)}")
+    db.commit()
+    return _org_out(db, o)
+
+
+@app.patch("/api/orgs/{org_id}")
+def update_org(org_id: str, body: OrgPatch, staff: Staff = Depends(require("orgs")), db: Session = Depends(get_db)):
+    o = db.get(Organization, org_id)
+    if not o:
+        raise HTTPException(404, "Organisation not found")
+    if body.name:
+        o.name = re.sub(r"\s+", " ", body.name).strip()
+    if body.features is not None:
+        o.features = _features(body.features)
+    if body.active is not None:
+        o.active = body.active
+    log_event(db, staff.username, "org.update", o.id,
+              json.dumps({k: v for k, v in body.model_dump().items() if v is not None}))
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(409, "An organisation with this name already exists")
+    return _org_out(db, o)
+
+
+# ------------------------------------------------------------------ invites
+INVITE_DAYS_MAX = 30
+
+
+class InviteIn(BaseModel):
+    role: str = "agent"
+    org_id: str | None = None
+    note: str = Field(default="", max_length=120)
+    days: int = Field(default=7, ge=1, le=INVITE_DAYS_MAX)
+
+
+class AcceptIn(BaseModel):
+    token: str = Field(max_length=200)
+    username: str
+    password: str
+
+
+def _invite_state(inv: Invite) -> str:
+    if inv.revoked:
+        return "revoked"
+    if inv.used_at:
+        return "used"
+    if inv.expires_at.replace(tzinfo=inv.expires_at.tzinfo or timezone.utc) < datetime.now(timezone.utc):
+        return "expired"
+    return "pending"
+
+
+def _invite_out(db: Session, inv: Invite) -> dict:
+    org = db.get(Organization, inv.org_id) if inv.org_id else None
+    return {"id": inv.id, "role": inv.role, "role_label": security.ROLE_LABEL.get(inv.role, inv.role),
+            "org_id": inv.org_id, "org": org.name if org else None, "note": inv.note or "",
+            "created_by": inv.created_by, "created_at": _iso(inv.created_at), "expires_at": _iso(inv.expires_at),
+            "used_by": inv.used_by, "used_at": _iso(inv.used_at), "state": _invite_state(inv)}
+
+
+@app.post("/api/invites")
+def create_invite(body: InviteIn, staff: Staff = Depends(require("team")), db: Session = Depends(get_db)):
+    org_id = _check_role_org(staff, body.role, body.org_id, db)
+    token, digest = security.new_invite_token()
+    inv = Invite(token_hash=digest, role=body.role, org_id=org_id, note=body.note.strip() or None,
+                 created_by=staff.username, expires_at=datetime.now(timezone.utc) + timedelta(days=body.days))
+    db.add(inv)
+    db.flush()
+    log_event(db, staff.username, "invite.create", inv.id, body.role + (f" in {org_id}" if org_id else ""))
+    db.commit()
+    # The token rides in the #fragment: browsers never send it to a server, so it stays out of logs and Referer.
+    return {**_invite_out(db, inv), "path": f"/invite.html#{token}"}
+
+
+@app.get("/api/invites")
+def list_invites(staff: Staff = Depends(require("team")), db: Session = Depends(get_db)):
+    rows = _scope(db.query(Invite), staff, Invite.org_id).order_by(Invite.created_at.desc()).limit(200).all()
+    return [_invite_out(db, i) for i in rows]
+
+
+@app.delete("/api/invites/{invite_id}")
+def revoke_invite(invite_id: str, staff: Staff = Depends(require("team")), db: Session = Depends(get_db)):
+    inv = db.get(Invite, invite_id)
+    if not inv or not _mine(staff, inv.org_id):
+        raise HTTPException(404, "Invite not found")
+    if _invite_state(inv) != "pending":
+        raise HTTPException(409, f"This invite is already {_invite_state(inv)}")
+    inv.revoked = True
+    log_event(db, staff.username, "invite.revoke", inv.id)
+    db.commit()
+    return {"ok": True}
+
+
+def _open_invite(db: Session, token: str) -> Invite:
+    inv = db.query(Invite).filter(Invite.token_hash == security.invite_hash(token)).first()
+    state = _invite_state(inv) if inv else "unknown"
+    if state != "pending":
+        msg = {"used": "This invite has already been used.", "expired": "This invite has expired.",
+               "revoked": "This invite was withdrawn."}.get(state, "This invite link is not valid.")
+        raise HTTPException(410 if inv else 404, msg + " Ask your admin for a new one.")
+    if inv.org_id and not (db.get(Organization, inv.org_id) or Organization(active=False)).active:
+        raise HTTPException(410, "This organisation's access is switched off.")
+    return inv
+
+
+class InviteCheck(BaseModel):
+    token: str = Field(max_length=200)
+
+
+@app.post("/api/invites/check")
+def check_invite(body: InviteCheck, db: Session = Depends(get_db)):
+    """What joining with this link gives, so the invitee can see the role and organisation before signing up."""
+    inv = _open_invite(db, body.token)
+    org = db.get(Organization, inv.org_id) if inv.org_id else None
+    return {"role": inv.role, "role_label": security.ROLE_LABEL[inv.role], "about": security.ROLE_ABOUT[inv.role],
+            "org": org.name if org else None, "business": BUSINESS_NAME, "expires_at": _iso(inv.expires_at),
+            "invited_by": inv.created_by,
+            "features": [security.FEATURES[f][0] for f in org.features if f in security.FEATURES] if org else None}
+
+
+@app.post("/api/invites/accept")
+def accept_invite(body: AcceptIn, request: Request, response: Response, db: Session = Depends(get_db)):
+    inv = _open_invite(db, body.token)
+    _username_ok(db, body.username)
+    if (p := security.password_problems(body.password)):
+        raise HTTPException(400, p)
+    now = datetime.now(timezone.utc)
+    # claim the invite in one statement, so two people using the same link at once cannot both join
+    claimed = db.query(Invite).filter(Invite.id == inv.id, Invite.used_at.is_(None), Invite.revoked.is_(False)) \
+        .update({Invite.used_at: now, Invite.used_by: body.username}, synchronize_session=False)
+    if claimed != 1:
+        db.rollback()
+        raise HTTPException(410, "This invite has already been used. Ask your admin for a new one.")
+    u = User(username=body.username, password_hash=security.hash_password(body.password), role=inv.role,
+             org_id=inv.org_id, last_login=now)
+    db.add(u)
+    log_event(db, body.username, "invite.accepted", inv.id, f"{inv.role}, invited by {inv.created_by}")
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(409, "username already exists (names differing only in capital letters count as the same)")
+    _set_session(request, response, u)
+    return {"username": u.username, "role": u.role, "next": _home_for(u)}
+
+
+# ------------------------------------------------------------------ sign in with Google / Microsoft / GitHub
+SSO_COOKIE = "astra_sso"
+_NEXT_OK = re.compile(r"^/(?![/\\])[^\\\x00-\x20]*$")
+
+
+def _set_session(request: Request, response: Response, user: User) -> None:
+    token = security.make_session(user.id, user.role, user.session_version)
+    response.set_cookie(COOKIE, token, httponly=True, samesite="strict", secure=_secure_cookie(request),
+                        max_age=security.SESSION_TTL, path="/")
+
+
+def _home_for(user: User, next_path: str | None = None) -> str:
+    """Admins land on their profile on the Admin page; everyone else where they were going."""
+    if user.role in ("admin", "org_admin"):
+        return "/admin.html#profile"
+    return next_path if next_path and _NEXT_OK.match(next_path) else "/"
+
+
+def _sso_redirect_uri(request: Request, pid: str) -> str:
+    base = (os.getenv("PUBLIC_BASE_URL") or str(request.base_url)).rstrip("/")
+    return f"{base}/api/auth/sso/{pid}/callback"
+
+
+def _sso_cookie(request: Request, response: Response, data: dict) -> None:
+    # Lax, not Strict: it must come back on the provider's redirect, which is a cross-site navigation.
+    response.set_cookie(SSO_COOKIE, sso.pack_state(data), httponly=True, samesite="lax",
+                        secure=_secure_cookie(request), max_age=sso.STATE_TTL, path="/api/auth/sso")
+
+
+def _sso_provider(pid: str) -> None:
+    if not sso.enabled(pid):
+        raise HTTPException(404, "This sign-in option is not set up")
+
+
+@app.get("/api/auth/sso/providers")
+def sso_providers():
+    return sso.available()
+
+
+@app.get("/api/auth/sso/{pid}/start")
+def sso_start(pid: str, request: Request, next: str = ""):
+    _sso_provider(pid)
+    url, secret = sso.begin(pid, _sso_redirect_uri(request, pid))
+    response = RedirectResponse(url, status_code=303)
+    _sso_cookie(request, response, {**secret, "m": "login", "n": next if _NEXT_OK.match(next or "") else ""})
+    return response
+
+
+@app.post("/api/auth/sso/{pid}/link")
+def sso_link(pid: str, request: Request, response: Response, staff: Staff = Depends(current_staff),
+             db: Session = Depends(get_db)):
+    """Start connecting a provider account to the signed-in staff member (finished in the callback)."""
+    _sso_provider(pid)
+    url, secret = sso.begin(pid, _sso_redirect_uri(request, pid))
+    user = db.get(User, staff.id)
+    _sso_cookie(request, response, {**secret, "m": "link", "u": user.id, "sv": user.session_version})
+    return {"url": url}
+
+
+def _sso_fail(mode: str, message: str) -> RedirectResponse:
+    page = "/admin.html" if mode == "link" else "/login.html"
+    r = RedirectResponse(f"{page}?{urlencode({'sso_error': message})}" + ("#profile" if mode == "link" else ""),
+                         status_code=303)
+    r.delete_cookie(SSO_COOKIE, path="/api/auth/sso")
+    return r
+
+
+@app.get("/api/auth/sso/{pid}/callback")
+def sso_callback(pid: str, request: Request, code: str = "", state: str = "", error: str = "",
+                 db: Session = Depends(get_db)):
+    data = sso.unpack_state(request.cookies.get(SSO_COOKIE, ""))
+    mode = (data or {}).get("m", "login")
+    if not data or data.get("p") != pid or not state or not secrets.compare_digest(state, data.get("s", "")):
+        return _sso_fail(mode, "The sign-in took too long or was started elsewhere. Please try again.")
+    if error or not code:
+        return _sso_fail(mode, "Sign-in was cancelled.")
+    if not sso.enabled(pid):
+        return _sso_fail(mode, "This sign-in option is not set up")
+    name = sso.PROVIDERS[pid]["name"]
+    try:
+        who = sso.finish(pid, code, _sso_redirect_uri(request, pid), data["v"])
+    except sso.SSOError as e:
+        return _sso_fail(mode, str(e))
+    now = datetime.now(timezone.utc)
+    ident = db.query(StaffIdentity).filter(StaffIdentity.provider == pid, StaffIdentity.subject == who["subject"]).first()
+
+    if mode == "link":
+        user = db.get(User, data.get("u"))
+        if not user or not user.active or user.session_version != data.get("sv"):
+            return _sso_fail(mode, "Your session ended. Log in and try again.")
+        if ident and ident.user_id != user.id:
+            return _sso_fail(mode, f"That {name} account is already connected to another staff login.")
+        if not ident:
+            db.add(StaffIdentity(user_id=user.id, provider=pid, subject=who["subject"], email=who["email"] or None))
+            log_event(db, user.username, "auth.sso_linked", pid)
+            db.commit()
+        r = RedirectResponse(f"/admin.html?linked={pid}#profile", status_code=303)
+        r.delete_cookie(SSO_COOKIE, path="/api/auth/sso")
+        return r
+
+    user = db.get(User, ident.user_id) if ident else None
+    if not user and who["email_verified"] and sso.admin_email() and who["email"] == sso.admin_email():
+        # first sign-in of the configured admin: link this account to the admin login
+        admin_name = DEMO_USER if demo_login_active() else (os.getenv("ADMIN_USERNAME", "").strip() or "admin")
+        user = db.query(User).filter(User.username == admin_name, User.role == "admin").first()
+        if user:
+            ident = StaffIdentity(user_id=user.id, provider=pid, subject=who["subject"], email=who["email"])
+            db.add(ident)
+            log_event(db, user.username, "auth.sso_linked", pid, "ADMIN_EMAIL")
+    if not user:
+        log_event(db, "unknown", "auth.sso_unknown", pid)
+        db.commit()
+        return _sso_fail(mode, f"This {name} account is not connected to a staff login. Log in with your password "
+                               f"once and press Connect {name} on your profile, or ask your admin for an invite.")
+    if not user.active or (user.org_id and not (user.org and user.org.active)):
+        return _sso_fail(mode, "This staff account is switched off. Ask your admin.")
+    ident.last_used, user.last_login, user.failed_logins = now, now, 0
+    log_event(db, user.username, "auth.login", None, f"with {name}")
+    db.commit()
+    r = RedirectResponse(_home_for(user, data.get("n")), status_code=303)
+    r.delete_cookie(SSO_COOKIE, path="/api/auth/sso")
+    _set_session(request, r, user)
+    return r
+
+
+@app.get("/api/auth/identities")
+def my_identities(staff: Staff = Depends(current_staff), db: Session = Depends(get_db)):
+    rows = db.query(StaffIdentity).filter(StaffIdentity.user_id == staff.id).order_by(StaffIdentity.created_at).all()
+    return {"providers": sso.available(),
+            "linked": [{"id": i.id, "provider": i.provider, "name": sso.PROVIDERS.get(i.provider, {}).get("name", i.provider),
+                        "email": i.email or "", "created_at": _iso(i.created_at), "last_used": _iso(i.last_used)}
+                       for i in rows]}
+
+
+@app.delete("/api/auth/identities/{ident_id}")
+def unlink_identity(ident_id: str, staff: Staff = Depends(current_staff), db: Session = Depends(get_db)):
+    i = db.get(StaffIdentity, ident_id)
+    if not i or i.user_id != staff.id:
+        raise HTTPException(404, "Not found")
+    log_event(db, staff.username, "auth.sso_unlinked", i.provider)
+    db.delete(i)
+    db.commit()
+    return {"ok": True}
+
+
 # ------------------------------------------------------------------ system
 @app.get("/api/health")
 def health():
@@ -523,7 +922,7 @@ def health():
 
 @app.get("/api/config")
 def config(request: Request):
-    public = {"business_name": BUSINESS_NAME, "demo_mode": DEMO_MODE,
+    public = {"business_name": BUSINESS_NAME, "demo_mode": DEMO_MODE, "sso": sso.available(),
               "demo_login": {"username": DEMO_USER, "password": DEMO_PASSWORD} if demo_login_active() else None}
     if not _signed_in(request):   # the login page needs only this; providers and settings are for staff
         return public
@@ -556,6 +955,12 @@ def warnings(staff: Staff = Depends(current_staff)):
 
 
 # ------------------------------------------------------------------ customers
+def _auto_language(c: Customer) -> dict:
+    """What 'Auto (by location)' would choose for this customer, so staff can see it before overriding it."""
+    lang, why = locality.guess(c.address, c.phone)
+    return {"language": lang, "name": LANG_NAMES[lang], "why": why}
+
+
 def _customer_out(c: Customer) -> dict:
     kyc = [x for x in c.calls if (x.flow or "kyc") != "form"]
     last = kyc[0] if kyc else None
@@ -564,7 +969,7 @@ def _customer_out(c: Customer) -> dict:
     sensitive = DEMO_MODE  # outside demo mode, staff screens never show DOB / PAN / full phone
     return {
         "id": c.id, "name": c.name, "phone": c.phone if sensitive else security.mask_phone(c.phone),
-        "language": c.language,
+        "language": c.language, "auto_language": _auto_language(c),
         "date_of_birth": c.date_of_birth if sensitive else "hidden",
         "pan_last4": c.pan_last4 if sensitive else "hidden",
         "address": c.address, "purpose": c.purpose, "status": c.status,
@@ -577,23 +982,45 @@ def _customer_out(c: Customer) -> dict:
 
 @app.get("/api/customers")
 def list_customers(staff: Staff = Depends(require("customers")), db: Session = Depends(get_db)):
-    return [_customer_out(c) for c in db.query(Customer).filter(Customer.id != GUEST_ID).order_by(Customer.created_at).all()]
+    q = _scope(db.query(Customer).filter(Customer.id != GUEST_ID), staff, Customer.org_id)
+    return [_customer_out(c) for c in q.order_by(Customer.created_at).all()]
+
+
+def _get_customer(db: Session, staff: Staff, customer_id: str) -> Customer:
+    cust = db.get(Customer, customer_id)
+    if not cust or cust.id == GUEST_ID or not _mine(staff, cust.org_id):
+        raise HTTPException(404, "Customer not found")
+    return cust
 
 
 @app.get("/api/customers/{customer_id}")
 def get_customer(customer_id: str, staff: Staff = Depends(require("customers")), db: Session = Depends(get_db)):
-    cust = db.get(Customer, customer_id)
-    if not cust:
-        raise HTTPException(404, "Customer not found")
+    return _customer_out(_get_customer(db, staff, customer_id))
+
+
+class CustomerPatch(BaseModel):
+    language: str
+
+
+@app.patch("/api/customers/{customer_id}")
+def update_customer(customer_id: str, body: CustomerPatch, staff: Staff = Depends(require("customers")),
+                    db: Session = Depends(get_db)):
+    """Set the language Astra calls this customer in. A fixed language wins over the PIN code / city in the address;
+    'auto' goes back to choosing by location."""
+    cust = _get_customer(db, staff, customer_id)
+    lang = _LANG_ALIASES.get(body.language.strip().lower())
+    if not lang:
+        raise HTTPException(400, f"language must be auto or one of {', '.join(LANGS)}")
+    old, cust.language = cust.language, lang
+    log_event(db, staff.username, "customer.language", customer_id, f"{old} -> {lang}")
+    db.commit()
     return _customer_out(cust)
 
 
 @app.delete("/api/customers/{customer_id}")
-def erase_customer(customer_id: str, staff: Staff = Depends(require("admin")), db: Session = Depends(get_db)):
+def erase_customer(customer_id: str, staff: Staff = Depends(require("erase")), db: Session = Depends(get_db)):
     """DPDP right to erasure: delete the customer, their calls, transcripts and callbacks."""
-    cust = db.get(Customer, customer_id)
-    if not cust:
-        raise HTTPException(404, "Customer not found")
+    cust = _get_customer(db, staff, customer_id)
     n = len(cust.calls)
     call_ids = [c.id for c in cust.calls]
     if call_ids:
@@ -632,7 +1059,7 @@ def _parse_dob(value: str) -> str | None:
 
 
 @app.post("/api/customers/upload")
-async def upload_customers(file: UploadFile = File(...), staff: Staff = Depends(require("admin")),
+async def upload_customers(file: UploadFile = File(...), staff: Staff = Depends(require("upload")),
                            db: Session = Depends(get_db)):
     data = await file.read(MAX_CSV_BYTES + 1)
     if len(data) > MAX_CSV_BYTES:
@@ -646,7 +1073,8 @@ async def upload_customers(file: UploadFile = File(...), staff: Staff = Depends(
     if not required <= headers:
         raise HTTPException(400, f"CSV must have columns: {', '.join(sorted(required))}")
     added, errors, new = 0, [], []
-    known = {h for (h,) in db.query(Customer.phone_hash).filter(Customer.id != GUEST_ID)}
+    known = {h for (h,) in db.query(Customer.phone_hash).filter(Customer.id != GUEST_ID,
+                                                                   _org_eq(Customer.org_id, staff.org_id))}
     for i, row in enumerate(reader, start=2):
         if added >= MAX_CSV_ROWS:
             errors.append(f"Stopped after {MAX_CSV_ROWS} rows")
@@ -675,13 +1103,13 @@ async def upload_customers(file: UploadFile = File(...), staff: Staff = Depends(
         if red:
             errors.append(f"Row {i}: an Aadhaar/PAN number in the address was masked")
         c = Customer(name=row["name"], language=lang, date_of_birth=dob, pan_last4=pan, address=address,
-                     purpose=row.get("purpose") or "KYC confirmation")
+                     purpose=row.get("purpose") or "KYC confirmation", org_id=staff.org_id)
         c.set_phone(phone)
         db.add(c)
         new.append(c)
         added += 1
     queued = 0
-    wf = _armed("trigger.csv_upload", db)
+    wf = _armed("trigger.csv_upload", db, staff.org_id)
     if wf and new:
         db.flush()
         for c in new:
@@ -708,7 +1136,7 @@ def _form_out(f: FormDoc) -> dict:
 
 
 @app.get("/api/forms")
-def list_forms(staff: Staff = Depends(require("customers")), db: Session = Depends(get_db)):
+def list_forms(staff: Staff = Depends(require("forms")), db: Session = Depends(get_db)):
     return [_form_out(f) for f in db.query(FormDoc).filter(FormDoc.active.is_(True)).order_by(FormDoc.code, FormDoc.created_at).all()]
 
 
@@ -747,7 +1175,7 @@ def remove_form(form_id: str, staff: Staff = Depends(require("admin")), db: Sess
 
 
 @app.get("/api/forms/{form_id}/pdf")
-def form_pdf(form_id: str, staff: Staff = Depends(require("customers")), db: Session = Depends(get_db)):
+def form_pdf(form_id: str, staff: Staff = Depends(require("forms")), db: Session = Depends(get_db)):
     f = db.get(FormDoc, form_id)
     if not f:
         raise HTTPException(404, "Form not found")
@@ -858,9 +1286,9 @@ def _finish(db: Session, call: Call) -> None:
         _on_ended(db, call)
 
 
-def _get_call(db: Session, call_id: str) -> Call:
+def _get_call(db: Session, call_id: str, staff: "Staff | None" = None) -> Call:
     call = db.get(Call, call_id)
-    if not call:
+    if not call or (staff is not None and not _mine(staff, call.customer.org_id)):
         raise HTTPException(404, "Call not found")
     return call
 
@@ -989,9 +1417,11 @@ def start_call(body: StartCall, staff: Staff = Depends(require("calls")), db: Se
             raise HTTPException(400, "Choose a customer for this call")
         cust = guest(db)
     else:
-        cust = db.get(Customer, body.customer_id)
-    if not cust:
-        raise HTTPException(404, "Customer not found")
+        cust = _get_customer(db, staff, body.customer_id)
+    if body.flow.startswith(workflows.FLOW_PREFIX):
+        wf = db.get(Workflow, body.flow[len(workflows.FLOW_PREFIX):])
+        if not wf or not _mine(staff, wf.org_id):
+            raise HTTPException(404, "Workflow not found")
     if body.channel == "phone":
         tst = telephony.status()
         if not tst["ready"]:
@@ -1089,7 +1519,7 @@ def _call_lock(call_id: str) -> threading.Lock:
 @app.post("/api/calls/{call_id}/turn")
 def call_turn(call_id: str, body: TurnIn, staff: Staff = Depends(require("calls")), db: Session = Depends(get_db)):
     with _call_lock(call_id):
-        call = _get_call(db, call_id)
+        call = _get_call(db, call_id, staff)
         utt, note = _process_turn(db, call, body.text, body.confidence, body.silence, body.interrupted_at)
         db.commit()
         return _reply(call, utt, note)
@@ -1110,7 +1540,7 @@ def _hangup(db: Session, call: Call, reason: str = "Call ended before completion
 @app.post("/api/calls/{call_id}/hangup")
 def hangup(call_id: str, staff: Staff = Depends(require("calls")), db: Session = Depends(get_db)):
     with _call_lock(call_id):
-        call = _get_call(db, call_id)
+        call = _get_call(db, call_id, staff)
         _hangup(db, call)
         db.commit()
         return {"status": call.status}
@@ -1119,7 +1549,7 @@ def hangup(call_id: str, staff: Staff = Depends(require("calls")), db: Session =
 @app.get("/api/calls/{call_id}/sms")
 def call_sms(call_id: str, staff: Staff = Depends(require("calls")), db: Session = Depends(get_db)):
     """Demo only: the SMS 'received' by the customer's phone, shown in the call simulator."""
-    _get_call(db, call_id)   # 404 for a call that does not exist
+    _get_call(db, call_id, staff)   # 404 for a call that does not exist
     if sms.provider() != "demo":
         return []
     return [{"to": m.to_masked, "body": m.body, "at": _iso(m.at), "status": m.status}
@@ -1199,13 +1629,13 @@ def _record(db: Session, call: Call) -> dict:
 
 @app.get("/api/calls/{call_id}")
 def get_call(call_id: str, staff: Staff = Depends(require("records")), db: Session = Depends(get_db)):
-    return _record(db, _get_call(db, call_id))
+    return _record(db, _get_call(db, call_id, staff))
 
 
 @app.get("/api/calls/{call_id}/download")
 def download_call(call_id: str, format: str = "json", staff: Staff = Depends(require("records")),
                   db: Session = Depends(get_db)):
-    rec = _record(db, _get_call(db, call_id))
+    rec = _record(db, _get_call(db, call_id, staff))
     log_event(db, staff.username, "record.download", call_id, format)
     db.commit()
     name = f"astra-call-{call_id}"
@@ -1243,7 +1673,7 @@ def download_call(call_id: str, format: str = "json", staff: Staff = Depends(req
 @app.get("/api/reviews")
 def review_queue(staff: Staff = Depends(require("review")), db: Session = Depends(get_db)):
     out = []
-    for call in db.query(Call).order_by(Call.started_at.desc()).all():
+    for call in _scope_calls(db.query(Call), staff).order_by(Call.started_at.desc()).all():
         s = call.state
         for i, c in enumerate(s.get("corrections", [])):
             if c.get("status") == review.PENDING:
@@ -1270,7 +1700,7 @@ class Decision(BaseModel):
 def decide_correction(call_id: str, index: int, body: Decision, staff: Staff = Depends(require("review")),
                       db: Session = Depends(get_db)):
     with _call_lock(call_id):   # two reviewers at once: the first decision stands, the second is told it is done
-        call = _get_call(db, call_id)
+        call = _get_call(db, call_id, staff)
         state = call.state
         try:
             c = review.decide(state, index, body.decision, staff.username, datetime.now(timezone.utc).isoformat(timespec="seconds"))
@@ -1287,7 +1717,7 @@ def decide_correction(call_id: str, index: int, body: Decision, staff: Staff = D
 @app.post("/api/calls/{call_id}/flags/ack")
 def ack_flags(call_id: str, staff: Staff = Depends(require("review")), db: Session = Depends(get_db)):
     with _call_lock(call_id):
-        call = _get_call(db, call_id)
+        call = _get_call(db, call_id, staff)
         s = call.state
         s["flags_reviewed"] = {"by": staff.username, "at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
         call.state = s
@@ -1305,14 +1735,14 @@ def _cost_per_call(minutes: float, sms_count: int) -> float:
 def get_metrics(staff: Staff = Depends(require("metrics")), db: Session = Depends(get_db)):
     rows = []
     sms_by_call: dict[str, int] = {}
-    for m in db.query(SmsLog).all():
+    for m in _scope_calls(db.query(SmsLog).join(Call, SmsLog.call_id == Call.id), staff).all():
         sms_by_call[m.call_id] = sms_by_call.get(m.call_id, 0) + 1
     costs = []
     unclear = (Turn.text_en.like("%nclear%")) | (Turn.text_en.like("%Low recognition%"))
     turn_stats = {cid: (n, int(u or 0)) for cid, n, u in
                   db.query(Turn.call_id, func.count(Turn.id), func.sum(case((unclear, 1), else_=0)))
                   .filter(Turn.speaker == "customer").group_by(Turn.call_id)}
-    for call in db.query(Call).filter(Call.flow != "form").all():
+    for call in _scope_calls(db.query(Call).filter(Call.flow != "form"), staff).all():
         n_turns, n_unclear = turn_stats.get(call.id, (0, 0))
         dur = None
         if call.ended_at and call.started_at:
@@ -1326,10 +1756,10 @@ def get_metrics(staff: Staff = Depends(require("metrics")), db: Session = Depend
     out = metrics.summarise(rows, COSTS["human_call"], avg_cost or 0.0)
     out["cost"] = {"assumptions": COSTS, "avg_cost_per_call": avg_cost,
                    "configured": any(v for k, v in COSTS.items() if k != "human_call")}
-    out["callbacks"] = {s: db.query(Callback).filter(Callback.status == s).count()
+    out["callbacks"] = {s: _scope(db.query(Callback).join(Customer), staff, Customer.org_id).filter(Callback.status == s).count()
                         for s in ("scheduled", "done", "failed", "cancelled")}
     out["anchors"] = anchors.verify_log()
-    helped = [c.state for c in db.query(Call).filter(Call.flow == "form").all()]
+    helped = [c.state for c in _scope_calls(db.query(Call).filter(Call.flow == "form"), staff).all()]
     out["form_help"] = {"calls": len(helped), "boxes_explained": sum(len(s.get("explained", [])) for s in helped)}
     return out
 
@@ -1341,7 +1771,7 @@ def list_callbacks(staff: Staff = Depends(require("customers")), db: Session = D
              "due_at": _iso(cb.due_at), "source": cb.source, "status": cb.status, "attempts": cb.attempts,
              "last_error": cb.last_error, "call_id": cb.call_id, "flow": cb.flow or "kyc",
              "workflow": _wf_name(db, cb.flow)}
-            for cb in db.query(Callback).order_by(Callback.due_at).all()]
+            for cb in _scope(db.query(Callback).join(Customer), staff, Customer.org_id).order_by(Callback.due_at).all()]
 
 
 def _wf_name(db: Session, flow: str | None) -> str | None:
@@ -1354,7 +1784,7 @@ def _wf_name(db: Session, flow: str | None) -> str | None:
 @app.post("/api/callbacks/{cb_id}/cancel")
 def cancel_callback(cb_id: str, staff: Staff = Depends(require("calls")), db: Session = Depends(get_db)):
     cb = db.get(Callback, cb_id)
-    if not cb:
+    if not cb or not _mine(staff, cb.customer.org_id):
         raise HTTPException(404, "Callback not found")
     if cb.status != "scheduled":
         raise HTTPException(409, f"This callback is already {cb.status}")
@@ -1372,7 +1802,15 @@ def run_retention(staff: Staff = Depends(require("admin")), db: Session = Depend
 @app.get("/api/admin/events")
 def staff_events(staff: Staff = Depends(require("audit")), db: Session = Depends(get_db)):
     return [{"at": _iso(e.at), "user": e.username, "action": e.action, "target": e.target, "detail": e.detail}
-            for e in db.query(StaffEvent).order_by(StaffEvent.id.desc()).limit(300).all()]
+            for e in _org_events(db, staff).order_by(StaffEvent.id.desc()).limit(300).all()]
+
+
+def _org_events(db: Session, staff: Staff):
+    q = db.query(StaffEvent)
+    if staff.org_id:   # an organisation sees what its own people did
+        q = q.filter(StaffEvent.username.in_(db.query(User.username).filter(User.org_id == staff.org_id)),
+                     func.lower(StaffEvent.username).notin_(RESERVED_NAMES))
+    return q
 
 
 @app.get("/api/admin/anchors")
@@ -1396,9 +1834,10 @@ class TTSIn(BaseModel):
     slow: bool = False
 
 
-def _require_call(db: Session, call_id: str) -> None:
+def _require_call(db: Session, call_id: str, staff: "Staff | None" = None) -> None:
     """Provider proxy is only for real calls, so the paid key can't be used as an open relay."""
-    if not call_id or not db.get(Call, call_id):
+    call = db.get(Call, call_id) if call_id else None
+    if not call or (staff is not None and not _mine(staff, call.customer.org_id)):
         raise HTTPException(403, "Unknown call")
 
 
@@ -1406,7 +1845,7 @@ def _require_call(db: Session, call_id: str) -> None:
 async def tts(body: TTSIn, staff: Staff = Depends(require("calls")), db: Session = Depends(get_db)):
     if providers.status()["active"] != "sarvam":
         raise HTTPException(503, "Sarvam key not set; the browser voice is used instead.")
-    _require_call(db, body.call_id)
+    _require_call(db, body.call_id, staff)
     try:
         return await providers.sarvam_tts(body.text[:600], body.lang, 0.8 if body.slow else 1.0)
     except Exception as e:  # never crash the call on provider failure
@@ -1419,7 +1858,7 @@ async def stt(audio: UploadFile = File(...), lang: str = Form(""), call_id: str 
               staff: Staff = Depends(require("calls")), db: Session = Depends(get_db)):
     if providers.status()["active"] != "sarvam":
         raise HTTPException(503, "Sarvam key not set; the browser speech recognition is used instead.")
-    _require_call(db, call_id)
+    _require_call(db, call_id, staff)
     data = await audio.read(MAX_STT_BYTES + 1)
     if len(data) > MAX_STT_BYTES:
         raise HTTPException(413, "Audio too long")
@@ -1551,9 +1990,11 @@ MAX_GRAPH_BYTES = 200_000
 AUTO_TRIGGERS = ("trigger.csv_upload", "trigger.missed_call", "trigger.inbound")
 
 
-def _armed(trigger: str, db: Session) -> Workflow | None:
-    """The switched-on workflow that starts on this trigger (at most one per automatic trigger)."""
-    for wf in db.query(Workflow).filter(Workflow.active.is_(True)).order_by(Workflow.updated_at.desc()).all():
+def _armed(trigger: str, db: Session, org_id: str | None = None) -> Workflow | None:
+    """The switched-on workflow of this organisation that starts on this trigger (at most one per automatic trigger).
+    Phone triggers (missed call, inbound) have no organisation, so they run the platform's own workflows."""
+    for wf in db.query(Workflow).filter(Workflow.active.is_(True), _org_eq(Workflow.org_id, org_id)) \
+            .order_by(Workflow.updated_at.desc()).all():
         if any(n["type"] == trigger for n in workflows.triggers_of(wf.graph)):
             return wf
     return None
@@ -1606,7 +2047,8 @@ def workflow_schedules(now: datetime | None = None) -> int:
                     continue
                 wf.last_run_on = today
                 status = workflows.cfg(t, "status")
-                custs = db.query(Customer).filter(Customer.id != GUEST_ID, Customer.status == status).limit(MAX_CSV_ROWS).all()
+                custs = db.query(Customer).filter(Customer.id != GUEST_ID, Customer.status == status,
+                                                  _org_eq(Customer.org_id, wf.org_id)).limit(MAX_CSV_ROWS).all()
                 for c in custs:
                     queued += bool(jobs.schedule_callback(db, c, "workflow", flow=workflows.FLOW_PREFIX + wf.id, minutes=0))
                 log_event(db, "workflow", "workflow.schedule", wf.id, f"{wf.name}: {len(custs)} customers ({status})")
@@ -1637,16 +2079,17 @@ def _workflow_out(db: Session, wf: Workflow, full: bool = False) -> dict:
     return out
 
 
-def _get_workflow(db: Session, wf_id: str) -> Workflow:
+def _get_workflow(db: Session, wf_id: str, staff: "Staff | None" = None) -> Workflow:
     wf = db.get(Workflow, wf_id)
-    if not wf:
+    if not wf or (staff is not None and not _mine(staff, wf.org_id)):
         raise HTTPException(404, "Workflow not found")
     return wf
 
 
 def _clash(db: Session, wf: Workflow) -> str | None:
     mine = {t["type"] for t in workflows.triggers_of(wf.graph)} & set(AUTO_TRIGGERS)
-    for other in db.query(Workflow).filter(Workflow.active.is_(True), Workflow.id != wf.id).all():
+    for other in db.query(Workflow).filter(Workflow.active.is_(True), Workflow.id != wf.id,
+                                           _org_eq(Workflow.org_id, wf.org_id)).all():
         both = mine & {t["type"] for t in workflows.triggers_of(other.graph)}
         if both:
             return f"'{other.name}' is already switched on for '{workflows.BLOCKS[both.pop()]['label']}'. Switch it off first."
@@ -1654,8 +2097,8 @@ def _clash(db: Session, wf: Workflow) -> str | None:
 
 
 @app.get("/api/workflows/blocks")
-def workflow_blocks(staff: Staff = Depends(require("customers")), db: Session = Depends(get_db)):
-    own = [_card_out(c) for c in db.query(WorkflowCard).order_by(WorkflowCard.created_at).all()]
+def workflow_blocks(staff: Staff = Depends(require("workflows")), db: Session = Depends(get_db)):
+    own = [_card_out(c) for c in _scope(db.query(WorkflowCard), staff, WorkflowCard.org_id).order_by(WorkflowCard.created_at).all()]
     sectors = dict(workflows.SECTORS)
     for c in own:
         sectors.setdefault(c["sector"], c["sector"])   # a company's own sector label
@@ -1681,7 +2124,7 @@ def _card_out(c: WorkflowCard) -> dict:
 
 
 @app.post("/api/workflow-cards")
-def create_card(body: CardIn, staff: Staff = Depends(require("admin")), db: Session = Depends(get_db)):
+def create_card(body: CardIn, staff: Staff = Depends(require("workflows_edit")), db: Session = Depends(get_db)):
     sector = re.sub(r"\s+", " ", body.sector).strip()
     if body.kind == "block":
         try:
@@ -1689,15 +2132,15 @@ def create_card(body: CardIn, staff: Staff = Depends(require("admin")), db: Sess
         except workflows.WorkflowError as e:
             raise HTTPException(400, str(e))
     elif body.kind == "flow":
-        payload = _get_workflow(db, body.workflow_id or "").graph
+        payload = _get_workflow(db, body.workflow_id or "", staff).graph
         if bad := workflows.structural_error(payload):
             raise HTTPException(400, bad)
     else:
         raise HTTPException(400, "kind must be block or flow")
-    if db.query(WorkflowCard).count() >= 500:
+    if _scope(db.query(WorkflowCard), staff, WorkflowCard.org_id).count() >= 500:
         raise HTTPException(400, "Too many cards: delete some first")
     card = WorkflowCard(name=body.name.strip(), sector=sector, kind=body.kind,
-                        payload_json=_graph_json(payload), created_by=staff.username)
+                        payload_json=_graph_json(payload), created_by=staff.username, org_id=staff.org_id)
     db.add(card)
     db.flush()
     log_event(db, staff.username, "workflow.card.create", card.id, f"{card.kind}: {card.name} ({sector})")
@@ -1706,9 +2149,9 @@ def create_card(body: CardIn, staff: Staff = Depends(require("admin")), db: Sess
 
 
 @app.delete("/api/workflow-cards/{card_id}")
-def delete_card(card_id: str, staff: Staff = Depends(require("admin")), db: Session = Depends(get_db)):
+def delete_card(card_id: str, staff: Staff = Depends(require("workflows_edit")), db: Session = Depends(get_db)):
     card = db.get(WorkflowCard, card_id)
-    if not card:
+    if not card or not _mine(staff, card.org_id):
         raise HTTPException(404, "Card not found")
     log_event(db, staff.username, "workflow.card.delete", card.id, card.name)
     db.delete(card)
@@ -1717,8 +2160,8 @@ def delete_card(card_id: str, staff: Staff = Depends(require("admin")), db: Sess
 
 
 @app.get("/api/workflows")
-def list_workflows(staff: Staff = Depends(require("customers")), db: Session = Depends(get_db)):
-    return [_workflow_out(db, wf) for wf in db.query(Workflow).order_by(Workflow.updated_at.desc()).all()]
+def list_workflows(staff: Staff = Depends(require("workflows")), db: Session = Depends(get_db)):
+    return [_workflow_out(db, wf) for wf in _scope(db.query(Workflow), staff, Workflow.org_id).order_by(Workflow.updated_at.desc()).all()]
 
 
 def _too_deep(value, limit: int = 12) -> bool:
@@ -1743,10 +2186,10 @@ def _graph_json(graph) -> str:
 
 
 @app.post("/api/workflows")
-def create_workflow(body: WorkflowIn, staff: Staff = Depends(require("admin")), db: Session = Depends(get_db)):
+def create_workflow(body: WorkflowIn, staff: Staff = Depends(require("workflows_edit")), db: Session = Depends(get_db)):
     if body.template and body.template.startswith("card:"):   # a company's own flow card
         card = db.get(WorkflowCard, body.template[5:])
-        if not card or card.kind != "flow":
+        if not card or card.kind != "flow" or not _mine(staff, card.org_id):
             raise HTTPException(400, "Unknown card")
         graph = json.loads(card.payload_json)
     elif body.template:
@@ -1757,7 +2200,7 @@ def create_workflow(body: WorkflowIn, staff: Staff = Depends(require("admin")), 
         graph = {"nodes": [{"id": "t1", "type": "trigger.manual", "x": 60, "y": 120, "config": {}}], "edges": []}
     graph_json = _graph_json(graph)
     wf = Workflow(name=body.name.strip(), description=body.description.strip(), graph_json=graph_json,
-                  created_by=staff.username, updated_by=staff.username)
+                  created_by=staff.username, updated_by=staff.username, org_id=staff.org_id)
     db.add(wf)
     db.flush()
     log_event(db, staff.username, "workflow.create", wf.id, wf.name)
@@ -1766,13 +2209,13 @@ def create_workflow(body: WorkflowIn, staff: Staff = Depends(require("admin")), 
 
 
 @app.get("/api/workflows/{wf_id}")
-def get_workflow(wf_id: str, staff: Staff = Depends(require("customers")), db: Session = Depends(get_db)):
-    return _workflow_out(db, _get_workflow(db, wf_id), full=True)
+def get_workflow(wf_id: str, staff: Staff = Depends(require("workflows")), db: Session = Depends(get_db)):
+    return _workflow_out(db, _get_workflow(db, wf_id, staff), full=True)
 
 
 @app.put("/api/workflows/{wf_id}")
-def save_workflow(wf_id: str, body: WorkflowIn, staff: Staff = Depends(require("admin")), db: Session = Depends(get_db)):
-    wf = _get_workflow(db, wf_id)
+def save_workflow(wf_id: str, body: WorkflowIn, staff: Staff = Depends(require("workflows_edit")), db: Session = Depends(get_db)):
+    wf = _get_workflow(db, wf_id, staff)
     graph = body.graph if body.graph is not None else wf.graph
     raw = _graph_json(graph)
     if len(raw.encode()) > MAX_GRAPH_BYTES:
@@ -1795,9 +2238,9 @@ _ACTIVATE_LOCK = threading.Lock()
 
 
 @app.post("/api/workflows/{wf_id}/active")
-def set_workflow_active(wf_id: str, body: ActiveIn, staff: Staff = Depends(require("admin")), db: Session = Depends(get_db)):
+def set_workflow_active(wf_id: str, body: ActiveIn, staff: Staff = Depends(require("workflows_edit")), db: Session = Depends(get_db)):
     with _ACTIVATE_LOCK:   # two admins switching on rival workflows at once: the second sees the first
-        wf = _get_workflow(db, wf_id)
+        wf = _get_workflow(db, wf_id, staff)
         if body.active:
             problems = workflows.validate(wf.graph)
             if problems:
@@ -1811,8 +2254,8 @@ def set_workflow_active(wf_id: str, body: ActiveIn, staff: Staff = Depends(requi
 
 
 @app.delete("/api/workflows/{wf_id}")
-def delete_workflow(wf_id: str, staff: Staff = Depends(require("admin")), db: Session = Depends(get_db)):
-    wf = _get_workflow(db, wf_id)
+def delete_workflow(wf_id: str, staff: Staff = Depends(require("workflows_edit")), db: Session = Depends(get_db)):
+    wf = _get_workflow(db, wf_id, staff)
     flow = workflows.FLOW_PREFIX + wf.id
     cancelled = 0
     for cb in db.query(Callback).filter(Callback.flow == flow, Callback.status == "scheduled").all():
@@ -1851,7 +2294,7 @@ def _new_form_version(db: Session, staff: Staff, body: FormIn, old: FormDoc | No
 
 
 @app.get("/api/form-kinds")
-def form_kinds(staff: Staff = Depends(require("customers"))):
+def form_kinds(staff: Staff = Depends(require("forms"))):
     """Box kinds Astra has a spoken explanation for (the designer's 'Kind' list)."""
     return {"kinds": forms.KINDS, "languages": [{"code": c, "name": LANG_NAMES[c]} for c in LANGS]}
 
@@ -1862,7 +2305,7 @@ def design_form(body: FormIn, staff: Staff = Depends(require("admin")), db: Sess
 
 
 @app.get("/api/forms/{form_id}")
-def get_form(form_id: str, staff: Staff = Depends(require("customers")), db: Session = Depends(get_db)):
+def get_form(form_id: str, staff: Staff = Depends(require("forms")), db: Session = Depends(get_db)):
     f = db.get(FormDoc, form_id)
     if not f:
         raise HTTPException(404, "Form not found")
@@ -1899,7 +2342,7 @@ def _png(width: int, height: int, stride: int, gray: bytes) -> bytes:
 
 
 @app.get("/api/forms/{form_id}/page/{page}.png")
-def form_page_image(form_id: str, page: int, staff: Staff = Depends(require("customers")), db: Session = Depends(get_db)):
+def form_page_image(form_id: str, page: int, staff: Staff = Depends(require("forms")), db: Session = Depends(get_db)):
     """One page of an uploaded form as a picture, so boxes can be marked on it in the designer."""
     f = db.get(FormDoc, form_id)
     if not f or not f.pdf:
@@ -1923,7 +2366,7 @@ def dashboard(staff: Staff = Depends(require("records")), db: Session = Depends(
     days = [today - timedelta(days=i) for i in range(13, -1, -1)]
     per_day = {d.isoformat(): {"date": d.isoformat(), "calls": 0, "completed": 0} for d in days}
     statuses: dict[str, int] = {}
-    calls = db.query(Call).filter(Call.started_at >= now - timedelta(days=15)).all()
+    calls = _scope_calls(db.query(Call).filter(Call.started_at >= now - timedelta(days=15)), staff).all()
     langs: dict[str, int] = {}
     for c in calls:
         d = c.started_at.replace(tzinfo=c.started_at.tzinfo or timezone.utc).astimezone(jobs.IST).date().isoformat()
@@ -1931,11 +2374,12 @@ def dashboard(staff: Staff = Depends(require("records")), db: Session = Depends(
             per_day[d]["calls"] += 1
             per_day[d]["completed"] += c.status == dialogue.STATUS_COMPLETED
         langs[c.state.get("lang", "en")] = langs.get(c.state.get("lang", "en"), 0) + 1
-    for (st, n) in db.query(Customer.status, func.count()).filter(Customer.id != GUEST_ID).group_by(Customer.status).all():
+    for (st, n) in _scope(db.query(Customer.status, func.count()).filter(Customer.id != GUEST_ID), staff, Customer.org_id) \
+            .group_by(Customer.status).all():
         statuses[st] = n
-    recent = db.query(Call).order_by(Call.started_at.desc()).limit(8).all()
+    recent = _scope_calls(db.query(Call), staff).order_by(Call.started_at.desc()).limit(8).all()
     pending_reviews = 0
-    for c in db.query(Call).filter(Call.ended_at.isnot(None)).order_by(Call.started_at.desc()).limit(500).all():
+    for c in _scope_calls(db.query(Call).filter(Call.ended_at.isnot(None)), staff).order_by(Call.started_at.desc()).limit(500).all():
         pending_reviews += sum(1 for x in c.state.get("corrections", []) if x.get("status") == "Flagged for staff review")
     week = [c for c in calls if c.started_at.replace(tzinfo=c.started_at.tzinfo or timezone.utc) >= now - timedelta(days=7)]
     done = [c for c in week if c.ended_at]
@@ -1944,10 +2388,12 @@ def dashboard(staff: Staff = Depends(require("records")), db: Session = Depends(
         "calls_today": per_day[today.isoformat()]["calls"],
         "calls_7d": len(week),
         "completion_7d": round(100 * sum(c.status == dialogue.STATUS_COMPLETED for c in done) / len(done)) if done else None,
-        "in_progress": db.query(Call).filter(Call.ended_at.is_(None)).count(),
+        "in_progress": _scope_calls(db.query(Call).filter(Call.ended_at.is_(None)), staff).count(),
         "pending_reviews": pending_reviews,
-        "callbacks_scheduled": db.query(Callback).filter(Callback.status == "scheduled").count(),
-        "workflows": {"total": db.query(Workflow).count(), "active": db.query(Workflow).filter(Workflow.active.is_(True)).count()},
+        "callbacks_scheduled": _scope(db.query(Callback).join(Customer), staff, Customer.org_id)
+        .filter(Callback.status == "scheduled").count(),
+        "workflows": {"total": _scope(db.query(Workflow), staff, Workflow.org_id).count(),
+                      "active": _scope(db.query(Workflow), staff, Workflow.org_id).filter(Workflow.active.is_(True)).count()},
         "forms": db.query(FormDoc).filter(FormDoc.active.is_(True)).count(),
         "per_day": list(per_day.values()), "languages": langs,
         "recent": [{"id": c.id, "customer": c.customer.name, "status": c.status, "flow": c.flow,

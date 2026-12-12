@@ -19,7 +19,7 @@ let view = { x: 40, y: 30, z: 1 };
 let dirty = false;
 let tab = "blocks";
 let editLang = "en";
-const canEdit = () => me.permissions.includes("admin");
+const canEdit = () => me.permissions.includes("workflows_edit");   // platform admin and organisation admins
 
 function note(html, kind = "info", where = "editMsg") {
   $(where).innerHTML = html ? `<div class="banner ${kind}">${html}</div>` : "";

@@ -10,10 +10,17 @@ ASTRA_DATA_KEY   base64 32-byte key. Encrypts personal data in the database
 
 Roles
 -----
-admin     everything, incl. users, retention, data erasure, demo reset
-reviewer  review queue (approve/reject corrections), records, metrics
-agent     customers, start/run calls, records
-auditor   read-only: records, metrics, audit verification
+admin      platform admin: everything, incl. organisations, retention, forms, demo reset
+org_admin  runs one organisation: its customers, calls, workflows, reviews, team and invites
+reviewer   review queue (approve/reject corrections), records, metrics
+agent      customers, start/run calls, records
+auditor    read-only: records, metrics, audit verification
+
+Organisations
+-------------
+Staff with an organisation see only that organisation's customers, calls and workflows. The platform admin
+switches features on or off per organisation (FEATURES); a feature that is off removes its permissions from
+everyone in that organisation, whatever their role. Staff with no organisation are platform staff.
 """
 
 import base64
@@ -33,13 +40,45 @@ from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
 log = logging.getLogger("astra.security")
 
-ROLES = ("admin", "reviewer", "agent", "auditor")
+ROLES = ("admin", "org_admin", "reviewer", "agent", "auditor")
+ORG_ROLES = ("org_admin", "reviewer", "agent", "auditor")   # roles an organisation's staff can have
+ROLE_LABEL = {"admin": "Platform admin", "org_admin": "Organisation admin", "reviewer": "Reviewer",
+              "agent": "Agent", "auditor": "Auditor"}
+ROLE_ABOUT = {
+    "admin": "Everything, across all organisations: organisations, forms, retention, every team.",
+    "org_admin": "Runs the organisation: customers, calls, workflows, review queue, metrics, its team and invites.",
+    "reviewer": "Approves or rejects corrections customers asked for; reads records and metrics.",
+    "agent": "Starts and runs calls with customers; reads call records.",
+    "auditor": "Read-only: call records, metrics and the audit trail.",
+}
+_ORG_RUN = {"customers", "calls", "records", "review", "metrics", "audit", "workflows", "workflows_edit",
+            "upload", "erase", "forms", "team"}
 PERMS = {
-    "admin": {"customers", "calls", "records", "review", "metrics", "users", "admin", "audit"},
-    "reviewer": {"customers", "records", "review", "metrics", "audit"},
-    "agent": {"customers", "calls", "records"},
+    "admin": _ORG_RUN | {"users", "admin", "orgs"},
+    "org_admin": set(_ORG_RUN),
+    "reviewer": {"customers", "records", "review", "metrics", "audit", "workflows", "forms"},
+    "agent": {"customers", "calls", "records", "workflows", "forms"},
     "auditor": {"records", "metrics", "audit"},
 }
+# Features an organisation can have switched on, and the permissions each one carries.
+FEATURES = {
+    "customers": ("Customers", {"customers", "upload", "erase"}),
+    "calls": ("Calls", {"calls"}),
+    "workflows": ("Workflows", {"workflows", "workflows_edit"}),
+    "forms": ("Forms", {"forms"}),
+    "review": ("Review queue", {"review"}),
+    "metrics": ("Metrics", {"metrics"}),
+}
+
+
+def perms_for(role: str, features: list[str] | None = None) -> set[str]:
+    """A role's permissions, less those of features its organisation has switched off (None = platform staff)."""
+    have = set(PERMS.get(role, set()))
+    if features is not None:
+        for key, (_, perms) in FEATURES.items():
+            if key not in features:
+                have -= perms
+    return have
 
 ENC_PREFIX = "enc:v1:"
 PBKDF2_ITERATIONS = int(os.getenv("PBKDF2_ITERATIONS", "310000"))
@@ -195,3 +234,14 @@ def csrf_token(session_token: str) -> str:
 
 def can(role: str, perm: str) -> bool:
     return perm in PERMS.get(role, set())
+
+
+# ------------------------------------------------------------------ invite links
+def new_invite_token() -> tuple[str, str]:
+    """(token for the link, keyed hash to store). Only the hash is kept, so a database copy cannot be used to join."""
+    token = secrets.token_urlsafe(32)
+    return token, invite_hash(token)
+
+
+def invite_hash(token: str) -> str:
+    return hmac.new(_LOOKUP_KEY, b"invite:" + (token or "").encode(), hashlib.sha256).hexdigest()

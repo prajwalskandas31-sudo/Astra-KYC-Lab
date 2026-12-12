@@ -21,7 +21,7 @@ function renderStats(customers) {
 
 function renderRows(customers) {
   if (!customers.length) {
-    $("rows").innerHTML = `<tr><td colspan="9" class="empty">No customers yet.${me.role === "admin" ? " Upload a CSV to add them." : " Ask an admin to upload a customer list."}</td></tr>`;
+    $("rows").innerHTML = `<tr><td colspan="9" class="empty">No customers yet.${me.permissions.includes("upload") ? " Upload a CSV to add them." : " Ask an admin to upload a customer list."}</td></tr>`;
     return;
   }
   $("rows").innerHTML = customers.map((c) => {
@@ -32,7 +32,7 @@ function renderRows(customers) {
     return `<tr class="${rec ? "clickable" : ""}" data-call="${rec ? esc(rec.id) : ""}">
       <td><strong>${esc(c.name)}</strong></td>
       <td class="num">${esc(c.phone)}</td>
-      <td><span class="lang">${esc(LANG_LABEL[c.language] || c.language)}</span></td>
+      <td>${langCell(c)}</td>
       <td class="num">${esc(c.date_of_birth)}</td>
       <td class="num">${esc(c.pan_last4)}</td>
       <td class="addr"><div class="clamp" title="${esc(c.address)}">${esc(c.address)}</div></td>
@@ -42,11 +42,33 @@ function renderRows(customers) {
         ${canCall ? `<a class="btn small primary" href="/call.html?customer=${encodeURIComponent(c.id)}${flowParam()}">${rec ? "Call again" : "Start call"}</a>` : ""}
         ${canCall ? `<a class="btn small" href="/call.html?flow=form&customer=${encodeURIComponent(c.id)}" title="Simulate this customer calling Astra: form help or KYC">Customer calls in</a>` : ""}
         ${rec ? `<a class="btn small" href="/record.html?id=${encodeURIComponent(rec.id)}">Record</a>` : ""}
-        ${me.role === "admin" ? `<button class="btn small danger" data-erase="${esc(c.id)}" data-name="${esc(c.name)}" title="Delete this customer and all their call records (right to erasure)">Erase</button>` : ""}
+        ${me.permissions.includes("erase") ? `<button class="btn small danger" data-erase="${esc(c.id)}" data-name="${esc(c.name)}" title="Delete this customer and all their call records (right to erasure)">Erase</button>` : ""}
       </td>
     </tr>`;
   }).join("");
 }
+
+// The language Astra calls in. "Auto" picks by the PIN code / city in the address; any fixed language wins over it.
+function langCell(c) {
+  const a = c.auto_language;
+  const why = c.language === "auto"
+    ? `→ ${esc(a.name)}, ${esc(a.why)}`
+    : (a && a.language !== c.language && !a.why.startsWith("location unknown") ? `Address suggests ${esc(a.name)}; kept ${esc(LANG_LABEL[c.language]?.split(" ").pop() || c.language)}` : "");
+  if (!me.permissions.includes("customers")) return `<span class="lang">${esc(LANG_LABEL[c.language] || c.language)}</span>`;
+  return `<select class="select-sm" data-lang="${esc(c.id)}" aria-label="Call language for ${esc(c.name)}">
+      ${Object.entries(LANG_LABEL).map(([k, v]) => `<option value="${k}" ${k === c.language ? "selected" : ""}>${esc(k === "auto" && a ? `📍 Auto (${a.name})` : v)}</option>`).join("")}
+    </select>${why ? `<span class="auto-why">${why}</span>` : ""}`;
+}
+
+$("rows").addEventListener("change", async (e) => {
+  const sel = e.target.closest("select[data-lang]");
+  if (!sel) return;
+  try {
+    const c = await api(`/customers/${encodeURIComponent(sel.dataset.lang)}`, { method: "PATCH", body: { language: sel.value } });
+    showMsg(`${esc(c.name)} will be called in ${c.language === "auto" ? `their area's language (now ${esc(c.auto_language.name)})` : esc(LANG_LABEL[c.language])}.`);
+  } catch (err) { showMsg(`Could not change the language: ${esc(err.message)}`, "bad"); }
+  refresh();
+});
 
 function flowParam() {
   const v = $("wf").value;
@@ -133,6 +155,8 @@ window.addEventListener("pageshow", (e) => { if (e.persisted) refresh(); });
   await loadWorkflows();
   const isAdmin = me.role === "admin";
   $("reset").hidden = !isAdmin || !cfg.demo_mode;
-  document.querySelector('label[for="csv"]').hidden = !isAdmin;
+  document.querySelector('label[for="csv"]').hidden = !me.permissions.includes("upload");
+  $("wf").hidden = document.querySelector('label[for="wf"]').hidden = !me.permissions.includes("workflows");
+  if (me.org) $("listTitle").textContent = `${me.org} customers`;
   refresh();
 })();

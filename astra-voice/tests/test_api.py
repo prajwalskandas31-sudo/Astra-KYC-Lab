@@ -23,7 +23,7 @@ def sms_code(c, cid):
 def test_ui_and_config_without_keys():
     with TestClient(app) as c:
         assert "Astra Voice" in c.get("/").text
-        assert set(c.get("/api/config").json()) == {"business_name", "demo_mode", "demo_login"}   # public: login page only
+        assert set(c.get("/api/config").json()) == {"business_name", "demo_mode", "demo_login", "sso"}   # public: login page only
         c.post("/api/auth/login", json={"username": "admin", "password": "test-admin-password"})
         cfg = c.get("/api/config").json()
         assert cfg["provider"]["active"] == "demo" and cfg["provider"]["warnings"]
