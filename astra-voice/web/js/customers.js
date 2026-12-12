@@ -227,7 +227,7 @@ window.addEventListener("pageshow", (e) => { if (e.persisted) refresh(); });
   providerBanner(cfg, $("banners"));
   tel = cfg.telephony || {};
   $("pickHead").hidden = !me.permissions.includes("calls");
-  $("biz").textContent = `${cfg.business_name} · Customers`;
+  $("biz").textContent = `${cfg.header_name || "Astra Voice"} · Customers`;
   await loadWorkflows();
   const isAdmin = me.role === "admin";
   $("reset").hidden = !isAdmin || !cfg.demo_mode;

@@ -40,7 +40,7 @@ Needs Python 3.10+ and Node 18+. It creates `.venv`, installs packages, starts t
 
 ## Try the demo (3 minutes)
 
-1. Log in with `demo` / `astra-demo`, then click **Start call** for **Ramesh Kumar** (Kannada).
+1. Log in with `demo` / `astra-demo`, then click **Browser demo** for **Ramesh Kumar** (Kannada).
 2. Astra greets him, gives the safety line and the privacy notice (purpose, retention, grievance contact, "you can say stop at any time") and asks for consent. Say **"ಹೌದು"** (houdu).
 3. "Is anyone helping you on this call?" Say **"ಇಲ್ಲ"**, or **"ಹೌದು, ನನ್ನ ಮಗ"** to record an assisted call.
 4. Date of birth: **"12 June 1978"**, in any order or language (e.g. "ಹನ್ನೆರಡು ಜೂನ್ ಸಾವಿರದ ಒಂಬೈನೂರ ಎಪ್ಪತ್ತೆಂಟು", "बारह जून उन्नीस सौ अठहत्तर"). A wrong date gets the PAN fallback (**"4 8 2 1"**).

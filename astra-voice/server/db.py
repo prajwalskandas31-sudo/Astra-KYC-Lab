@@ -138,6 +138,17 @@ class User(Base):
     last_login = Column(DateTime(timezone=True), nullable=True)
     org_id = Column(String, ForeignKey("organizations.id"), nullable=True, index=True)   # None = platform staff
     org = relationship("Organization")
+    # what people fill in about themselves (name, phone, job title, guided tour seen), encrypted as one JSON blob;
+    # username, role and organisation are set by whoever gave them access and are not part of it
+    profile_json = Column(Encrypted, nullable=True)
+
+    @property
+    def profile(self) -> dict:
+        return json.loads(self.profile_json or "{}")
+
+    @profile.setter
+    def profile(self, value: dict) -> None:
+        self.profile_json = json.dumps(value, ensure_ascii=False)
 
 
 class Organization(Base):
@@ -363,6 +374,49 @@ class StaffEvent(Base):
     changes = Column(Encrypted, nullable=True)   # JSON {field: [old, new]}
 
 
+class SiteSetting(Base):
+    """Platform-wide text the platform admin can edit, such as the note at the foot of every page."""
+    __tablename__ = "site_settings"
+    key = Column(String, primary_key=True)
+    value = Column(Text, nullable=False, default="")
+    updated_by = Column(String, nullable=True)
+    updated_at = Column(DateTime(timezone=True), default=_now)
+
+
+class Notification(Base):
+    """A message shown under the bell. org_id None = every organisation (platform admins only);
+    roles empty = everyone in the audience. Automatic ones (a calling number assigned, ...) have kind 'auto'."""
+    __tablename__ = "notifications"
+    id = Column(String, primary_key=True, default=_id)
+    org_id = Column(String, nullable=True, index=True)
+    platform_staff = Column(Boolean, nullable=False, default=True)   # with org_id None: also show platform staff
+    roles_json = Column(Text, nullable=False, default="[]")
+    title = Column(String, nullable=False)
+    body = Column(Text, nullable=False, default="")
+    level = Column(String, nullable=False, default="info")   # info | success | warning | urgent
+    link = Column(String, nullable=True)
+    kind = Column(String, nullable=False, default="manual")
+    created_by = Column(String, nullable=False)
+    created_at = Column(DateTime(timezone=True), default=_now, index=True)
+
+    @property
+    def roles(self) -> list[str]:
+        return json.loads(self.roles_json or "[]")
+
+    @roles.setter
+    def roles(self, value: list[str]) -> None:
+        self.roles_json = json.dumps(sorted(set(value)))
+
+
+class NotificationRead(Base):
+    __tablename__ = "notification_reads"
+    __table_args__ = (UniqueConstraint("notification_id", "user_id"),)
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    notification_id = Column(String, ForeignKey("notifications.id", ondelete="CASCADE"), nullable=False, index=True)
+    user_id = Column(String, nullable=False, index=True)
+    read_at = Column(DateTime(timezone=True), default=_now)
+
+
 SEED = [
     ("Ramesh Kumar", "+91 98450 11223", "kn", "1978-06-12", "4821", "14 Station Road, Hubli, Karnataka"),
     ("Lakshmi Devi", "+91 94480 33445", "kn", "1985-01-23", "7310", "2nd Cross, Gandhi Nagar, Dharwad, Karnataka"),
@@ -382,7 +436,7 @@ def _migrate() -> None:
     add = {
         "turns": [("at_iso", "VARCHAR"), ("prev_hash", "VARCHAR"), ("hash", "VARCHAR"), ("kind", "VARCHAR")],
         "customers": [("phone_hash", "VARCHAR"), ("org_id", "VARCHAR")],
-        "users": [("org_id", "VARCHAR")],
+        "users": [("org_id", "VARCHAR"), ("profile_json", "VARCHAR")],
         "workflows": [("org_id", "VARCHAR")],
         "workflow_cards": [("org_id", "VARCHAR")],
         "calls": [("channel", "VARCHAR NOT NULL DEFAULT 'browser'"), ("channel_ref", "VARCHAR"),

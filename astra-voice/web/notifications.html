@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Notifications · Astra Voice</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='8' fill='%234f46e5'/><path d='M10 22V12m6 13V7m6 15V12' stroke='white' stroke-width='3' stroke-linecap='round'/></svg>">
+  <link rel="stylesheet" href="/css/app.css">
+  <link rel="stylesheet" href="/css/immersive.css">
+  <link rel="stylesheet" href="/css/mac.css">
+  <script type="module" src="/js/fx.js"></script>
+</head>
+<body>
+  <header class="top">
+    <a class="logo" href="/"><span class="logo-mark" aria-hidden="true">
+      <svg width="18" height="18" viewBox="0 0 32 32"><path d="M7 19v-6M12.5 24V8M18 21V11M23.5 17.5v-3" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" fill="none"/></svg>
+    </span>Astra Voice</a>
+    <span class="spacer"></span>
+  </header>
+  <main>
+    <h1>Notifications</h1>
+    <p class="lede">Messages from your admins and updates from Astra.</p>
+    <div id="msg"></div>
+    <div class="tabs" role="tablist" id="tabs" hidden>
+      <button role="tab" class="on" data-tab="inbox" aria-selected="true" type="button">Inbox</button>
+      <button role="tab" data-tab="compose" aria-selected="false" type="button">Send a notification</button>
+      <button role="tab" data-tab="sent" aria-selected="false" type="button">Sent history</button>
+    </div>
+    <section class="card" data-pane="inbox">
+      <div class="toolbar"><h2 style="margin:0">Inbox <span class="sub" id="unread"></span></h2><span class="spacer"></span>
+        <button class="btn small" id="readAll" type="button">Mark all read</button></div>
+      <div class="note-stack" id="inbox"><p class="sub">Loading…</p></div>
+    </section>
+    <section class="card" data-pane="compose" hidden>
+      <div class="compose">
+        <form id="compose" class="compose-form" autocomplete="off">
+          <label>Title<input id="nTitle" required minlength="2" maxlength="120" placeholder="e.g. Calls pause at 4 pm today"></label>
+          <label>Message<textarea id="nBody" rows="4" maxlength="2000" placeholder="What people need to know"></textarea></label>
+          <div class="row2">
+            <label>Kind<select id="nLevel" class="select-sm">
+              <option value="info">Information</option><option value="success">Good news</option>
+              <option value="warning">Heads-up</option><option value="urgent">Urgent</option></select></label>
+            <label>Link (optional)<input id="nLink" maxlength="200" placeholder="/queue.html"></label>
+          </div>
+          <label id="orgPick" hidden>Send to<select id="nOrg" class="select-sm"></select></label>
+          <label class="chk" id="platPick" hidden><input type="checkbox" id="nPlat" checked> Also show it to platform staff</label>
+          <fieldset class="roles-pick"><legend>Who sees it</legend><div id="nRoles"></div>
+            <p class="sub" style="margin:4px 0 0">Tick none to send it to everyone in the audience.</p></fieldset>
+          <div class="act-row"><span class="sub" id="nCount"></span><span class="spacer"></span>
+            <button class="btn small" id="nClear" type="reset">Clear</button>
+            <button class="btn primary" id="nSend" type="submit">Send</button></div>
+        </form>
+        <aside class="preview" aria-live="polite">
+          <div class="sub preview-h">Preview: how it will look</div>
+          <div class="preview-bell"><div class="bell-head"><strong>Notifications</strong></div><div id="pv"></div></div>
+          <div class="sub preview-h" style="margin-top:14px">As a pop-up</div>
+          <div class="toast-pv" id="pvToast"></div>
+          <p class="sub" id="pvWho" style="margin-top:12px"></p>
+        </aside>
+      </div>
+    </section>
+    <section class="card" data-pane="sent" hidden>
+      <div class="toolbar"><h2 style="margin:0">Sent history</h2><span class="spacer"></span>
+        <input class="select-sm" id="sQ" type="search" placeholder="Search title, message, sender…" aria-label="Search sent notifications"></div>
+      <div class="table-wrap"><table>
+        <thead><tr><th>Sent</th><th>Notification</th><th>To</th><th>By</th><th class="num">Read by</th></tr></thead>
+        <tbody id="sent"></tbody></table></div>
+    </section>
+  </main>
+  <script type="module" src="/js/notifications.js"></script>
+</body>
+</html>

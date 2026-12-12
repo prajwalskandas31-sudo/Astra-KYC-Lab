@@ -88,8 +88,8 @@ function tick() {
   providerBanner(cfg, $("banners"));
   const hour = new Date().getHours();
   $("hello").textContent = `${hour < 12 ? "Good morning" : hour < 17 ? "Good afternoon" : "Good evening"}, ${me.username}`;
-  $("biz").textContent = cfg.business_name;
-  $("today").textContent = `Here is what Astra is doing for ${cfg.business_name} today.`;
+  $("biz").textContent = cfg.header_name || "Astra Voice";
+  $("today").textContent = `Here is what Astra is doing for ${cfg.org_name || "you"} today.`;
   try {
     render(await api("/dashboard"), me);
   } catch (e) {
