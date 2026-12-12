@@ -323,3 +323,10 @@ a.kpi:hover { border-color: var(--brand); }
 .legal { max-width: 760px; margin: 32px auto; padding: 28px 32px; line-height: 1.6; }
 .legal h2 { margin-top: 28px; font-size: 1.15rem; }
 .legal ul { padding-left: 1.2rem; }
+
+/* Dialogs on pages without builder.css (customers: "Add customer") */
+.dlg { border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); color: var(--text); padding: 20px; width: min(460px, 94vw); box-shadow: var(--shadow); }
+.dlg::backdrop { background: rgba(5, 6, 20, .55); backdrop-filter: blur(2px); }
+.dlg textarea.input { font: inherit; resize: vertical; }
+.add-row { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+@media (max-width: 480px) { .add-row { grid-template-columns: 1fr; } }

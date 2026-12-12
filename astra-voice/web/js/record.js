@@ -1,4 +1,7 @@
 import { api, esc, pill, param, fmtTime, LANG_LABEL, staffNav } from "./common.js";
+import { openCustomerForm } from "./customer-form.js";
+
+let canEdit = false;   // staff who may add customers may also edit them
 
 const INTEGRITY = {
   "intact and anchored": ["ok", "✅ Intact and anchored", "Every turn's hash chain verifies, and the final hash matches the signed entry written outside the database when the call ended."],
@@ -62,6 +65,7 @@ function render(r) {
         <p class="lede" style="margin:0">${esc(r.customer.phone)} · ${esc(LANG_LABEL[r.customer.language] || r.customer.language)} · ${esc(r.customer.purpose)} · Call ${esc(r.call_id)}</p>
       </div>
       <span class="spacer"></span>
+      ${canEdit && r.customer.id !== "guest" ? `<button class="btn" id="editCustomer" type="button" title="Change this customer's details">Edit customer</button>` : ""}
       <a class="btn" href="/api/calls/${id}/download?format=json">Download JSON</a>
       <a class="btn" href="/api/calls/${id}/download?format=txt">Download TXT</a>
       <a class="btn primary" href="/call.html?${r.form ? "flow=form&" : ""}${r.customer.id === "guest" ? "" : `customer=${encodeURIComponent(r.customer.id)}`}">Call again</a>
@@ -105,14 +109,32 @@ function render(r) {
     <p class="foot">${esc(r.disclaimer)}</p>`;
 }
 
+async function load(root, id) {
+  const r = await api(`/calls/${encodeURIComponent(id)}`);
+  document.title = `Call Record · ${r.customer.name}`;
+  root.innerHTML = render(r);
+  const btn = document.getElementById("editCustomer");
+  if (btn) btn.addEventListener("click", async () => {
+    try {
+      const c = await api(`/customers/${encodeURIComponent(r.customer.id)}`);
+      openCustomerForm(c, async (saved) => {
+        await load(root, id);   // the header shows the customer's current details
+        const note = saved.warning ? ` Note: ${esc(saved.warning)}.` : "";
+        root.insertAdjacentHTML("afterbegin", `<div class="banner ${note ? "warn" : "info"}">Saved changes to ${esc(saved.name)}.${note} This call's transcript is unchanged.</div>`);
+      });
+    } catch (e) {
+      root.insertAdjacentHTML("afterbegin", `<div class="banner bad">Could not open the customer: ${esc(e.message)}</div>`);
+    }
+  });
+}
+
 (async () => {
   const root = document.getElementById("root");
   const id = param("id");
   try {
-    await staffNav();
-    const r = await api(`/calls/${encodeURIComponent(id)}`);
-    document.title = `Call Record · ${r.customer.name}`;
-    root.innerHTML = render(r);
+    const me = await staffNav();
+    canEdit = (me?.permissions || []).includes("upload");
+    await load(root, id);
   } catch (e) {
     root.innerHTML = `<div class="banner bad">Could not load call record: ${esc(e.message)}</div><a class="btn" href="/">Back to dashboard</a>`;
   }

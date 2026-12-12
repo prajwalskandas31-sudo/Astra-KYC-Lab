@@ -1,13 +1,11 @@
 // Astra's immersive layer: 3D backdrop + glass UI micro-interactions.
-// Loaded by every page. Off switch: the "3D" button in the header (remembered),
-// and it respects the system "reduce motion" setting.
-const KEY = "astra.fx";
+// Loaded by every page. The 3D backdrop is always on (there is no switch); it still respects the
+// system "reduce motion" setting, which keeps the scene still.
 const reduced = matchMedia("(prefers-reduced-motion: reduce)").matches;
-const on = localStorage.getItem(KEY) !== "off";
 const root = document.documentElement;
 root.classList.add("immersive");
-if (!on) root.classList.add("fx-off");
 if (reduced) root.classList.add("fx-still");
+try { localStorage.removeItem("astra.fx"); } catch { /* storage blocked: nothing to forget */ }   // old "3D off" choice
 
 const PAGE = location.pathname.replace(/^\/|\.html$/g, "") || "index";
 
@@ -42,23 +40,6 @@ function coreSlot() {
   const align = () => slot.style.setProperty("--core-top", `${Math.max(0, h1.offsetTop - 14)}px`);
   align();
   new ResizeObserver(align).observe(main);
-}
-
-// ---------------------------------------------------------------- header switch
-function toggleButton() {
-  const top = document.querySelector("header.top");
-  if (!top || top.querySelector(".fx-toggle")) return;
-  const b = document.createElement("button");
-  b.className = "btn small fx-toggle";
-  b.type = "button";
-  b.title = on ? "Turn the 3D background off (for slower computers)" : "Turn the 3D background on";
-  b.setAttribute("aria-pressed", String(on));
-  b.textContent = on ? "3D on" : "3D off";
-  b.addEventListener("click", () => {
-    localStorage.setItem(KEY, on ? "off" : "on");
-    location.reload();
-  });
-  top.appendChild(b);
 }
 
 // ---------------------------------------------------------------- per-element effects
@@ -139,13 +120,10 @@ function countUp(el) {
 // Start last, so every helper above is defined.
 ready(() => {
   document.body.dataset.page = PAGE;
-  toggleButton();
-  if (on) coreSlot();
-  if (on) {
-    import("/js/scene3d.js")
-      .then((m) => m.startScene({ reducedMotion: reduced }))
-      .catch((e) => console.warn("3D scene unavailable:", e));
-  }
+  coreSlot();
+  import("/js/scene3d.js")
+    .then((m) => m.startScene({ reducedMotion: reduced }))
+    .catch((e) => console.warn("3D scene unavailable:", e));
   if (reduced) return;
   enhance(document.body);
   // pages render their content after loading data: enhance new cards as they appear

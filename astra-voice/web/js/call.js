@@ -512,7 +512,8 @@ async function phoneCall() {
     autoOpt.textContent = `📍 Auto: ${customer.auto_language.name}`;
     $("lang").title = `Auto: ${customer.auto_language.name}, ${customer.auto_language.why}. Pick a language to override it for this call.`;
   }
-  const want = param("lang") || customer.language;
+  // Calls start on Auto (the language of the customer's area); staff can pick another language for this call.
+  const want = param("lang") || (FORM_MODE && customer.id === "guest" ? customer.language : "auto");
   $("lang").value = want;
   if (!$("lang").value) { // form help: Marathi, Gujarati, Punjabi -> Hindi, others -> English (same as the server)
     $("lang").value = ["mr", "gu", "pa"].includes(want) ? "hi" : "en";
