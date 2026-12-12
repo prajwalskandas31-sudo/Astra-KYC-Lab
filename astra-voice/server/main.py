@@ -1355,7 +1355,7 @@ def _start(db: Session, cust: Customer, channel: str, by: str, language: str | N
     elif flow == "form":
         if cust.id == GUEST_ID:
             info["name"] = ""
-        state, utt = form_agent.start(info, BUSINESS, _call_forms(db, {}))
+        state, utt = form_agent.start(info, BUSINESS, _call_forms(db, {}), ask_lang=by == "inbound")
     else:
         state, utt = dialogue.start(info, BUSINESS)
     call.state = state
@@ -1953,7 +1953,14 @@ async def tel_inbound(kind: str, request: Request, key: str = "", db: Session = 
     call.channel_ref = form.get("CallSid") or form.get("CallUUID")
     log_event(db, "telephony", "call.inbound", call.id)
     db.commit()
-    return Response(telephony.response_xml(kind, first["text"], call.state["lang"], call.id, False), media_type="application/xml")
+    return Response(telephony.response_xml(kind, first["text"], call.state["lang"], call.id, False,
+                                           parts=first.get("parts"), hints=_lang_hints(call.state)),
+                    media_type="application/xml")
+
+
+def _lang_hints(state: dict) -> str | None:
+    """While the caller picks a language, tell the phone's speech recogniser to expect language names."""
+    return form_agent.fp.LANG_PICK_HINTS if state.get("step") == "lang_pick" else None
 
 
 @app.post("/api/telephony/{kind}/turn")
@@ -1971,7 +1978,8 @@ async def tel_turn(kind: str, request: Request, call_id: str, t: str = "", db: S
             db.commit()
             s = call.state
             return telephony.response_xml(kind, utt["text"], s["lang"], call.id, s["ended"], bool(s.get("slow")),
-                                          wait=telephony.WRITING_TIMEOUT if s.get("cur") else 0)
+                                          wait=telephony.WRITING_TIMEOUT if s.get("cur") else 0,
+                                          parts=utt.get("parts"), hints=_lang_hints(s))
     # the conversation model may take a few seconds: keep the event loop free
     return Response(await asyncio.to_thread(turn), media_type="application/xml")
 

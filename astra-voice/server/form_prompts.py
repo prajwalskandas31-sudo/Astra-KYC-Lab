@@ -571,6 +571,30 @@ def say(key: str, lang: str, value: str = "", **kw) -> dict:
     return free(native, native if lang == "en" else romanise(native), en)
 
 
+# ---------------------------------------------------------------- "which language?" (first thing on an incoming call)
+# Each choice is offered in its own language, so a caller who knows no English still hears their language's name.
+LANG_PICK = {
+    "en": "Hello, this is Astra from {business}. This call is recorded. Which language would you like? "
+          "Say English, Hindi, Kannada, Tamil or Telugu.",
+    "hi": "हिंदी में बात करने के लिए, हिंदी बोलिए।",
+    "kn": "ಕನ್ನಡದಲ್ಲಿ ಮಾತನಾಡಲು, ಕನ್ನಡ ಎಂದು ಹೇಳಿ.",
+    "ta": "தமிழில் பேச, தமிழ் என்று சொல்லுங்கள்.",
+    "te": "తెలుగులో మాట్లాడటానికి, తెలుగు అని చెప్పండి.",
+}
+# Words the phone speech recogniser should expect while the caller picks a language.
+LANG_PICK_HINTS = "English, Hindi, Kannada, Tamil, Telugu, Marathi, Gujarati, Punjabi"
+
+
+def lang_pick(business: str) -> dict:
+    """The multilingual 'which language?' line. `parts` lets the phone speak each sentence in its own voice."""
+    parts = [{"lang": lg, "text": LANG_PICK[lg].format(business=business)} for lg in FORM_LANGS]
+    text = " ".join(p["text"] for p in parts)
+    roman = " ".join(p["text"] if p["lang"] == "en" else romanise(p["text"]) for p in parts)
+    utt = free(text, roman, parts[0]["text"])
+    utt["parts"] = parts
+    return utt
+
+
 def say_option(letter: str, label: str, lang: str) -> dict:
     """'(a) Savings: for keeping your own money.'"""
     meaning = OPTIONS.get(label.lower(), {})

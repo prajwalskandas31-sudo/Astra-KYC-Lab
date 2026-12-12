@@ -172,23 +172,35 @@ def _speak_twiml(text: str, lang: str, slow: bool, audio_url: str | None) -> str
 
 
 def response_xml(kind: str, say_text: str, lang: str, call_id: str, ended: bool,
-                 slow: bool = False, audio_url: str | None = None, wait: int = 0) -> str:
-    """TwiML (twilio) or Plivo XML: speak the line, then listen for speech (unless the call ended)."""
+                 slow: bool = False, audio_url: str | None = None, wait: int = 0,
+                 parts: list[dict] | None = None, hints: str | None = None) -> str:
+    """TwiML (twilio) or Plivo XML: speak the line, then listen for speech (unless the call ended).
+
+    `parts`: [{"lang", "text"}] for a line in several languages ("which language?"), each spoken in its own voice.
+    `hints`: words the speech recogniser should expect, such as language names."""
     p = kind
     wait = wait or GATHER_TIMEOUT
     locale = SPEECH_LOCALES.get(lang, "en-IN")
+    parts = None if audio_url else [x for x in (parts or []) if x.get("text")]
     if p == "twilio":
-        speak = _speak_twiml(say_text, lang, slow, audio_url)
+        speak = ("".join(_speak_twiml(x["text"], x["lang"], slow, None) for x in parts) if parts
+                 else _speak_twiml(say_text, lang, slow, audio_url))
         if ended:
             return f'<?xml version="1.0" encoding="UTF-8"?><Response>{speak}<Hangup/></Response>'
         action = escape(webhook_url("turn", call_id))
+        hint = f' hints="{escape(hints)}"' if hints else ""
         return ('<?xml version="1.0" encoding="UTF-8"?><Response>'
-                f'<Gather input="speech" language="{locale}" speechTimeout="auto" timeout="{wait}" '
+                f'<Gather input="speech" language="{locale}"{hint} speechTimeout="auto" timeout="{wait}" '
                 f'action="{action}" method="POST" actionOnEmptyResult="true">{speak}</Gather>'
                 f'<Redirect method="POST">{action}</Redirect></Response>')
     # plivo
-    speak = (f"<Play>{escape(audio_url)}</Play>" if audio_url
-             else f'<Speak language="{locale}">{escape(say_text)}</Speak>')
+    if audio_url:
+        speak = f"<Play>{escape(audio_url)}</Play>"
+    elif parts:
+        speak = "".join(f'<Speak language="{SPEECH_LOCALES.get(x["lang"], "en-IN")}">{escape(x["text"])}</Speak>'
+                        for x in parts)
+    else:
+        speak = f'<Speak language="{locale}">{escape(say_text)}</Speak>'
     if ended:
         return f'<?xml version="1.0" encoding="UTF-8"?><Response>{speak}<Hangup/></Response>'
     action = escape(webhook_url("turn", call_id))
