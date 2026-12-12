@@ -52,7 +52,7 @@ ROLE_ABOUT = {
     "auditor": "Read-only: call records, metrics and the audit trail.",
 }
 _ORG_RUN = {"customers", "calls", "records", "review", "metrics", "audit", "workflows", "workflows_edit",
-            "upload", "erase", "forms", "team", "customer_add", "secrets", "test_call"}
+            "upload", "erase", "forms", "team", "customer_add", "secrets", "test_call", "org_profile"}
 PERMS = {
     "admin": _ORG_RUN | {"users", "admin", "orgs"},
     "org_admin": set(_ORG_RUN),

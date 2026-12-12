@@ -85,7 +85,7 @@
 
     <section class="card" data-perm="customers" style="margin-top:16px">
       <h2>Callbacks</h2>
-      <p class="foot">Created by missed calls, "call me later" and unanswered calls. Times are kept inside the calling window (default 9 am to 8 pm IST). With a phone provider set, they are dialled automatically; otherwise start them from here.</p>
+      <p class="foot">Created by missed calls, "call me later" and unanswered calls. Times are kept inside the calling window (default 9 am to 6 pm IST, with a hard stop at the end). Manage the order, times and deletions on the <a href="/queue.html">Call queue</a> page.</p>
       <div class="table-wrap"><table>
         <thead><tr><th>Customer</th><th>Why</th><th>Due</th><th>Status</th><th>Attempts</th><th></th></tr></thead>
         <tbody id="callbacks"></tbody>
@@ -111,7 +111,19 @@
     </section>
 
     <section class="card" data-perm="audit" style="margin-top:16px">
-      <h2>Staff activity log</h2>
+      <div class="toolbar"><h2 style="margin:0" id="audit">Audit log</h2><span class="spacer"></span>
+        <input class="select-sm" id="evQ" type="search" placeholder="Search action, page, detail…" aria-label="Search the audit log" style="min-width:220px">
+        <input class="select-sm" id="evUser" placeholder="User" aria-label="Only this user" size="12">
+        <select class="select-sm" id="evKind" aria-label="Kind of action">
+          <option value="">Everything</option><option value="auth.">Sign-ins and sign-outs</option>
+          <option value="customer.">Customer changes</option><option value="queue.">Call queue</option>
+          <option value="calls.">Queued calls</option><option value="call.">Calls</option>
+          <option value="secrets.">Secrets</option><option value="org.">Organisation</option>
+          <option value="number.">Calling numbers</option><option value="http.">Every request</option></select>
+        <select class="select-sm" id="evDays" aria-label="Period"><option value="1">Last 24 hours</option><option value="7" selected>Last 7 days</option>
+          <option value="30">Last 30 days</option><option value="0">All time</option></select>
+        <a class="btn small" id="evCsv" href="/api/admin/events.csv" download>Export CSV</a></div>
+      <p class="foot">Every sign-in, sign-out and change, who made it, when, from where and with what result. Edits show the old and new values (encrypted at rest, visible only to auditors and admins). Use it for root-cause analysis.</p>
       <div class="table-wrap"><table>
         <thead><tr><th>When</th><th>User</th><th>Action</th><th>Target</th><th>Detail</th></tr></thead>
         <tbody id="events"></tbody>

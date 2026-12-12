@@ -1,8 +1,11 @@
-import { api, esc, pill, loadConfig, providerBanner, LANG_LABEL, staffNav, fmtTime } from "./common.js";
+import { api, esc, pill, loadConfig, providerBanner, LANG_LABEL, staffNav, fmtTime, fmtWhen } from "./common.js";
 import { openCustomerForm as openForm } from "./customer-form.js";
+import { openCustomerInfo } from "./customer-info.js";
 
 const STATUSES = ["Pending", "Completed", "Needs human", "No answer", "Callback requested", "Refused"];
 let me = { role: "agent", permissions: [] };
+let tel = {};                 // phone calling for this organisation: ready, number, hours, open_now
+const picked = new Set();     // customers ticked for calling together
 const $ = (id) => document.getElementById(id);
 
 function showMsg(html, kind = "info") {
@@ -22,30 +25,25 @@ function renderStats(customers) {
 
 function renderRows(customers) {
   if (!customers.length) {
-    $("rows").innerHTML = `<tr><td colspan="9" class="empty">No customers yet.${me.permissions.includes("upload") ? " Click “Add customer” or upload a CSV." : " Ask an admin to upload a customer list."}</td></tr>`;
+    $("rows").innerHTML = `<tr><td colspan="6" class="empty">No customers yet.${me.permissions.includes("upload") ? " Click “Add customer” or upload a CSV." : " Ask an admin to upload a customer list."}</td></tr>`;
     return;
   }
   $("rows").innerHTML = customers.map((c) => {
     const rec = c.last_call;
     const corr = (rec && rec.corrections ? `<span class="tag">${rec.corrections} correction${rec.corrections > 1 ? "s" : ""}</span>` : "")
-      + (c.callback_due ? `<span class="tag" title="Callback scheduled">📞 ${esc(fmtTime(c.callback_due))}</span>` : "");
+      + (c.callback_due ? `<span class="tag" title="Astra will call again at this time (India time). It is kept inside calling hours, so a call that ends after closing is retried at the next opening.">🔁 Retry ${esc(fmtWhen(c.callback_due))}</span>` : "");
     const canCall = me.permissions.includes("calls");
-    return `<tr class="${rec ? "clickable" : ""}" data-call="${rec ? esc(rec.id) : ""}">
-      <td><strong>${esc(c.name)}</strong></td>
-      <td class="num">${esc(c.phone)}</td>
+    const phoneTip = tel.ready ? `Ring ${esc(c.name)}'s phone now from ${esc(tel.number || "the calling number")}` : "Phone calls are not set up yet: an admin adds Twilio on the Secrets screen";
+    return `<tr>
+      ${canCall ? `<td class="pick"><input type="checkbox" data-pick="${esc(c.id)}" ${picked.has(c.id) ? "checked" : ""} aria-label="Select ${esc(c.name)}"></td>` : ""}
+      <td class="who"><strong>${esc(c.name)}</strong><div class="num sub">${esc(c.phone)}</div></td>
       <td>${langCell(c)}</td>
-      <td class="num">${esc(c.date_of_birth)}</td>
-      <td class="num">${esc(c.pan_last4)}</td>
-      <td class="addr"><div class="clamp" title="${esc(c.address)}">${esc(c.address)}</div></td>
-      <td class="purpose"><div class="clamp" title="${esc(c.purpose)}">${esc(c.purpose)}</div></td>
       <td>${pill(c.status)}${corr}${rec?.workflow ? `<div class="sub" style="font-size:12px">via ${esc(rec.workflow)}</div>` : ""}</td>
-      <td style="text-align:right">
-        ${canCall ? `<a class="btn small primary" href="/call.html?customer=${encodeURIComponent(c.id)}${flowParam()}">${rec ? "Call again" : "Start call"}</a>` : ""}
-        ${canCall ? `<a class="btn small" href="/call.html?flow=form&customer=${encodeURIComponent(c.id)}" title="Simulate this customer calling Astra: form help or KYC">Customer calls in</a>` : ""}
-        ${rec ? `<a class="btn small" href="/record.html?id=${encodeURIComponent(rec.id)}">Record</a>` : ""}
-        ${me.permissions.includes("upload") ? `<button class="btn small" data-edit="${esc(c.id)}" title="Change this customer's details">Edit</button>` : ""}
-        ${me.permissions.includes("erase") ? `<button class="btn small danger" data-erase="${esc(c.id)}" data-name="${esc(c.name)}" title="Delete this customer and all their call records (right to erasure)">Erase</button>` : ""}
-      </td>
+      <td class="sub last-call">${rec ? esc(fmtTime(rec.started_at)) : "—"}</td>
+      <td class="act"><div class="act-row">
+        ${canCall ? `<button class="btn small primary" data-phone="${esc(c.id)}" data-name="${esc(c.name)}" title="${phoneTip}" ${tel.ready ? "" : "disabled"}>📞 Call</button>` : ""}
+        <button class="btn small" data-info="${esc(c.id)}" title="Call records and profile">Customer info</button>
+      </div></td>
     </tr>`;
   }).join("");
 }
@@ -91,26 +89,24 @@ async function refresh() {
   try {
     const customers = await api("/customers");
     customersById = Object.fromEntries(customers.map((c) => [c.id, c]));
+    [...picked].forEach((id) => { if (!customersById[id]) picked.delete(id); });
     renderStats(customers);
     renderRows(customers);
+    renderSelection();
   } catch (e) {
-    $("rows").innerHTML = `<tr><td colspan="9">Could not load customers: ${esc(e.message)}</td></tr>`;
+    $("rows").innerHTML = `<tr><td colspan="6">Could not load customers: ${esc(e.message)}</td></tr>`;
   }
 }
 
 $("rows").addEventListener("click", async (e) => {
-  const ed = e.target.closest("button[data-edit]");
-  if (ed) return customersById[ed.dataset.edit] && openCustomerForm(customersById[ed.dataset.edit]);
-  const er = e.target.closest("button[data-erase]");
-  if (er) {
-    if (!confirm(`Erase ${er.dataset.name} and all their call records? This cannot be undone.`)) return;
-    try { const r = await api(`/customers/${encodeURIComponent(er.dataset.erase)}`, { method: "DELETE" }); showMsg(`Erased. ${r.calls_deleted} call record(s) deleted.`); }
-    catch (err) { showMsg(`Erase failed: ${esc(err.message)}`, "bad"); }
-    return refresh();
+  const pk = e.target.closest("input[data-pick]");
+  if (pk) { pk.checked ? picked.add(pk.dataset.pick) : picked.delete(pk.dataset.pick); return renderSelection(); }
+  const ph = e.target.closest("button[data-phone]");
+  if (ph) return phoneCall(ph);
+  const inf = e.target.closest("button[data-info]");
+  if (inf && customersById[inf.dataset.info]) {
+    openCustomerInfo(customersById[inf.dataset.info], me, flowParam(), (note) => { if (note) showMsg(note); refresh(); });
   }
-  if (e.target.closest("a, button")) return;
-  const tr = e.target.closest("tr[data-call]");
-  if (tr && tr.dataset.call) location.href = `/record.html?id=${encodeURIComponent(tr.dataset.call)}`;
 });
 
 $("csv").addEventListener("change", async (e) => {
@@ -136,6 +132,70 @@ function savedMsg(c, edited) {
 }
 function openCustomerForm(c = null) { openForm(c, savedMsg); }
 $("addBtn").addEventListener("click", () => openCustomerForm());
+
+// ------------------------------------------------------------------ real phone calls (Twilio)
+function flowValue() { return $("wf").hidden ? "kyc" : ($("wf").value || "kyc"); }
+
+async function phoneCall(btn) {
+  btn.disabled = true;
+  try {
+    const r = await api("/calls", { method: "POST", body: { customer_id: btn.dataset.phone, channel: "phone", flow: flowValue() } });
+    showMsg(`Calling ${esc(btn.dataset.name)} from ${esc(tel.number || "your calling number")}. The conversation runs on their phone; <a href="/record.html?id=${encodeURIComponent(r.call_id)}">open the live record</a>.`);
+  } catch (err) {
+    showMsg(`Could not call ${esc(btn.dataset.name)}: ${esc(err.message)}`, "bad");
+  }
+  btn.disabled = !tel.ready;
+  refresh();
+}
+
+function renderSelection() {
+  const n = picked.size;
+  $("selbar").hidden = !n;
+  $("selCount").textContent = `${n} selected`;
+  const all = Object.keys(customersById);
+  $("pickAll").checked = n > 0 && all.every((id) => picked.has(id));
+  $("pickAll").indeterminate = n > 0 && !$("pickAll").checked;
+  $("callNow").disabled = $("callLater").disabled = !tel.ready;
+  $("hoursNote").innerHTML = tel.ready
+    ? `Calls go out from <strong>${esc(tel.number)}</strong>${tel.dedicated ? " (your organisation's own number)" : ""}, only between <strong>${esc((tel.hours || "").replace("-", "–"))}</strong> IST, a few at a time. Hard stop at the end: calls still waiting move to the next morning, and a live call is cut at closing time.${tel.open_now ? "" : " <strong>Calls are closed right now</strong>, so “Call now” queues them for the next opening."}`
+    : "Phone calls are not set up for your organisation yet. An admin adds Twilio on the Secrets screen.";
+}
+
+$("pickAll").addEventListener("change", (e) => {
+  Object.keys(customersById).forEach((id) => (e.target.checked ? picked.add(id) : picked.delete(id)));
+  document.querySelectorAll("input[data-pick]").forEach((b) => { b.checked = e.target.checked; });
+  renderSelection();
+});
+$("selClear").addEventListener("click", () => { picked.clear(); renderRows(Object.values(customersById)); renderSelection(); });
+
+async function queue(at) {
+  const body = { customer_ids: [...picked], flow: flowValue() };
+  if (at) body.at = `${at}:00+05:30`;   // the picker is in India time, like the calling hours
+  try {
+    const r = await api("/calls/queue", { method: "POST", body });
+    const first = r.calls.map((c) => c.due_at).sort()[0];
+    const moved = r.calls.some((c) => c.moved_to_hours);
+    const skipped = r.skipped.length ? `<br>Not queued: ${r.skipped.map((x) => `${esc(x.name || "unknown")} (${esc(x.reason.replace(/\(.*\)/, "").trim())})`).join(", ")}.` : "";
+    showMsg(`Queued ${r.queued} call${r.queued === 1 ? "" : "s"}${first ? `, starting ${esc(fmtTime(first))}` : ""}. Astra dials up to ${r.per_round} every 30 seconds.${moved ? ` Some times were outside calling hours (${esc(r.hours)} IST) and moved to the next opening.` : ""}${skipped}`, r.skipped.length ? "warn" : "info");
+    picked.clear();
+  } catch (err) {
+    showMsg(`Could not queue the calls: ${esc(err.message)}`, "bad");
+  }
+  refresh();
+}
+$("callNow").addEventListener("click", () => queue(null));
+$("callLater").addEventListener("click", () => {
+  const v = $("callAt").value;
+  if (!v) { showMsg("Pick a date and time first.", "warn"); $("callAt").focus(); return; }
+  queue(v);
+});
+$("unqueue").addEventListener("click", async () => {
+  try {
+    const r = await api("/calls/queue/cancel", { method: "POST", body: { customer_ids: [...picked] } });
+    showMsg(`Cancelled ${r.cancelled} queued call${r.cancelled === 1 ? "" : "s"}.`);
+  } catch (err) { showMsg(`Could not cancel: ${esc(err.message)}`, "bad"); }
+  refresh();
+});
 
 // Two clicks to reset, so call records aren't wiped by accident.
 let resetArmed = null;
@@ -165,6 +225,8 @@ window.addEventListener("pageshow", (e) => { if (e.persisted) refresh(); });
   me = await staffNav();
   const cfg = await loadConfig();
   providerBanner(cfg, $("banners"));
+  tel = cfg.telephony || {};
+  $("pickHead").hidden = !me.permissions.includes("calls");
   $("biz").textContent = `${cfg.business_name} · Customers`;
   await loadWorkflows();
   const isAdmin = me.role === "admin";

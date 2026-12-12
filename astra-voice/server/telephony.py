@@ -14,6 +14,14 @@ TELEPHONY_PROVIDER
 
 PUBLIC_BASE_URL  https URL the provider can reach (e.g. https://kyc.example.com or an ngrok URL).
 
+Calling number: an organisation that uses the platform's phone account can be given a dedicated number
+(Organisation page: the org admin requests it, a platform admin assigns it). From then on every call to that
+organisation's customers comes from that number only, and the number is never used for anyone else. An
+organisation with its own phone account (Secrets screen) calls from its own TELEPHONY_FROM.
+
+Hard stop: every outbound call carries a provider time limit that ends it at the close of the calling hours
+(hours.py), and no call starts in the last MIN_CALL_SECONDS before it.
+
 Every webhook URL carries a per-call HMAC token, so nobody can drive a call by
 guessing its ID. Twilio requests are additionally checked with X-Twilio-Signature
 when TWILIO_AUTH_TOKEN is set. The missed-call webhook needs ?key=WEBHOOK_SECRET.
@@ -43,7 +51,7 @@ def escape(text: str) -> str:
 
 import httpx
 
-from . import security, settings
+from . import hours, security, settings
 from .prompts import SPEECH_LOCALES
 
 log = logging.getLogger("astra.telephony")
@@ -66,6 +74,30 @@ def provider() -> str:
     return (settings.get("TELEPHONY_PROVIDER", "none").strip().lower() or "none")
 
 
+def dedicated_number(org_id: str | None) -> str | None:
+    """The number assigned to this organisation by a platform admin, if any."""
+    if not org_id:
+        return None
+    from .db import Organization, SessionLocal   # late import: db imports security, not telephony
+    try:
+        with SessionLocal() as db:
+            org = db.get(Organization, org_id)
+            return org.calling_number if org and org.calling_number else None
+    except Exception:
+        return None
+
+
+def calling_number() -> str:
+    """The caller ID for the current organisation's calls: its own account's number, else its dedicated
+    number on the platform account, else the platform's number."""
+    org = settings.current_org()
+    if org and not settings.bundle_owner("TELEPHONY_FROM", org):
+        n = dedicated_number(org)
+        if n:
+            return n
+    return settings.get("TELEPHONY_FROM")
+
+
 def base_url() -> str:
     return os.getenv("PUBLIC_BASE_URL", "").rstrip("/")
 
@@ -77,7 +109,7 @@ def status() -> dict:
         "plivo": ["PLIVO_AUTH_ID", "PLIVO_AUTH_TOKEN", "TELEPHONY_FROM", "PUBLIC_BASE_URL"],
         "exotel": ["EXOTEL_SID", "EXOTEL_API_KEY", "EXOTEL_API_TOKEN", "TELEPHONY_FROM", "EXOTEL_FLOW_URL"],
     }.get(p, [])
-    missing = [k for k in need if not settings.get(k)]
+    missing = [k for k in need if not (calling_number() if k == "TELEPHONY_FROM" else settings.get(k))]
     warnings = []
     if p not in ("none", "twilio", "plivo", "exotel"):
         warnings.append(f"Unknown TELEPHONY_PROVIDER '{p}'. Phone calls are disabled.")
@@ -86,8 +118,12 @@ def status() -> dict:
     if p != "none" and not os.getenv("WEBHOOK_SECRET"):
         warnings.append("WEBHOOK_SECRET not set: the missed-call webhook is disabled.")
     ready = p in ("twilio", "plivo", "exotel") and not missing
+    org = settings.current_org()
     return {"provider": p, "ready": ready, "speech_dialogue": ready and p in ("twilio", "plivo"),
-            "missed_call": ready and bool(os.getenv("WEBHOOK_SECRET")), "warnings": warnings}
+            "missed_call": ready and bool(os.getenv("WEBHOOK_SECRET")), "warnings": warnings,
+            "number": calling_number() if ready else "",
+            "dedicated": bool(ready and org and not settings.bundle_owner("TELEPHONY_FROM", org) and dedicated_number(org)),
+            "hours": hours.fmt(hours.window(org)), "open_now": hours.can_start(org_id=org)}
 
 
 # ------------------------------------------------------------------ per-call webhook tokens
@@ -119,6 +155,24 @@ def record_calls() -> bool:
     return provider() == "twilio" and settings.get("RECORD_CALLS", "on").strip().lower() not in ("off", "0", "false", "no")
 
 
+def start_recording(call_sid: str, call_id: str, org_id: str | None = None) -> bool:
+    """Start recording a call already in progress (incoming calls). Twilio only."""
+    with settings.use_org(org_id):
+        sid, token = settings.get("TWILIO_ACCOUNT_SID"), settings.get("TWILIO_AUTH_TOKEN")
+        if not (record_calls() and sid and token and re.fullmatch(r"CA[0-9a-f]{32}", call_sid or "")):
+            return False
+        try:
+            r = httpx.post(f"https://api.twilio.com/2010-04-01/Accounts/{sid}/Calls/{call_sid}/Recordings.json",
+                           data={"RecordingChannels": "dual", "RecordingStatusCallback": webhook_url("recording", call_id),
+                                 "RecordingStatusCallbackEvent": "completed"}, auth=(sid, token), timeout=15)
+        except httpx.HTTPError as e:
+            log.warning("Could not start recording call %s: %s", call_id, e)
+            return False
+        if r.status_code >= 300:
+            log.warning("Twilio would not record call %s: HTTP %s", call_id, r.status_code)
+        return r.status_code < 300
+
+
 def fetch_recording(recording_sid: str) -> tuple[bytes, str] | None:
     """The call audio from Twilio (MP3), with the account's credentials. None if it is not available."""
     sid, token = settings.get("TWILIO_ACCOUNT_SID"), settings.get("TWILIO_AUTH_TOKEN")
@@ -147,14 +201,19 @@ def place_call(to_phone: str, call_id: str) -> tuple[bool, str]:
     st = status()
     if not st["ready"]:
         return False, "telephony not configured"
+    org = settings.current_org()
+    limit = hours.seconds_left(org_id=org)
+    if limit < hours.MIN_CALL_SECONDS:   # hard stop: never start a call that would run past closing time
+        return False, "outside calling hours"
+    caller_id = calling_number()
     p = provider()
     try:
         if p == "twilio":
             sid = settings.get("TWILIO_ACCOUNT_SID")
-            data = {"To": _e164(to_phone), "From": settings.get("TELEPHONY_FROM"),
+            data = {"To": _e164(to_phone), "From": caller_id,
                     "Url": webhook_url("answer", call_id), "Method": "POST",
                     "StatusCallback": webhook_url("status", call_id),
-                    "StatusCallbackEvent": "completed", "Timeout": "30"}
+                    "StatusCallbackEvent": "completed", "Timeout": "30", "TimeLimit": str(limit)}
             if record_calls():
                 # Twilio keeps the audio; we keep only its recording id and stream it to signed-in staff.
                 data |= {"Record": "true", "RecordingChannels": "dual",
@@ -167,16 +226,17 @@ def place_call(to_phone: str, call_id: str) -> tuple[bool, str]:
         if p == "plivo":
             aid = settings.get("PLIVO_AUTH_ID")
             r = httpx.post(f"https://api.plivo.com/v1/Account/{aid}/Call/",
-                           json={"from": settings.get("TELEPHONY_FROM").lstrip("+"), "to": _e164(to_phone).lstrip("+"),
+                           json={"from": caller_id.lstrip("+"), "to": _e164(to_phone).lstrip("+"),
                                  "answer_url": webhook_url("answer", call_id), "answer_method": "POST",
-                                 "hangup_url": webhook_url("status", call_id), "ring_timeout": 30},
+                                 "hangup_url": webhook_url("status", call_id), "ring_timeout": 30,
+                                 "time_limit": limit},
                            auth=(aid, settings.get("PLIVO_AUTH_TOKEN")), timeout=15)
             ok = r.status_code < 300
             return ok, (str(r.json().get("request_uuid", "")) if ok else f"plivo HTTP {r.status_code}")
         # exotel: connect the customer to the configured flow (applet), passing our call id
         sid, sub = settings.get("EXOTEL_SID"), settings.get("EXOTEL_SUBDOMAIN", "api.exotel.com")
         r = httpx.post(f"https://{sub}/v1/Accounts/{sid}/Calls/connect.json",
-                       data={"From": _e164(to_phone), "CallerId": settings.get("TELEPHONY_FROM"),
+                       data={"From": _e164(to_phone), "CallerId": caller_id, "TimeLimit": limit,
                              "Url": settings.get("EXOTEL_FLOW_URL"), "CustomField": call_id,
                              "StatusCallback": f"{base_url()}/api/telephony/exotel/status?"
                                                f"{urlencode({'call_id': call_id, 't': call_token(call_id)})}"},

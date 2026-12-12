@@ -68,7 +68,7 @@ function render(r) {
       ${canEdit && r.customer.id !== "guest" ? `<button class="btn" id="editCustomer" type="button" title="Change this customer's details">Edit customer</button>` : ""}
       <a class="btn" href="/api/calls/${id}/download?format=json">Download JSON</a>
       <a class="btn" href="/api/calls/${id}/download?format=txt">Download TXT</a>
-      <a class="btn primary" href="/call.html?${r.form ? "flow=form&" : ""}${r.customer.id === "guest" ? "" : `customer=${encodeURIComponent(r.customer.id)}`}">Call again</a>
+      <a class="btn primary" href="/call.html?${r.form ? "flow=form&" : ""}${r.customer.id === "guest" ? "" : `customer=${encodeURIComponent(r.customer.id)}`}">Browser demo again</a>
     </div>
 
     <div class="rec-grid" style="margin-top:16px">
@@ -84,7 +84,7 @@ function render(r) {
     ${auditCard(r.audit)}
     ${r.recording ? `<section class="card" style="margin-bottom:16px"><h2>Call recording</h2>
       <audio controls preload="none" src="/api/calls/${id}/recording" style="width:100%"></audio>
-      <p class="sub">${r.recording.seconds ? `${r.recording.seconds} seconds · ` : ""}Kept by the phone provider; playing it is logged. Compare it with the transcript and the fields below.</p></section>` : ""}
+      <p class="sub">${r.recording.seconds ? `${r.recording.seconds} seconds · ` : ""}${r.recording.stored ? "Stored encrypted by Astra with this record" : "Being copied from the phone provider"}; deleted with the record. Playing it is logged. Compare it with the transcript and the fields below.</p></section>` : ""}
     ${r.workflow ? `<section class="card" style="margin-bottom:16px"><h2>Workflow: ${esc(r.workflow.name)}</h2>
       <p class="sub" style="margin:0 0 8px">${r.workflow.steps.map(esc).join(" → ") || "—"}</p>
       ${Object.keys(r.workflow.answers || {}).length ? `<dl class="kv">${Object.entries(r.workflow.answers).map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join("")}</dl>` : ""}

@@ -354,7 +354,8 @@ def test_missed_call_schedules_callback():
     assert cbs and cbs[0]["source"] == "missed_call"
 
 
-def test_callbacks_respect_calling_window():
+def test_callbacks_respect_calling_window(monkeypatch):
+    monkeypatch.setenv("CALL_WINDOW", "09:00-18:00")
     ist = timezone(timedelta(hours=5, minutes=30))
     late = datetime(2026, 11, 30, 22, 30, tzinfo=ist)
     moved = jobs.in_window(late).astimezone(ist)

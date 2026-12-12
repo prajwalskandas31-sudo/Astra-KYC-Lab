@@ -149,6 +149,18 @@ class Organization(Base):
     active = Column(Boolean, nullable=False, default=True)
     created_by = Column(String, nullable=True)
     created_at = Column(DateTime(timezone=True), default=_now)
+    # Organisation page (org admins): contact details and the name Astra says on calls, encrypted as one JSON blob
+    profile_json = Column(Encrypted, nullable=True)
+    call_hours = Column(String, nullable=True)       # "09:00-18:00" IST, inside the platform's CALL_WINDOW; None = that window
+    calling_number = Column(String, nullable=True)   # unique: index made in _migrate   # dedicated caller ID on the platform's phone account
+
+    @property
+    def profile(self) -> dict:
+        return json.loads(self.profile_json or "{}")
+
+    @profile.setter
+    def profile(self, value: dict) -> None:
+        self.profile_json = json.dumps(value, ensure_ascii=False)
 
     @property
     def features(self) -> list[str]:
@@ -195,13 +207,14 @@ class Callback(Base):
     id = Column(String, primary_key=True, default=_id)
     customer_id = Column(String, ForeignKey("customers.id"), nullable=False)
     due_at = Column(DateTime(timezone=True), nullable=False)
-    source = Column(String, nullable=False)     # missed_call | customer_request | no_answer | staff
+    source = Column(String, nullable=False)     # missed_call | customer_request | no_answer | staff | workflow
     status = Column(String, nullable=False, default="scheduled")  # scheduled | dialing | done | failed | cancelled
     attempts = Column(Integer, nullable=False, default=0)
     last_error = Column(String, nullable=True)
     call_id = Column(String, nullable=True)
     flow = Column(String, nullable=False, default="kyc")
     created_at = Column(DateTime(timezone=True), default=_now)
+    created_by = Column(String, nullable=True)   # the staff member who queued it (source staff); the call carries their name
     customer = relationship("Customer", back_populates="callbacks")
 
 
@@ -282,6 +295,25 @@ class OrgSecret(Base):
     updated_at = Column(DateTime(timezone=True), default=_now)
 
 
+class NumberRequest(Base):
+    """An organisation admin asks for a calling number of their own. A platform admin buys it from the phone
+    provider and assigns it (Organization.calling_number): from then on it is the only number that calls the
+    organisation's customers, and no other organisation can use it."""
+    __tablename__ = "number_requests"
+    id = Column(String, primary_key=True, default=_id)
+    org_id = Column(String, ForeignKey("organizations.id"), nullable=False, index=True)
+    requested_by = Column(String, nullable=False)
+    kind = Column(String, nullable=False, default="local")   # local | mobile | toll_free
+    area = Column(String, nullable=False, default="")       # city or STD code wanted, e.g. "Bengaluru (080)"
+    note = Column(String, nullable=False, default="")
+    status = Column(String, nullable=False, default="pending")   # pending | assigned | rejected | cancelled
+    number = Column(String, nullable=True)
+    decided_by = Column(String, nullable=True)
+    decided_at = Column(DateTime(timezone=True), nullable=True)
+    reason = Column(String, nullable=True)
+    created_at = Column(DateTime(timezone=True), default=_now)
+
+
 class TestCall(Base):
     """A staff member's test phone call to their own number (a few per day each)."""
     __tablename__ = "test_calls"
@@ -317,7 +349,10 @@ class SmsLog(Base):
 
 
 class StaffEvent(Base):
-    """Who did what: logins, reviews, erasures, retention runs. Never holds customer PII."""
+    """The audit log: who did what and when, for root-cause analysis. Every sign-in, sign-out and change made through
+    the API is written here (main.audit_trail), next to the named events (customer.edited, secrets.changed, ...).
+    `detail` never holds customer PII. When a record is edited, the old and new values are kept in `changes`,
+    encrypted, shown only to staff with the audit permission, and wiped if the customer is erased."""
     __tablename__ = "staff_events"
     id = Column(Integer, primary_key=True, autoincrement=True)
     at = Column(DateTime(timezone=True), default=_now)
@@ -325,6 +360,7 @@ class StaffEvent(Base):
     action = Column(String, nullable=False)
     target = Column(String, nullable=True)
     detail = Column(Text, nullable=True)
+    changes = Column(Encrypted, nullable=True)   # JSON {field: [old, new]}
 
 
 SEED = [
@@ -352,7 +388,9 @@ def _migrate() -> None:
         "calls": [("channel", "VARCHAR NOT NULL DEFAULT 'browser'"), ("channel_ref", "VARCHAR"),
                   ("started_by", "VARCHAR"), ("anchored", "BOOLEAN NOT NULL DEFAULT 0"),
                   ("flow", "VARCHAR NOT NULL DEFAULT 'kyc'")],
-        "callbacks": [("flow", "VARCHAR NOT NULL DEFAULT 'kyc'")],
+        "callbacks": [("flow", "VARCHAR NOT NULL DEFAULT 'kyc'"), ("created_by", "VARCHAR")],
+        "staff_events": [("changes", "VARCHAR")],
+        "organizations": [("profile_json", "VARCHAR"), ("call_hours", "VARCHAR"), ("calling_number", "VARCHAR")],
         "forms": [("source", "VARCHAR NOT NULL DEFAULT 'pdf'"), ("updated_by", "VARCHAR")],
     }
     with engine.begin() as conn:
@@ -361,6 +399,8 @@ def _migrate() -> None:
             for name, ddl in cols:
                 if name not in have:
                     conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {name} {ddl}"))
+        # one organisation per dedicated calling number (NULLs do not clash)
+        conn.execute(text("CREATE UNIQUE INDEX IF NOT EXISTS uq_org_calling_number ON organizations (calling_number)"))
     # Encrypt plaintext rows written by the pre-encryption version (runs once; cheap afterwards).
     enc_cols = {"customers": ["name", "phone", "date_of_birth", "pan_last4", "address"],
                 "calls": ["state_json"], "turns": ["text", "text_en"]}
@@ -411,5 +451,7 @@ def reset(db: Session) -> None:
     seed(db)
 
 
-def log_event(db: Session, username: str, action: str, target: str | None = None, detail: str | None = None) -> None:
-    db.add(StaffEvent(username=username, action=action, target=target, detail=detail))
+def log_event(db: Session, username: str, action: str, target: str | None = None, detail: str | None = None,
+              changes: dict | None = None) -> None:
+    db.add(StaffEvent(username=username, action=action, target=target, detail=detail,
+                      changes=json.dumps(changes, ensure_ascii=False, default=str) if changes else None))

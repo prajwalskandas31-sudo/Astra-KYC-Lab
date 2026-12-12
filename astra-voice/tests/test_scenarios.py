@@ -636,7 +636,7 @@ def test_due_callbacks_start_with_their_workflow(monkeypatch, fake_twilio):
         assert cb is not None
         cb.due_at = datetime.now(timezone.utc) - timedelta(minutes=1)
         db.commit()
-    monkeypatch.setattr(jobs, "in_window", lambda dt: dt)
+    monkeypatch.setattr(jobs, "in_window", lambda dt, **k: dt)
     from server import main
     def start(db, customer, channel, by, **extra):
         started.append(extra)

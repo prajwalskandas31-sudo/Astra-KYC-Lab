@@ -1,6 +1,7 @@
 // Astra's immersive layer: 3D backdrop + glass UI micro-interactions.
 // Loaded by every page. The 3D backdrop is always on (there is no switch); it still respects the
 // system "reduce motion" setting, which keeps the scene still.
+import "./loader.js";   // the 3D page loader, first, so it covers the page while data loads
 const reduced = matchMedia("(prefers-reduced-motion: reduce)").matches;
 const root = document.documentElement;
 root.classList.add("immersive");

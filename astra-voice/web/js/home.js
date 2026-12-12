@@ -51,7 +51,7 @@ function render(d, me) {
 
   const todo = [];
   if (d.pending_reviews && can("review")) todo.push(["/review.html", "✏️", `${d.pending_reviews} correction${d.pending_reviews > 1 ? "s" : ""} to approve`]);
-  if (d.callbacks_scheduled) todo.push(["/admin.html", "🔁", `${d.callbacks_scheduled} call${d.callbacks_scheduled > 1 ? "s" : ""} queued to dial`]);
+  if (d.callbacks_scheduled) todo.push(["/queue.html", "🔁", `${d.callbacks_scheduled} call${d.callbacks_scheduled > 1 ? "s" : ""} queued to dial`]);
   if (!d.customers && can("admin")) todo.push(["/customers.html", "⇪", "Upload your customer list"]);
   if (!d.workflows.total && can("admin")) todo.push(["/workflows.html", "✨", "Pick a ready-made workflow for your sector"]);
   if (!d.forms && can("admin")) todo.push(["/forms.html", "📝", "Add the paper forms customers ask about"]);
@@ -72,7 +72,7 @@ function render(d, me) {
       <span class="avatar-s">${esc((c.customer || "?").split(/\s+/).map((w) => w[0]).join("").slice(0, 2).toUpperCase())}</span>
       <span class="who"><strong>${esc(c.customer)}</strong><small>${esc(c.workflow || FLOW_NAME[c.flow] || "Workflow")}, ${esc(LANG_LABEL[c.lang] || c.lang || "")}</small></span>
       <span class="when"><span class="dotst" data-s="${esc(c.status)}"></span>${esc(c.status)}<small>${esc(fmtTime(c.started_at))}</small></span></a></li>`).join("")
-    : `<li class="empty">No calls yet. Open <a href="/customers.html">Customers</a> and press Start call.</li>`;
+    : `<li class="empty">No calls yet. Open <a href="/customers.html">Customers</a> and press Call (or Browser demo to try it here).</li>`;
 }
 
 

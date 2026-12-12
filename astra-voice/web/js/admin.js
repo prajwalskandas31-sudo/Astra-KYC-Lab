@@ -117,10 +117,33 @@ async function languages() {
     <td>${esc(x.key)}${x.safety ? ` <span class="tag">safety</span>` : ""}</td><td>${esc(x.lang)}</td><td>${esc(x.native)}</td><td class="sub">${esc(x.english)}</td></tr>`).join("");
 }
 
-async function events() {
-  const list = await api("/admin/events");
-  $("events").innerHTML = list.map((e) => `<tr><td>${esc(fmtTime(e.at))}</td><td>${esc(e.user)}</td><td>${esc(e.action)}</td><td>${esc(e.target || "")}</td><td class="sub">${esc(e.detail || "")}</td></tr>`).join("");
+function eventQuery() {
+  const p = new URLSearchParams();
+  if ($("evQ").value.trim()) p.set("q", $("evQ").value.trim());
+  if ($("evUser").value.trim()) p.set("user", $("evUser").value.trim());
+  if ($("evKind").value) p.set("action", $("evKind").value);
+  p.set("days", $("evDays").value);
+  return p.toString();
 }
+
+function changesCell(ch) {
+  if (!ch) return "";
+  return `<ul class="ev-changes">${Object.entries(ch).map(([k, [a, b]]) =>
+    `<li><b>${esc(k.replace(/_/g, " "))}</b>: <s>${esc(a === "" || a == null ? "empty" : a)}</s> → ${esc(b === "" || b == null ? "empty" : b)}</li>`).join("")}</ul>`;
+}
+
+async function events() {
+  const q = eventQuery();
+  $("evCsv").href = `/api/admin/events.csv?${q}`;
+  const list = await api(`/admin/events?${q}&limit=500`);
+  $("events").innerHTML = list.length ? list.map((e) => `<tr><td class="num" style="white-space:nowrap">${esc(fmtTime(e.at, { seconds: true }))}</td><td>${esc(e.user)}</td>
+    <td><code>${esc(e.action)}</code></td><td class="sub" style="overflow-wrap:anywhere">${esc(e.target || "")}</td>
+    <td class="sub">${esc(e.detail || "")}${changesCell(e.changes)}</td></tr>`).join("")
+    : `<tr><td colspan="5" class="empty">Nothing matches.</td></tr>`;
+}
+let evTimer = null;
+for (const id of ["evQ", "evUser"]) document.getElementById(id)?.addEventListener("input", () => { clearTimeout(evTimer); evTimer = setTimeout(events, 300); });
+for (const id of ["evKind", "evDays"]) document.getElementById(id)?.addEventListener("change", events);
 
 // ------------------------------------------------------------------ actions
 document.body.addEventListener("click", async (e) => {

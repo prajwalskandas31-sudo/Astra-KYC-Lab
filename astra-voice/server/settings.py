@@ -26,7 +26,7 @@ _ORG: contextvars.ContextVar[str | None] = contextvars.ContextVar("astra_org", d
 FIELDS: dict[str, tuple[str, str, bool, str, tuple[str, ...]]] = {
     # conversation model
     "ASTRA_LLM": ("Conversation model", "llm", False, "Which model answers off-script talk. off = offline answers only.",
-                  ("off", "local", "gemini", "claude", "openai")),
+                  ("off", "local", "gemini", "claude", "openai", "groq")),
     "LOCAL_LLM_URL": ("Own model URL", "llm", False,
                       "OpenAI-compatible base URL of your own model gateway, e.g. https://llm.astraconsultants.in/v1", ()),
     "LOCAL_LLM_KEY": ("Own model API key", "llm", True, "The account key from the LLM monitor (Accounts).", ()),
@@ -37,6 +37,8 @@ FIELDS: dict[str, tuple[str, str, bool, str, tuple[str, ...]]] = {
     "ASTRA_LLM_MODEL": ("Claude model", "llm", False, "Leave blank for the built-in default.", ()),
     "OPENAI_API_KEY": ("OpenAI API key", "llm", True, "For ASTRA_LLM=openai.", ()),
     "OPENAI_MODEL": ("OpenAI model", "llm", False, "e.g. gpt-5-mini", ()),
+    "GROQ_API_KEY": ("Groq API key", "llm", True, "For ASTRA_LLM=groq. console.groq.com > API Keys.", ()),
+    "GROQ_MODEL": ("Groq model", "llm", False, "Leave blank for openai/gpt-oss-120b.", ()),
     # voice
     "VOICE_PROVIDER": ("Voice (speech) provider", "voice", False, "demo = browser voice; sarvam = Sarvam AI.", ("demo", "sarvam")),
     "SARVAM_API_KEY": ("Sarvam API key", "voice", True, "Indic speech-to-text and text-to-speech.", ()),
@@ -69,6 +71,7 @@ BUNDLES = (
     ("GEMINI_API_KEY", "ASTRA_GEMINI_MODEL"),
     ("ANTHROPIC_API_KEY", "ASTRA_LLM_MODEL"),
     ("OPENAI_API_KEY", "OPENAI_MODEL"),
+    ("GROQ_API_KEY", "GROQ_MODEL"),
     ("SARVAM_API_KEY",),
     ("TELEPHONY_FROM", "TWILIO_ACCOUNT_SID", "TWILIO_AUTH_TOKEN", "PLIVO_AUTH_ID", "PLIVO_AUTH_TOKEN",
      "EXOTEL_SID", "EXOTEL_API_KEY", "EXOTEL_API_TOKEN", "EXOTEL_SUBDOMAIN", "EXOTEL_FLOW_URL",

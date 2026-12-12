@@ -15,7 +15,18 @@ if (location.protocol === "file:") {
   location.replace(BACKEND + "/");
 }
 
+// The page loader (loader.js) waits until no request is in flight.
+function busy(d) {
+  window.__astraBusy = Math.max(0, (window.__astraBusy || 0) + d);
+  if (!window.__astraBusy) window.dispatchEvent(new Event("astra:idle"));
+}
+
 export async function api(path, opts = {}) {
+  busy(1);
+  try { return await request(path, opts); } finally { busy(-1); }
+}
+
+async function request(path, opts) {
   const isForm = opts.body instanceof FormData;
   let res;
   try {
@@ -62,10 +73,25 @@ export function pill(status) {
   return `<span class="pill ${esc(String(status).replace(/\s+/g, "-"))}">${esc(status)}</span>`;
 }
 
-export function fmtTime(iso) {
+// Times are shown in India time (IST), the time calls are made in, whatever the browser's own time zone.
+export const TZ = "Asia/Kolkata";
+export function fmtTime(iso, { seconds = false } = {}) {
   if (!iso) return "—";
   const d = new Date(iso);
-  return d.toLocaleString(undefined, { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit", second: "2-digit" });
+  return d.toLocaleString("en-IN", { timeZone: TZ, day: "2-digit", month: "short", hour: "numeric", minute: "2-digit",
+    ...(seconds ? { second: "2-digit" } : {}), hour12: true });
+}
+
+// "9:00 AM today", "9:00 AM tomorrow", or "15 Dec, 9:00 AM" (IST), for times that are coming up.
+export function fmtWhen(iso) {
+  if (!iso) return "—";
+  const d = new Date(iso);
+  const day = (x) => x.toLocaleDateString("en-CA", { timeZone: TZ });
+  const time = d.toLocaleTimeString("en-IN", { timeZone: TZ, hour: "numeric", minute: "2-digit", hour12: true });
+  const now = new Date();
+  if (day(d) === day(now)) return `${time} today`;
+  if (day(d) === day(new Date(now.getTime() + 864e5))) return `${time} tomorrow`;
+  return `${d.toLocaleDateString("en-IN", { timeZone: TZ, day: "numeric", month: "short" })}, ${time}`;
 }
 
 export async function loadConfig() {
@@ -102,16 +128,20 @@ const ICON = {
   metrics: '<path d="M3.5 20.5h17M6.5 16.5v-4M10.5 16.5V7.5M14.5 16.5v-6M18.5 16.5V4.5"/>',
   testcall: '<path d="M5 4h3.5l1.8 4.4-2.3 1.4a11 11 0 0 0 5.2 5.2l1.4-2.3L19 14.5V18a2 2 0 0 1-2 2A15 15 0 0 1 3 6a2 2 0 0 1 2-2z"/><path d="M15 3.5a5.5 5.5 0 0 1 5.5 5.5"/>',
   secrets: '<rect x="4.5" y="10.5" width="15" height="10" rx="2.2"/><path d="M8 10.5V7.5a4 4 0 0 1 8 0v3"/><circle cx="12" cy="15.5" r="1.4"/>',
+  queue: '<path d="M4 6.5h11M4 12h11M4 17.5h7"/><path d="M18 14.5v6M15.5 18l2.5 2.5 2.5-2.5"/>',
+  org: '<path d="M4 20.5h16M6 20.5V8l6-4.5L18 8v12.5"/><path d="M10 20.5v-5h4v5M9.5 10.5h.01M14.5 10.5h.01"/>',
   admin: '<path d="M4 6.5h9M17 6.5h3M4 12h3M11 12h9M4 17.5h11M19 17.5h1"/><circle cx="15" cy="6.5" r="2"/><circle cx="9" cy="12" r="2"/><circle cx="17" cy="17.5" r="2"/>',
 };
 const NAV = [
   ["/", "Dashboard", "records", "dashboard"],
   ["/customers.html", "Customers", "customers", "customers"],
+  ["/queue.html", "Call queue", "customers", "queue"],
   ["/workflows.html", "Workflows", "workflows", "workflows"],
   ["/forms.html", "Forms", "forms", "forms"],
   ["/review.html", "Review queue", "review", "review"],
   ["/metrics.html", "Metrics", "metrics", "metrics"],
   ["/test-call.html", "Test call", "test_call", "testcall"],
+  ["/org.html", "Organisation", "org_profile", "org"],
   ["/secrets.html", "Secrets", "secrets", "secrets"],
   ["/admin.html", "Admin", "", "admin"],   // everyone: it holds your profile; team, orgs etc. by permission
 ];
@@ -175,7 +205,7 @@ const STILL = matchMedia("(prefers-reduced-motion: reduce)").matches;
 const APP_COLOR = {
   dashboard: ["#2dd4bf"], customers: ["#38bdf8"], workflows: ["#a78bfa"],
   forms: ["#fbbf24"], review: ["#34d399"], metrics: ["#818cf8"], admin: ["#94a3b8"],
-  testcall: ["#f472b6"], secrets: ["#f59e0b"],
+  testcall: ["#f472b6"], secrets: ["#f59e0b"], org: ["#60a5fa"], queue: ["#22d3ee"],
 };
 
 // Open a page the way macOS opens an app: the icon grows into the window.
