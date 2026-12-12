@@ -138,6 +138,17 @@ class User(Base):
     last_login = Column(DateTime(timezone=True), nullable=True)
     org_id = Column(String, ForeignKey("organizations.id"), nullable=True, index=True)   # None = platform staff
     org = relationship("Organization")
+    # what people fill in about themselves (name, phone, job title, guided tour seen), encrypted as one JSON blob;
+    # username, role and organisation are set by whoever gave them access and are not part of it
+    profile_json = Column(Encrypted, nullable=True)
+
+    @property
+    def profile(self) -> dict:
+        return json.loads(self.profile_json or "{}")
+
+    @profile.setter
+    def profile(self, value: dict) -> None:
+        self.profile_json = json.dumps(value, ensure_ascii=False)
 
 
 class Organization(Base):
@@ -366,6 +377,52 @@ class StaffEvent(Base):
     target = Column(String, nullable=True)
     detail = Column(Text, nullable=True)
     changes = Column(Encrypted, nullable=True)   # JSON {field: [old, new]}
+    # the organisation the person belonged to when they acted (None = platform staff): organisation audit
+    # views filter on this, so moving or deleting someone never shows their history to another organisation
+    org_id = Column(String, nullable=True, index=True)
+
+
+class SiteSetting(Base):
+    """Platform-wide text the platform admin can edit, such as the note at the foot of every page."""
+    __tablename__ = "site_settings"
+    key = Column(String, primary_key=True)
+    value = Column(Text, nullable=False, default="")
+    updated_by = Column(String, nullable=True)
+    updated_at = Column(DateTime(timezone=True), default=_now)
+
+
+class Notification(Base):
+    """A message shown under the bell. org_id None = every organisation (platform admins only);
+    roles empty = everyone in the audience. Automatic ones (a calling number assigned, ...) have kind 'auto'."""
+    __tablename__ = "notifications"
+    id = Column(String, primary_key=True, default=_id)
+    org_id = Column(String, nullable=True, index=True)
+    platform_staff = Column(Boolean, nullable=False, default=True)   # with org_id None: also show platform staff
+    roles_json = Column(Text, nullable=False, default="[]")
+    title = Column(String, nullable=False)
+    body = Column(Text, nullable=False, default="")
+    level = Column(String, nullable=False, default="info")   # info | success | warning | urgent
+    link = Column(String, nullable=True)
+    kind = Column(String, nullable=False, default="manual")
+    created_by = Column(String, nullable=False)
+    created_at = Column(DateTime(timezone=True), default=_now, index=True)
+
+    @property
+    def roles(self) -> list[str]:
+        return json.loads(self.roles_json or "[]")
+
+    @roles.setter
+    def roles(self, value: list[str]) -> None:
+        self.roles_json = json.dumps(sorted(set(value)))
+
+
+class NotificationRead(Base):
+    __tablename__ = "notification_reads"
+    __table_args__ = (UniqueConstraint("notification_id", "user_id"),)
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    notification_id = Column(String, ForeignKey("notifications.id", ondelete="CASCADE"), nullable=False, index=True)
+    user_id = Column(String, nullable=False, index=True)
+    read_at = Column(DateTime(timezone=True), default=_now)
 
 
 SEED = [
@@ -384,17 +441,19 @@ SEED = [
 def _migrate() -> None:
     """Bring databases from earlier versions up to date and encrypt any plaintext rows."""
     insp = inspect(engine)
+    backfill_event_orgs = "org_id" not in {c["name"] for c in insp.get_columns("staff_events")} \
+        if insp.has_table("staff_events") else False
     add = {
         "turns": [("at_iso", "VARCHAR"), ("prev_hash", "VARCHAR"), ("hash", "VARCHAR"), ("kind", "VARCHAR")],
         "customers": [("phone_hash", "VARCHAR"), ("org_id", "VARCHAR")],
-        "users": [("org_id", "VARCHAR")],
+        "users": [("org_id", "VARCHAR"), ("profile_json", "VARCHAR")],
         "workflows": [("org_id", "VARCHAR")],
         "workflow_cards": [("org_id", "VARCHAR")],
         "calls": [("channel", "VARCHAR NOT NULL DEFAULT 'browser'"), ("channel_ref", "VARCHAR"),
                   ("started_by", "VARCHAR"), ("anchored", "BOOLEAN NOT NULL DEFAULT 0"),
                   ("flow", "VARCHAR NOT NULL DEFAULT 'kyc'")],
         "callbacks": [("flow", "VARCHAR NOT NULL DEFAULT 'kyc'"), ("created_by", "VARCHAR")],
-        "staff_events": [("changes", "VARCHAR")],
+        "staff_events": [("changes", "VARCHAR"), ("org_id", "VARCHAR")],
         "organizations": [("profile_json", "VARCHAR"), ("call_hours", "VARCHAR"), ("calling_number", "VARCHAR")],
         "forms": [("source", "VARCHAR NOT NULL DEFAULT 'pdf'"), ("updated_by", "VARCHAR"), ("serial", "INTEGER"),
                   ("mime", "VARCHAR NOT NULL DEFAULT 'application/pdf'")],
@@ -407,6 +466,8 @@ def _migrate() -> None:
                     conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {name} {ddl}"))
         # one organisation per dedicated calling number (NULLs do not clash)
         conn.execute(text("CREATE UNIQUE INDEX IF NOT EXISTS uq_org_calling_number ON organizations (calling_number)"))
+        if backfill_event_orgs:
+            conn.execute(text("UPDATE staff_events SET org_id = (SELECT org_id FROM users WHERE users.username = staff_events.username)"))
     # Encrypt plaintext rows written by the pre-encryption version (runs once; cheap afterwards).
     enc_cols = {"customers": ["name", "phone", "date_of_birth", "pan_last4", "address"],
                 "calls": ["state_json"], "turns": ["text", "text_en"]}
@@ -486,5 +547,13 @@ def reset(db: Session) -> None:
 
 def log_event(db: Session, username: str, action: str, target: str | None = None, detail: str | None = None,
               changes: dict | None = None) -> None:
-    db.add(StaffEvent(username=username, action=action, target=target, detail=detail,
+    db.add(StaffEvent(username=username, action=action, target=target, detail=detail, org_id=_org_of(db, username),
                       changes=json.dumps(changes, ensure_ascii=False, default=str) if changes else None))
+
+
+def _org_of(db: Session, username: str) -> str | None:
+    """The actor's organisation right now (including an account being created in this same transaction)."""
+    for obj in db.new:
+        if isinstance(obj, User) and obj.username == username:
+            return obj.org_id
+    return db.query(User.org_id).filter(User.username == username).scalar()

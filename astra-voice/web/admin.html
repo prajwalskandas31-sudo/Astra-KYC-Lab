@@ -22,17 +22,30 @@
     <div id="msg"></div>
 
     <section class="card" id="profile">
-      <h2>My profile</h2>
-      <p id="whoami" class="lede"></p>
+      <div class="toolbar"><h2 style="margin:0">My profile</h2><span class="spacer"></span>
+        <button class="btn small" id="pfTour" type="button">Take the guided tour</button>
+        <button class="btn small" id="pfEdit" type="button">Edit</button></div>
+      <div class="pf-grid" id="pfForm">
+        <div class="pf-col"><h3 class="pf-h">About you <span class="sub">(you can change these)</span></h3>
+          <label>Full name<input id="pf_full_name" maxlength="80" autocomplete="name" readonly></label>
+          <label>Work email<input id="pf_email" type="email" maxlength="120" autocomplete="email" readonly></label>
+          <label>Phone<input id="pf_phone" maxlength="20" autocomplete="tel" readonly></label>
+          <label>Job title<input id="pf_title" maxlength="60" readonly></label>
+          <div class="act-row" id="pfActs" hidden><span class="sub" id="pfMsg"></span><span class="spacer"></span>
+            <button class="btn small" id="pfCancel" type="button">Cancel</button>
+            <button class="btn small primary" id="pfSave" type="button">Save</button></div></div>
+        <div class="pf-col"><h3 class="pf-h">Your access <span class="sub">🔒 set by your admin</span></h3>
+          <dl class="pf-frozen" id="pfFrozen"></dl></div>
+      </div>
       <h3 style="margin:14px 0 6px;font-size:15px">Sign-in options</h3>
       <p class="foot" style="margin-top:0">Connect a Google, Microsoft or GitHub account to sign in with one click. It is matched by that account, not by email.</p>
       <div id="identities"></div>
       <div id="connect" class="sso" style="max-width:360px"></div>
     </section>
 
-    <section class="card" id="warnCard" data-perm="admin" style="margin-top:16px"><h2>System checks</h2><div id="warnings">Loading…</div></section>
+    <section class="card" id="warnCard" data-perm="admin" data-section="system" style="margin-top:16px"><h2>System checks</h2><div id="warnings">Loading…</div></section>
 
-    <section class="card" data-perm="orgs" style="margin-top:16px">
+    <section class="card" data-perm="orgs" data-section="team" style="margin-top:16px">
       <h2>Organisations</h2>
       <p class="foot" style="margin-top:0">Each organisation sees only its own customers, calls and workflows. Switch off features it should not use; that removes them for everyone in it, whatever their role. To give an organisation its admin, invite someone as <b>Organisation admin</b> below.</p>
       <div class="table-wrap"><table>
@@ -46,7 +59,7 @@
       </form>
     </section>
 
-    <section class="card" data-perm="team" style="margin-top:16px">
+    <section class="card" data-perm="team" data-section="team" style="margin-top:16px">
       <h2>Invite people</h2>
       <p class="foot" style="margin-top:0">Pick what they will be able to do. The role (and organisation) is fixed in the invite; they choose their own username and password, and can connect Google later.</p>
       <form id="invite">
@@ -66,7 +79,7 @@
       </table></div>
     </section>
 
-    <section class="card" data-perm="team" style="margin-top:16px">
+    <section class="card" data-perm="team" data-section="team" style="margin-top:16px">
       <h2>Team</h2>
       <div class="table-wrap"><table>
         <thead><tr><th>User</th><th>Role</th><th>Organisation</th><th>Active</th><th>Last login</th><th></th></tr></thead>
@@ -83,7 +96,7 @@
       <p class="foot">Roles: <b>Platform admin</b> everything · <b>Organisation admin</b> runs one organisation (customers, calls, workflows, review, team) · <b>Reviewer</b> approves corrections · <b>Agent</b> runs calls · <b>Auditor</b> read-only records and metrics.</p>
     </section>
 
-    <section class="card" data-perm="customers" style="margin-top:16px">
+    <section class="card" data-perm="customers" data-section="calling" style="margin-top:16px">
       <h2>Callbacks</h2>
       <p class="foot">Created by missed calls, "call me later" and unanswered calls. Times are kept inside the calling window (default 9 am to 6 pm IST, with a hard stop at the end). Manage the order, times and deletions on the <a href="/queue.html">Call queue</a> page.</p>
       <div class="table-wrap"><table>
@@ -92,16 +105,16 @@
       </table></div>
     </section>
 
-    <section class="card" data-perm="admin" style="margin-top:16px">
+    <section class="card" data-perm="admin" data-section="system" style="margin-top:16px">
       <h2>Data retention (DPDP)</h2>
       <p id="retention"></p>
       <button class="btn small" id="purge">Run retention purge now</button>
       <p class="foot">Runs automatically every day. Deletes calls, transcripts and SMS logs older than the retention period. Customers can also ask for erasure: use <em>Erase</em> on the Customers page.</p>
     </section>
 
-    <section class="card" data-perm="audit" style="margin-top:16px"><h2>Audit anchors</h2><div id="anchors"></div></section>
+    <section class="card" data-perm="audit" data-section="audit" style="margin-top:16px"><h2>Audit anchors</h2><div id="anchors"></div></section>
 
-    <section class="card" style="margin-top:16px">
+    <section class="card" data-perm="records" data-section="system" style="margin-top:16px">
       <h2>Language review (native speakers)</h2>
       <p class="foot">Every agent line, safety lines first. A native speaker must sign off each language before it is used with real customers (see docs/LANGUAGE_REVIEW.md).</p>
       <div id="langStatus"></div>
@@ -110,8 +123,8 @@
       </table></div></details>
     </section>
 
-    <section class="card" data-perm="audit" style="margin-top:16px">
-      <div class="toolbar"><h2 style="margin:0" id="audit">Audit log</h2><span class="spacer"></span>
+    <section class="card" data-perm="audit" data-section="audit" style="margin-top:16px">
+      <div class="toolbar"><h2 style="margin:0">Audit log</h2><span class="spacer"></span>
         <input class="select-sm" id="evQ" type="search" placeholder="Search action, page, detail…" aria-label="Search the audit log" style="min-width:220px">
         <input class="select-sm" id="evUser" placeholder="User" aria-label="Only this user" size="12">
         <select class="select-sm" id="evKind" aria-label="Kind of action">

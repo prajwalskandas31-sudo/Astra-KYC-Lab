@@ -24,14 +24,15 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, PlainTextResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
-from sqlalchemy import case, func
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy import case, func, or_
+from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm import Session
 
 from . import (anchors, audit, dialogue, form_agent, forms, hours, jobs, llm, locality, metrics, nlu, providers, recordings, review, security, settings,
                sms, sso, telephony, workflows)
 from .db import _id as _new_id
-from .db import (GUEST_ID, Call, Callback, Customer, Form as FormDoc, Invite, NumberRequest, Organization, OrgSecret, SessionLocal, guest,
+from .db import (GUEST_ID, Call, Callback, Customer, Form as FormDoc, Invite, Notification, NotificationRead, NumberRequest,
+                 Organization, OrgSecret, SessionLocal, SiteSetting, guest,
                  SmsLog, StaffEvent, StaffIdentity, TestCall, Turn, User, RevokedSession, Workflow, WorkflowCard, init_db,
                  log_event, reset)
 from .prompts import LANG_NAMES, LANGS, REVIEW, SPEECH_LOCALES, join, line, review_sheet
@@ -249,14 +250,22 @@ async def audit_trail(request: Request, call_next):
 
 def _audit_write(cookie: str, method: str, path: str, status: int, ip: str, ms: int) -> None:
     body = security.read_session(cookie) or {}
-    try:
-        with SessionLocal() as db:
-            u = db.get(User, body.get("u")) if body.get("u") else None
-            log_event(db, u.username if u else "anonymous", f"http.{method.lower()}", path[:200],
-                      f"{status} · {ms} ms · {ip}")
-            db.commit()
-    except Exception:   # the audit log must never break the request it describes
-        log.exception("Could not write the audit line for %s %s", method, path)
+    for attempt in range(4):   # a busy database (many calls at once) is retried, so no action goes unrecorded
+        try:
+            with SessionLocal() as db:
+                u = db.get(User, body.get("u")) if body.get("u") else None
+                log_event(db, u.username if u else "anonymous", f"http.{method.lower()}", path[:200],
+                          f"{status} · {ms} ms · {ip}")
+                db.commit()
+            return
+        except OperationalError:
+            if attempt == 3:
+                log.exception("Could not write the audit line for %s %s", method, path)
+            else:
+                time.sleep(0.25 * (attempt + 1))
+        except Exception:   # the audit log must never break the request it describes
+            log.exception("Could not write the audit line for %s %s", method, path)
+            return
 
 
 @app.middleware("http")
@@ -510,7 +519,14 @@ def logout(request: Request, response: Response, db: Session = Depends(get_db)):
 def me(staff: Staff = Depends(current_staff)):
     return {"username": staff.username, "role": staff.role, "role_label": security.ROLE_LABEL.get(staff.role, staff.role),
             "org_id": staff.org_id, "org": staff.org_name,
-            "permissions": sorted(staff.perms), "demo_mode": DEMO_MODE}
+            "permissions": sorted(staff.perms), "demo_mode": DEMO_MODE, **_me_extra(staff)}
+
+
+def _me_extra(staff: Staff) -> dict:
+    with SessionLocal() as db:
+        u = db.get(User, staff.id)
+        p = u.profile if u else {}
+        return {"full_name": p.get("full_name") or "", "tour_done": bool(p.get("tour_done"))}
 
 
 class PasswordIn(BaseModel):
@@ -557,6 +573,7 @@ class UserPatch(BaseModel):
     role: str | None = None
     active: bool | None = None
     password: str | None = None
+    org_id: str | None = None    # platform admins: move to this organisation ("" = platform staff)
 
 
 def _user_out(u: User) -> dict:
@@ -596,6 +613,9 @@ def _username_ok(db: Session, username: str) -> None:
         raise HTTPException(400, "This username is reserved. Choose another.")
     if db.query(User).filter(func.lower(User.username) == username.lower()).first():
         raise HTTPException(409, "username already exists (names differing only in capital letters count as the same)")
+    if db.query(StaffEvent.id).filter(StaffEvent.action == "user.deleted", func.lower(StaffEvent.target) == username.lower()).first():
+        # the audit log still has this name's history: never give it to someone else
+        raise HTTPException(409, "This username belonged to a removed account. Choose another.")
 
 
 @app.get("/api/users")
@@ -628,7 +648,20 @@ def update_user(user_id: str, body: UserPatch, staff: Staff = Depends(require("t
     top = "org_admin" if staff.org_id else "admin"
     if u.id == staff.id and (body.active is False or (body.role and body.role != top)):
         raise HTTPException(400, "You cannot deactivate or demote yourself")
-    if body.role:
+    if body.org_id is not None:
+        if staff.org_id:
+            raise HTTPException(403, "Only platform admins move people between organisations")
+        if u.id == staff.id:
+            raise HTTPException(400, "You cannot move yourself")
+        target = body.org_id or None
+        new_role = body.role or u.role
+        if target and new_role == "admin":
+            new_role = "org_admin"
+        if not target and new_role == "org_admin":
+            raise HTTPException(400, "Choose a platform role (Platform admin, Reviewer, Agent or Auditor) for platform staff")
+        u.org_id = _check_role_org(staff, new_role, target, db)
+        u.role = new_role
+    elif body.role:
         _check_role_org(staff, body.role, u.org_id, db)
         u.role = body.role
     if body.active is not None:
@@ -1016,9 +1049,17 @@ def config(request: Request):
               "demo_login": {"username": DEMO_USER, "password": DEMO_PASSWORD} if demo_login_active() else None}
     if not _signed_in(request):   # the login page needs only this; providers and settings are for staff
         return public
-    settings.set_org(_session_org(request))   # providers as this person's organisation has them set up
+    org_id = _session_org(request)
+    settings.set_org(org_id)   # providers as this person's organisation has them set up
+    with SessionLocal() as db:
+        org = db.get(Organization, org_id) if org_id else None
+        footer = site_text(db, "footer_note", DEFAULT_FOOTER)
     return {
         "business_name": BUSINESS_NAME,
+        # what the header shows: the person's organisation, or the product for platform staff
+        "org_name": org.name if org else None,
+        "header_name": org.name if org else "Astra Voice",
+        "footer_note": footer,
         "demo_mode": DEMO_MODE,
         "demo_login": {"username": DEMO_USER, "password": DEMO_PASSWORD} if demo_login_active() else None,
         "provider": providers.status(),
@@ -2104,8 +2145,7 @@ def staff_events_csv(q: str = "", user: str = "", action: str = "", days: int = 
 def _org_events(db: Session, staff: Staff):
     q = db.query(StaffEvent)
     if staff.org_id:   # an organisation sees what its own people did
-        q = q.filter(StaffEvent.username.in_(db.query(User.username).filter(User.org_id == staff.org_id)),
-                     func.lower(StaffEvent.username).notin_(RESERVED_NAMES))
+        q = q.filter(StaffEvent.org_id == staff.org_id, func.lower(StaffEvent.username).notin_(RESERVED_NAMES))
     return q
 
 
@@ -3488,6 +3528,8 @@ def assign_number(req_id: str, body: AssignNumberIn, staff: Staff = Depends(requ
     o = db.get(Organization, r.org_id)
     _assign(db, staff, o, body.number)
     r.status, r.number, r.decided_by, r.decided_at = "assigned", o.calling_number, staff.username, datetime.now(timezone.utc)
+    notify(db, "Your dedicated calling number is ready", f"Calls to your customers now come from {o.calling_number}.",
+           org_id=o.id, roles=["org_admin"], level="success", link="/org.html", by=staff.username)
     try:
         db.commit()
     except IntegrityError:
@@ -3506,6 +3548,8 @@ def reject_number_request(req_id: str, body: RejectIn, staff: Staff = Depends(re
     r.status, r.reason = "rejected", _clean(body.reason, "Reason") or None
     r.decided_by, r.decided_at = staff.username, datetime.now(timezone.utc)
     log_event(db, staff.username, "number.request_rejected", r.org_id)
+    notify(db, "Calling number request not approved", r.reason or "Contact the platform team for details.",
+           org_id=r.org_id, roles=["org_admin"], level="warning", link="/org.html", by=staff.username)
     db.commit()
     return _request_out(db, r)
 
@@ -3523,6 +3567,304 @@ def set_calling_number(org_id: str, body: AssignNumberIn, staff: Staff = Depends
         db.rollback()
         raise HTTPException(409, "This number is already assigned to another organisation")
     return _profile_out(db, o)
+
+
+# ------------------------------------------------------------------ my profile (everyone)
+PROFILE_FIELDS = {"full_name": 80, "phone": 20, "title": 60, "email": 120}
+DEFAULT_FOOTER = ("Astra Voice is a recorded confirmation and follow-up layer for brokers, NBFCs and MFIs. "
+                  "It supports, and does not replace, SEBI in-person verification (IPV) or official KYC.")
+
+
+class ProfileIn(BaseModel):
+    full_name: str | None = None
+    phone: str | None = None
+    title: str | None = None
+    email: str | None = None
+
+
+def _me_out(db: Session, u: User) -> dict:
+    p = u.profile
+    ids = db.query(StaffIdentity).filter(StaffIdentity.user_id == u.id).all()
+    return {"username": u.username, "role": u.role, "role_label": security.ROLE_LABEL.get(u.role, u.role),
+            "org": u.org.name if u.org_id and u.org else None, "created_at": _iso(u.created_at),
+            "last_login": _iso(u.last_login), "sign_in_emails": [i.email for i in ids if i.email],
+            "profile": {k: p.get(k, "") for k in PROFILE_FIELDS}, "tour_done": bool(p.get("tour_done")),
+            # set by whoever gave access: shown, never editable here
+            "frozen": ["username", "role", "org", "sign_in_emails"]}
+
+
+@app.get("/api/me/profile")
+def my_profile(staff: Staff = Depends(current_staff), db: Session = Depends(get_db)):
+    return _me_out(db, db.get(User, staff.id))
+
+
+@app.put("/api/me/profile")
+def save_my_profile(body: ProfileIn, staff: Staff = Depends(current_staff), db: Session = Depends(get_db)):
+    u = db.get(User, staff.id)
+    p, changes = u.profile, {}
+    for k, cap in PROFILE_FIELDS.items():
+        v = getattr(body, k)
+        if v is None:
+            continue
+        v = re.sub(r"\s+", " ", v).strip()
+        if len(v) > cap:
+            raise HTTPException(400, f"{k.replace('_', ' ').capitalize()} is too long (at most {cap} characters)")
+        if k == "phone" and v and not re.fullmatch(r"\+?[0-9 ()-]{6,20}", v):
+            raise HTTPException(400, "Phone: digits, spaces and + only")
+        if k == "email" and v and not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", v):
+            raise HTTPException(400, "That email address does not look right")
+        if p.get(k, "") != v:
+            changes[k] = [p.get(k, ""), v]
+            p[k] = v
+    if changes:
+        u.profile = p
+        log_event(db, staff.username, "profile.edited", staff.username, ", ".join(changes), changes=changes)
+        db.commit()
+    return _me_out(db, u)
+
+
+class TourIn(BaseModel):
+    done: bool = True
+
+
+@app.post("/api/me/tour")
+def tour_seen(body: TourIn, staff: Staff = Depends(current_staff), db: Session = Depends(get_db)):
+    u = db.get(User, staff.id)
+    p = u.profile
+    p["tour_done"] = body.done
+    u.profile = p
+    log_event(db, staff.username, "tour.finished" if body.done else "tour.restarted")
+    db.commit()
+    return {"tour_done": body.done}
+
+
+# ------------------------------------------------------------------ site text (platform admin)
+def site_text(db: Session, key: str, default: str = "") -> str:
+    row = db.get(SiteSetting, key)
+    return row.value if row else default
+
+
+class FooterIn(BaseModel):
+    text: str = Field(max_length=600)
+
+
+@app.get("/api/site/footer")
+def get_footer(db: Session = Depends(get_db)):
+    row = db.get(SiteSetting, "footer_note")
+    return {"text": row.value if row else DEFAULT_FOOTER, "default": DEFAULT_FOOTER,
+            "updated_by": row.updated_by if row else None, "updated_at": _iso(row.updated_at) if row else None}
+
+
+@app.put("/api/site/footer")
+def put_footer(body: FooterIn, staff: Staff = Depends(require("admin")), db: Session = Depends(get_db)):
+    text_ = re.sub(r"[ \t]+", " ", body.text).strip() or DEFAULT_FOOTER
+    row = db.get(SiteSetting, "footer_note")
+    old = row.value if row else DEFAULT_FOOTER
+    if not row:
+        row = SiteSetting(key="footer_note")
+        db.add(row)
+    row.value, row.updated_by, row.updated_at = text_, staff.username, datetime.now(timezone.utc)
+    log_event(db, staff.username, "site.footer_edited", "footer_note", changes={"footer": [old, text_]})
+    db.commit()
+    return get_footer(db)
+
+
+# ------------------------------------------------------------------ notifications (bell)
+LEVELS = ("info", "success", "warning", "urgent")
+
+
+def _audience(staff: Staff):
+    """Notifications this person should see."""
+    role = staff.role
+    if staff.org_id:
+        where = or_(Notification.org_id == staff.org_id, Notification.org_id.is_(None))
+    else:
+        where = or_(Notification.org_id.is_(None) & Notification.platform_staff.is_(True),
+                    Notification.created_by == staff.username)
+    return where, role
+
+
+def _visible(n: Notification, staff: Staff) -> bool:
+    if n.org_id and n.org_id != staff.org_id:
+        return False
+    if not n.org_id and not staff.org_id and not n.platform_staff and n.created_by != staff.username:
+        return False
+    return not n.roles or staff.role in n.roles or n.created_by == staff.username
+
+
+def _note_out(n: Notification, read: bool | None = None, names: dict | None = None) -> dict:
+    return {"id": n.id, "title": n.title, "body": n.body, "level": n.level, "link": n.link, "kind": n.kind,
+            "created_by": n.created_by, "created_at": _iso(n.created_at), "roles": n.roles,
+            "org_id": n.org_id, "org": (names or {}).get(n.org_id) if n.org_id else "Everyone",
+            **({"read": read} if read is not None else {})}
+
+
+def notify(db: Session, title: str, body: str = "", *, org_id: str | None, roles: list[str] | None = None,
+           level: str = "info", link: str | None = None, by: str = "astra", kind: str = "auto",
+           platform_staff: bool = True) -> Notification:
+    n = Notification(org_id=org_id, title=title[:120], body=body[:2000], level=level, link=link, kind=kind,
+                     created_by=by, platform_staff=platform_staff)
+    n.roles = roles or []
+    db.add(n)
+    return n
+
+
+@app.get("/api/notifications")
+def my_notifications(limit: int = 30, staff: Staff = Depends(current_staff), db: Session = Depends(get_db)):
+    where, _ = _audience(staff)
+    rows = [n for n in db.query(Notification).filter(where).order_by(Notification.created_at.desc()).limit(300)
+            if _visible(n, staff)]
+    read = {r.notification_id for r in db.query(NotificationRead).filter(
+        NotificationRead.user_id == staff.id, NotificationRead.notification_id.in_([n.id for n in rows] or [""]))}
+    return {"unread": sum(1 for n in rows if n.id not in read),
+            "items": [_note_out(n, n.id in read) for n in rows[:max(1, min(limit, 200))]],
+            "can_send": "team" in staff.perms}
+
+
+class ReadIn(BaseModel):
+    ids: list[str] = Field(default_factory=list, max_length=300)
+    all: bool = False
+
+
+@app.post("/api/notifications/read")
+def mark_read(body: ReadIn, staff: Staff = Depends(current_staff), db: Session = Depends(get_db)):
+    where, _ = _audience(staff)
+    rows = [n for n in db.query(Notification).filter(where).order_by(Notification.created_at.desc()).limit(300)
+            if _visible(n, staff) and (body.all or n.id in body.ids)]
+    have = {r.notification_id for r in db.query(NotificationRead).filter(NotificationRead.user_id == staff.id)}
+    for n in rows:
+        if n.id not in have:
+            db.add(NotificationRead(notification_id=n.id, user_id=staff.id))
+    db.commit()
+    return {"ok": True, "marked": len([n for n in rows if n.id not in have])}
+
+
+class NotifyIn(BaseModel):
+    title: str = Field(min_length=2, max_length=120)
+    body: str = Field(default="", max_length=2000)
+    level: str = "info"
+    link: str | None = Field(default=None, max_length=200)
+    roles: list[str] = Field(default_factory=list)
+    org_id: str | None = None          # platform admins: one organisation, or "" / None for everyone
+    include_platform: bool = True      # platform admins sending to everyone: also show platform staff
+
+
+@app.post("/api/notifications")
+def send_notification(body: NotifyIn, staff: Staff = Depends(require("team")), db: Session = Depends(get_db)):
+    if body.level not in LEVELS:
+        raise HTTPException(400, f"level must be one of {', '.join(LEVELS)}")
+    bad = [r for r in body.roles if r not in security.ROLES]
+    if bad:
+        raise HTTPException(400, f"Unknown role: {', '.join(bad)}")
+    link = (body.link or "").strip() or None
+    if link and not re.fullmatch(r"/(?![/\\])[A-Za-z0-9._\-/#?=&]*", link):   # not //host: that leaves the app
+        raise HTTPException(400, "The link must be a page inside Astra Voice, starting with /")
+    if staff.org_id:
+        org_id = staff.org_id
+    else:
+        org_id = body.org_id or None
+        if org_id and not db.get(Organization, org_id):
+            raise HTTPException(404, "Organisation not found")
+    n = notify(db, _clean(body.title, "Title") or "", body.body.strip(), org_id=org_id, roles=body.roles,
+               level=body.level, link=link, by=staff.username, kind="manual",
+               platform_staff=bool(body.include_platform) if not staff.org_id else False)
+    db.flush()
+    log_event(db, staff.username, "notification.sent", n.id,
+              f"to {org_id or 'everyone'}" + (f" ({', '.join(body.roles)})" if body.roles else ""))
+    db.commit()
+    return _note_out(n, names=_org_names(db))
+
+
+def _org_names(db: Session) -> dict:
+    return {o.id: o.name for o in db.query(Organization)}
+
+
+@app.get("/api/notifications/sent")
+def sent_notifications(staff: Staff = Depends(require("team")), db: Session = Depends(get_db)):
+    q = db.query(Notification)
+    if staff.org_id:
+        q = q.filter(Notification.org_id == staff.org_id)
+    rows = q.order_by(Notification.created_at.desc()).limit(500).all()
+    counts = dict(db.query(NotificationRead.notification_id, func.count(NotificationRead.id))
+                  .filter(NotificationRead.notification_id.in_([n.id for n in rows] or [""]))
+                  .group_by(NotificationRead.notification_id).all())
+    names = _org_names(db)
+    return [{**_note_out(n, names=names), "read_by": counts.get(n.id, 0)} for n in rows]
+
+
+# ------------------------------------------------------------------ organisation chart
+@app.get("/api/org-chart")
+def org_chart(staff: Staff = Depends(require("team")), db: Session = Depends(get_db)):
+    """Who is in which organisation, under which role. Platform admins see every organisation and the platform team."""
+    users = _scope(db.query(User), staff, User.org_id).order_by(User.username).all()
+    orgs = [db.get(Organization, staff.org_id)] if staff.org_id else db.query(Organization).order_by(Organization.name).all()
+
+    def person(u: User) -> dict:
+        p = u.profile
+        return {"id": u.id, "username": u.username, "name": p.get("full_name") or "", "title": p.get("title") or "",
+                "role": u.role, "active": u.active, "last_login": _iso(u.last_login), "me": u.id == staff.id}
+
+    def by_role(members: list[User], roles) -> list[dict]:
+        return [{"role": r, "label": security.ROLE_LABEL[r], "people": [person(u) for u in members if u.role == r]}
+                for r in roles]
+
+    out = [{"id": o.id, "name": o.name, "active": o.active, "calling_number": o.calling_number,
+            "customers": db.query(Customer).filter(Customer.org_id == o.id).count(),
+            "roles": by_role([u for u in users if u.org_id == o.id], security.ORG_ROLES)} for o in orgs if o]
+    platform = None if staff.org_id else {"name": "Astra Voice platform",
+                                          "roles": by_role([u for u in users if not u.org_id], security.ROLES)}
+    return {"platform": platform, "orgs": out, "can_edit_orgs": "orgs" in staff.perms,
+            "roles": [{"id": r, "label": security.ROLE_LABEL[r]} for r in security.ROLES]}
+
+
+@app.delete("/api/orgs/{org_id}")
+def delete_org(org_id: str, staff: Staff = Depends(require("orgs")), db: Session = Depends(get_db)):
+    """Remove an organisation that holds no customer records. One with records is switched off instead,
+    so its calls and recordings stay available for audits (erase its customers first to remove it fully)."""
+    o = db.get(Organization, org_id)
+    if not o:
+        raise HTTPException(404, "Organisation not found")
+    held = db.query(Customer).filter(Customer.org_id == o.id).count()
+    if held:
+        raise HTTPException(409, f"{o.name} still holds {held} customer record(s). Switch it off instead, or erase "
+                                 "its customers first: their calls and recordings are kept for audits until then.")
+    members = db.query(User).filter(User.org_id == o.id).all()
+    for u in members:
+        _remove_user(db, staff, u)
+    for model in (Workflow, WorkflowCard, FormDoc, OrgSecret, NumberRequest, Callback):
+        col = getattr(model, "org_id", None)
+        if col is not None:
+            db.query(model).filter(col == o.id).delete(synchronize_session=False)
+    db.query(Invite).filter(Invite.org_id == o.id).delete(synchronize_session=False)
+    name = o.name
+    db.delete(o)
+    log_event(db, staff.username, "org.deleted", org_id, f"{name}, {len(members)} account(s) removed")
+    db.commit()
+    hours.invalidate()
+    return {"ok": True}
+
+
+def _remove_user(db: Session, staff: Staff, u: User) -> None:
+    _withdraw_invites_of(db, u.username)
+    db.query(StaffIdentity).filter(StaffIdentity.user_id == u.id).delete(synchronize_session=False)
+    db.query(NotificationRead).filter(NotificationRead.user_id == u.id).delete(synchronize_session=False)
+    log_event(db, staff.username, "user.deleted", u.username, f"{u.role}" + (f" in {u.org_id}" if u.org_id else ""))
+    db.delete(u)
+
+
+@app.delete("/api/users/{user_id}")
+def delete_user(user_id: str, staff: Staff = Depends(require("team")), db: Session = Depends(get_db)):
+    """Remove an account. Its sign-ins and changes stay in the audit log under its username."""
+    u = db.get(User, user_id)
+    if not u or not _mine(staff, u.org_id):
+        raise HTTPException(404, "User not found")
+    if u.id == staff.id:
+        raise HTTPException(400, "You cannot delete your own account")
+    if u.role == "admin" and db.query(User).filter(User.role == "admin", User.active.is_(True)).count() <= 1:
+        raise HTTPException(400, "This is the last platform admin")
+    _remove_user(db, staff, u)
+    db.commit()
+    return {"ok": True}
 
 
 # ------------------------------------------------------------------ web UI

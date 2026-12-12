@@ -1,4 +1,4 @@
-import { api, esc, fmtTime, staffNav, LANG_LABEL, loadConfig, param, SSO_LOGOS } from "./common.js";
+import { api, esc, fmtTime, foldedNotes, staffNav, LANG_LABEL, loadConfig, param, SSO_LOGOS } from "./common.js";
 
 const $ = (id) => document.getElementById(id);
 const msg = (html, kind = "info") => { $("msg").innerHTML = html ? `<div class="banner ${kind}">${html}</div>` : ""; };
@@ -6,9 +6,90 @@ const can = (p) => me.permissions.includes(p);
 let me, roles = [], orgList = [], featureList = [];
 
 // ------------------------------------------------------------------ my profile + sign-in options
+const PF = ["full_name", "email", "phone", "title"];
+let pf = null;
+
+function pfShow(d) {
+  pf = d;
+  PF.forEach((k) => { $(`pf_${k}`).value = d.profile[k] || ""; $(`pf_${k}`).placeholder = "Not added yet"; });
+  const row = (k, v) => `<dt>${k}</dt><dd>${v}</dd>`;
+  $("pfFrozen").innerHTML = row("Username", `<strong>${esc(d.username)}</strong>`)
+    + row("Role", esc(d.role_label))
+    + row("Organisation", d.org ? esc(d.org) : d.role === "admin" ? "Platform (all organisations)" : "Platform")
+    + row("Sign-in email", d.sign_in_emails.length ? d.sign_in_emails.map(esc).join("<br>") : `<span class="sub">none connected</span>`)
+    + row("Member since", esc(fmtTime(d.created_at)))
+    + row("Last sign-in", d.last_login ? esc(fmtTime(d.last_login)) : "—");
+}
+
+function pfEditing(on) {
+  PF.forEach((k) => { $(`pf_${k}`).readOnly = !on; });
+  $("pfForm").classList.toggle("editing", on);
+  $("pfActs").hidden = !on;
+  $("pfEdit").hidden = on;
+  $("pfMsg").textContent = "";
+  if (on) {
+    PF.forEach((k) => { if (!$(`pf_${k}`).value) $(`pf_${k}`).placeholder = { full_name: "e.g. Priya Sharma", email: "you@company.in", phone: "+91 98xxx xxxxx", title: "e.g. KYC operations lead" }[k]; });
+    $("pf_full_name").focus();
+  } else pfShow(pf);
+}
+
+$("pfEdit").addEventListener("click", () => pfEditing(true));
+$("pfCancel").addEventListener("click", () => pfEditing(false));
+$("pfTour").addEventListener("click", () => window.astraTour?.start());
+$("pfSave").addEventListener("click", async () => {
+  $("pfSave").disabled = true;
+  try {
+    const body = Object.fromEntries(PF.map((k) => [k, $(`pf_${k}`).value]));
+    pfShow(await api("/me/profile", { method: "PUT", body }));
+    pfEditing(false);
+    msg("Profile saved.");
+    const strong = document.querySelector(".who-am-i strong");
+    if (strong && pf.profile.full_name) strong.textContent = pf.profile.full_name;
+  } catch (e) {
+    $("pfMsg").textContent = e.message;
+  } finally { $("pfSave").disabled = false; }
+});
+
+// ------------------------------------------------------------------ cards fold away; My profile stays open
+function foldCards() {
+  document.querySelectorAll("main > section.card").forEach((card) => {
+    if (card.id === "profile" || card.hidden || card.dataset.folded) return;
+    card.dataset.folded = "1";
+    const h2 = card.querySelector("h2");
+    const head = h2.closest(".toolbar") || h2;
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "fold-btn";
+    btn.setAttribute("aria-expanded", "false");
+    btn.innerHTML = `<span class="chev" aria-hidden="true">▸</span>`;
+    h2.prepend(btn);
+    h2.classList.add("fold-head");
+    card.classList.add("foldable", "folded");
+    const toggle = (on = card.classList.contains("folded")) => {
+      card.classList.toggle("folded", !on);
+      btn.setAttribute("aria-expanded", String(on));
+    };
+    card._toggle = toggle;
+    h2.addEventListener("click", () => toggle());
+    btn.setAttribute("aria-label", `Show or hide ${h2.textContent.trim()}`);
+    void head;
+  });
+}
+
+function openSection() {
+  const want = (location.hash || "").slice(1);
+  if (!want || want === "profile") {
+    if (want === "profile") $("profile").scrollIntoView({ block: "start", behavior: "smooth" });
+    return;
+  }
+  const cards = [...document.querySelectorAll(`main > section.card[data-section="${CSS.escape(want)}"]`)].filter((c) => !c.hidden);
+  cards.forEach((c) => c._toggle?.(true));
+  cards[0]?.scrollIntoView({ block: "start", behavior: "smooth" });
+}
+window.addEventListener("hashchange", openSection);
+
 async function profile() {
-  $("whoami").innerHTML = `Signed in as <strong>${esc(me.username)}</strong> · ${esc(me.role_label || me.role)}`
-    + (me.org ? ` in <strong>${esc(me.org)}</strong>` : me.role === "admin" ? " (all organisations)" : "");
+  pfShow(await api("/me/profile"));
   const r = await api("/auth/identities");
   const linked = new Set(r.linked.map((i) => i.provider));
   $("identities").innerHTML = r.linked.length ? `<ul style="margin:0 0 10px;padding-left:18px">${r.linked.map((i) => `<li>
@@ -107,7 +188,7 @@ async function anchorsBox() {
   const a = await api("/admin/anchors");
   $("anchors").innerHTML = (a.valid ? `<p>✅ ${a.entries} anchored calls; chain and signatures verify.${a.path ? ` Log: <code>${esc(a.path)}</code>` : ""}</p>`
     : `<div class="banner bad">${a.broken_at != null ? `Anchor log broken at entry ${esc(a.broken_at)}: ` : ""}${esc(a.reason)}</div>`)
-    + a.warnings.map((w) => `<div class="banner warn">⚠ ${esc(w)}</div>`).join("");
+    + foldedNotes(a.warnings.map((w) => `<li class="warn">${esc(w)}</li>`));
 }
 
 async function languages() {
@@ -248,13 +329,19 @@ $("newUser").addEventListener("submit", async (e) => {
   $("title").textContent = adminish ? (me.org ? `${me.org} · Admin` : "Admin") : "My profile";
   if (param("sso_error")) msg(esc(param("sso_error")), "bad");
   else if (param("linked")) msg("Connected. You can now sign in with it.");
+  foldCards();
+  openSection();
   const jobs = [profile(), languages()];
   if (can("admin")) {
     const cfg = await loadConfig();
     $("retention").textContent = `Call records are kept for ${cfg.retention_days} days, then deleted.`;
     jobs.push(api("/system/warnings").then((w) => {
-      $("warnings").innerHTML = w.warnings.length ? w.warnings.map((x) => `<div class="banner warn">⚠ ${esc(x)}</div>`).join("")
+      $("warnings").innerHTML = w.warnings.length
+        ? `<p class="sub" style="margin:0 0 8px">Astra works with these; fixing them makes it stronger. Most are set on the <a href="/secrets.html">Secrets</a> screen or in the server's settings.</p>`
+          + foldedNotes(w.warnings.map((x) => `<li class="warn">${esc(x)}</li>`))
         : `<p>✅ No configuration warnings.</p>`;
+      const h = document.querySelector("#warnCard h2");
+      if (w.warnings.length && h && !h.querySelector(".tag")) h.insertAdjacentHTML("beforeend", ` <span class="tag warn-tag">${w.warnings.length}</span>`);
     }));
   }
   if (can("customers")) jobs.push(callbacks());
@@ -266,5 +353,5 @@ $("newUser").addEventListener("submit", async (e) => {
     if (can("orgs")) jobs.push(orgs()); else fillOrgSelects();
   }
   await Promise.allSettled(jobs);
-  if (location.hash === "#profile") $("profile").scrollIntoView({ block: "start" });
+  openSection();
 })();

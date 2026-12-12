@@ -98,21 +98,31 @@ export async function loadConfig() {
   try {
     return await api("/config");
   } catch {
-    return { business_name: "Astra Finance", provider: { active: "demo", warnings: [] }, sms: {}, telephony: {}, languages: [] };
+    return { business_name: "Astra Voice", header_name: "Astra Voice", provider: { active: "demo", warnings: [] }, sms: {}, telephony: {}, languages: [] };
   }
 }
 
 export function providerBanner(cfg, el) {
   const p = cfg.provider || {};
-  const parts = (p.warnings || []).map((w) => `<div class="banner warn">⚠ ${esc(w)}</div>`);
-  if (p.active === "demo" && !(p.warnings || []).length) {
+  const warns = (p.warnings || []).map((w) => `<li class="warn">${esc(w)}</li>`);
+  const infos = [];
+  if (p.active === "demo" && !warns.length) {
     const tel = cfg.telephony || {};
-    const phone = tel.ready ? ` Real phone calls are on (${esc(tel.provider)}).` : "";
-    parts.push(`<div class="banner info">Browser test calls use your browser's voice: Chrome or Edge, with the microphone allowed.${phone}</div>`);
+    infos.push(`Browser demos use your browser's voice: Chrome or Edge, with the microphone allowed.${tel.ready ? ` Real phone calls are on (${esc(tel.provider)}).` : ""}`);
   } else if (p.active === "sarvam") {
-    parts.push(`<div class="banner info">Voice provider: Sarvam AI (Indic speech-to-text and text-to-speech).</div>`);
+    infos.push("Voice provider: Sarvam AI (Indic speech-to-text and text-to-speech).");
   }
-  el.innerHTML = parts.join("");
+  el.innerHTML = foldedNotes(warns, infos.map((t) => `<li>${t}</li>`));
+}
+
+// Notes and warnings, closed until opened: one quiet line instead of a stack of coloured boxes.
+// `warns` / `infos` are lists of <li> HTML (escaped by the caller).
+export function foldedNotes(warns, infos = []) {
+  const n = warns.length + infos.length;
+  if (!n) return "";
+  const label = warns.length ? `${warns.length} ${warns.length === 1 ? "thing" : "things"} to check` : `${n} ${n === 1 ? "note" : "notes"}`;
+  return `<details class="hint notes ${warns.length ? "has-warn" : ""}"><summary><span class="hint-i" aria-hidden="true">${warns.length ? "!" : "i"}</span>${label}</summary>
+    <ul class="note-list">${warns.join("")}${infos.join("")}</ul></details>`;
 }
 
 export function param(name) {
@@ -132,43 +142,74 @@ const ICON = {
   org: '<path d="M4 20.5h16M6 20.5V8l6-4.5L18 8v12.5"/><path d="M10 20.5v-5h4v5M9.5 10.5h.01M14.5 10.5h.01"/>',
   admin: '<path d="M4 6.5h9M17 6.5h3M4 12h3M11 12h9M4 17.5h11M19 17.5h1"/><circle cx="15" cy="6.5" r="2"/><circle cx="9" cy="12" r="2"/><circle cx="17" cy="17.5" r="2"/>',
 };
-const NAV = [
-  ["/", "Dashboard", "records", "dashboard"],
-  ["/customers.html", "Customers", "customers", "customers"],
-  ["/queue.html", "Call queue", "customers", "queue"],
-  ["/workflows.html", "Workflows", "workflows", "workflows"],
-  ["/forms.html", "Forms", "forms", "forms"],
-  ["/review.html", "Review queue", "review", "review"],
-  ["/metrics.html", "Metrics", "metrics", "metrics"],
-  ["/test-call.html", "Test call", "test_call", "testcall"],
-  ["/org.html", "Organisation", "org_profile", "org"],
-  ["/secrets.html", "Secrets", "secrets", "secrets"],
-  ["/admin.html", "Admin", "", "admin"],   // everyone: it holds your profile; team, orgs etc. by permission
+// The sidebar holds five groups; each opens like a Dock stack, listing its pages (and the sections of a page,
+// such as Admin's team or audit log). [href, label, permission ("" = everyone), icon, short description]
+const GROUPS = [
+  { id: "home", label: "Home", icon: "dashboard", items: [
+    ["/", "Dashboard", "records", "dashboard", "Today at a glance"],
+    ["/notifications.html", "Notifications", "", "bell", "Messages and updates"]] },
+  { id: "calling", label: "Calling", icon: "testcall", items: [
+    ["/customers.html", "Customers", "customers", "customers", "Call, schedule, customer info"],
+    ["/queue.html", "Call queue", "customers", "queue", "Order, edit, delete queued calls"],
+    ["/test-call.html", "Test call", "test_call", "testcall", "Ring your own phone"]] },
+  { id: "build", label: "Build", icon: "workflows", items: [
+    ["/workflows.html", "Workflows", "workflows", "workflows", "What Astra says and asks"],
+    ["/forms.html", "Forms", "forms", "forms", "Forms Astra helps fill"]] },
+  { id: "insights", label: "Insights", icon: "metrics", items: [
+    ["/review.html", "Review queue", "review", "review", "Corrections to approve"],
+    ["/metrics.html", "Metrics", "metrics", "metrics", "Completion, time, outcomes"],
+    ["/admin.html#audit", "Audit log", "audit", "audit", "Every action, for RCA"]] },
+  { id: "settings", label: "Settings", icon: "admin", items: [
+    ["/admin.html#profile", "My profile", "", "profile", "Your name and sign-in"],
+    ["/org.html", "Organisation", "org_profile", "org", "Details, hours, calling number"],
+    ["/orgchart.html", "Org chart", "team", "orgchart", "Who is where, in which role"],
+    ["/admin.html#team", "Team & invites", "team", "team", "Add people, change roles"],
+    ["/secrets.html", "Secrets", "secrets", "secrets", "Phone, voice and model keys"],
+    ["/admin.html#system", "System", "admin", "admin", "Checks, retention, languages"]] },
 ];
-const LOGO = `<span class="logo-mark" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 32 32"><defs><linearGradient id="lmG" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#e9e6ff"/><stop offset="1" stop-color="#9d95ff"/></linearGradient></defs><path d="M7 19v-6M12.5 24V8M18 21V11M23.5 17.5v-3" stroke="url(#lmG)" stroke-width="2.6" stroke-linecap="round" fill="none"/></svg></span>`;
+Object.assign(ICON, {
+  bell: '<path d="M6 16.5V11a6 6 0 0 1 12 0v5.5l1.5 2h-15z"/><path d="M10 20.5a2 2 0 0 0 4 0"/>',
+  audit: '<path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/><circle cx="11.5" cy="14" r="2.6"/><path d="M13.4 15.9l2.3 2.3"/>',
+  profile: '<circle cx="12" cy="8.5" r="3.8"/><path d="M4.5 20.5a7.5 7.5 0 0 1 15 0"/>',
+  orgchart: '<rect x="9" y="3" width="6" height="5" rx="1.3"/><rect x="3" y="16" width="6" height="5" rx="1.3"/><rect x="15" y="16" width="6" height="5" rx="1.3"/><path d="M12 8v4M6 16v-4h12v4"/>',
+  team: '<circle cx="8" cy="9" r="3"/><circle cx="16.5" cy="9.5" r="2.5"/><path d="M2.5 19.5a5.5 5.5 0 0 1 11 0M14 14.5a4.5 4.5 0 0 1 7.5 3.5"/>',
+});
 
 function isHere(href) {
+  const [path, hash] = href.split("#");
   const p = location.pathname;
-  if (href === "/") return p === "/" || p === "/index.html";
-  if (href === "/customers.html") return p === href || p === "/call.html" || p === "/record.html";
-  return p === href;
+  if (path === "/") return p === "/" || p === "/index.html";
+  if (path === "/customers.html") return p === path || p === "/call.html" || p === "/record.html";
+  if (path === "/admin.html") return p === path && (location.hash || "#profile") === `#${hash}`;
+  return p === path;
 }
+
+const LOGO = `<span class="logo-mark" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 32 32"><defs><linearGradient id="lmG" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#e9e6ff"/><stop offset="1" stop-color="#9d95ff"/></linearGradient></defs><path d="M7 19v-6M12.5 24V8M18 21V11M23.5 17.5v-3" stroke="url(#lmG)" stroke-width="2.6" stroke-linecap="round" fill="none"/></svg></span>`;
 
 // Logged-in staff member + the sidebar. Redirects to login if needed.
 export async function staffNav() {
   const me = await api("/auth/me");
   if (!document.querySelector("aside.side")) {
-    const adminish = ["audit", "team"].some((p) => me.permissions.includes(p));
-    const links = NAV.filter(([, , perm]) => !perm || me.permissions.includes(perm))
-      .map(([href, label, perm, icon]) => [href, icon === "admin" && !adminish ? "Profile" : label, perm, icon])
-      .map(([href, label, , icon]) => `<a href="${href}" class="app-link ${isHere(href) ? "active" : ""}" ${isHere(href) ? 'aria-current="page"' : ""}
-        style="--accent:${APP_COLOR[icon][0]}"><span class="app-icon"><svg viewBox="0 0 24 24" aria-hidden="true">${ICON[icon]}</svg><b class="badge" data-badge="${icon}" hidden></b></span><span class="app-label">${label}</span></a>`).join("");
+    const groups = GROUPS.map((g) => ({ ...g, items: g.items.filter(([, , perm]) => !perm || me.permissions.includes(perm)) }))
+      .filter((g) => g.items.length);
+    const here = groups.find((g) => g.items.some(([href]) => isHere(href)));
+    const links = groups.map((g) => `<div class="side-group" data-group="${g.id}">
+        <a href="${g.items[0][0]}" class="app-link ${g === here ? "active" : ""}" ${g === here ? 'aria-current="true"' : ""}
+          aria-haspopup="true" aria-expanded="false" data-stack="${g.id}" style="--accent:${APP_COLOR[g.icon][0]}">
+          <span class="app-icon"><svg viewBox="0 0 24 24" aria-hidden="true">${ICON[g.icon]}</svg><b class="badge" data-badge="${g.id}" hidden></b></span>
+          <span class="app-label">${g.label}</span></a>
+        <div class="dock-stack" role="menu" aria-label="${g.label}" hidden>
+          <div class="stack-title">${g.label}</div>
+          ${g.items.map(([href, label, , icon, about]) => `<a role="menuitem" href="${href}" class="stack-item ${isHere(href) ? "here" : ""}" style="--accent:${(APP_COLOR[icon] || APP_COLOR[g.icon])[0]}">
+            <span class="stack-icon"><svg viewBox="0 0 24 24" aria-hidden="true">${ICON[icon]}</svg></span>
+            <span><b>${label}</b><small>${about}</small></span><b class="badge" data-badge="${icon}" hidden></b></a>`).join("")}
+        </div></div>`).join("");
     document.body.insertAdjacentHTML("afterbegin", `<aside class="side" id="side" aria-label="Staff pages">
         <a class="logo" href="/" aria-label="Astra Voice home">${LOGO}<span class="app-label">Astra Voice</span></a>
         <nav class="side-nav">${links}</nav>
         <div class="side-foot">
-          <div class="who-am-i" tabindex="0"><span class="avatar-s">${esc((me.username[0] || "?").toUpperCase())}</span>
-            <span class="app-label"><strong>${esc(me.username)}</strong><small>${esc(me.role_label || me.role)}${me.org ? ` · ${esc(me.org)}` : ""}</small></span></div>
+          <a class="who-am-i" href="/admin.html#profile" aria-label="My profile"><span class="avatar-s">${esc(((me.full_name || me.username)[0] || "?").toUpperCase())}</span>
+            <span class="app-label"><strong>${esc(me.full_name || me.username)}</strong><small>${esc(me.role_label || me.role)}${me.org ? ` · ${esc(me.org)}` : ""}</small></span></a>
           <button class="side-out" id="logout" aria-label="Log out"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 4h3a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-3M10 16l-4-4 4-4M6 12h10"/></svg><span class="app-label">Log out</span></button>
         </div>
       </aside><div class="side-scrim" id="sideScrim" hidden></div>`);
@@ -189,6 +230,7 @@ export async function staffNav() {
     }
     dockSide(document.querySelector(".side-nav"));
     sideBadges(me);
+    import("./shell.js").then((m) => m.decorate(me)).catch((e) => console.warn("shell", e));
     $side("logout").addEventListener("click", async () => {
       await api("/auth/logout", { method: "POST", noRedirect: true }).catch(() => {});
       location.href = "/login.html";
@@ -203,7 +245,8 @@ function $side(id) { return document.getElementById(id); }
 const STILL = matchMedia("(prefers-reduced-motion: reduce)").matches;
 // one quiet accent per app: tints its glyph, and the glow when it is the open app
 const APP_COLOR = {
-  dashboard: ["#2dd4bf"], customers: ["#38bdf8"], workflows: ["#a78bfa"],
+  dashboard: ["#2dd4bf"], customers: ["#38bdf8"], workflows: ["#a78bfa"], bell: ["#fbbf24"], audit: ["#94a3b8"],
+  profile: ["#c4b5fd"], orgchart: ["#60a5fa"], team: ["#5eead4"],
   forms: ["#fbbf24"], review: ["#34d399"], metrics: ["#818cf8"], admin: ["#94a3b8"],
   testcall: ["#f472b6"], secrets: ["#f59e0b"], org: ["#60a5fa"], queue: ["#22d3ee"],
 };
@@ -238,6 +281,7 @@ function dockSide(nav) {
   const els = [...nav.querySelectorAll("a.app-link")];
   if (!STILL) {
     nav.addEventListener("pointermove", (e) => {
+      if (nav.querySelector(".side-group.open")) return;           // a stack is open: keep the Dock still
       for (const el of els) {
         const r = el.querySelector(".app-icon").getBoundingClientRect();
         const d = Math.abs(e.clientY - (r.top + r.height / 2));
@@ -246,14 +290,76 @@ function dockSide(nav) {
     });
     nav.addEventListener("pointerleave", () => els.forEach((el) => el.style.setProperty("--s", "1")));
   }
-  nav.addEventListener("click", (e) => {
-    const a = e.target.closest("a.app-link");
-    if (!a || a.classList.contains("active") || e.metaKey || e.ctrlKey || e.shiftKey || e.button) return;
-    e.preventDefault();
-    a.classList.add("bounce");
-    const go = () => openApp(a.querySelector(".app-icon"), a.getAttribute("href"));
-    if (STILL) go(); else setTimeout(go, 260);
+  const close = () => nav.querySelectorAll(".side-group.open").forEach((g) => {
+    g.classList.remove("open");
+    g.querySelector(".dock-stack").hidden = true;
+    g.querySelector("a.app-link").setAttribute("aria-expanded", "false");
   });
+  const open = (g) => {
+    close();
+    els.forEach((el) => el.style.setProperty("--s", "1"));
+    g.classList.add("open");
+    const st = g.querySelector(".dock-stack");
+    st.hidden = false;
+    g.querySelector("a.app-link").setAttribute("aria-expanded", "true");
+    // keep the stack on screen
+    const r = st.getBoundingClientRect();
+    st.style.setProperty("--shift", `${Math.min(0, innerHeight - 12 - r.bottom)}px`);
+    st.querySelector(".stack-item.here, .stack-item")?.focus({ preventScroll: true });
+  };
+  nav.addEventListener("click", (e) => {
+    const head = e.target.closest("a.app-link");
+    if (head) {
+      if (e.metaKey || e.ctrlKey || e.shiftKey || e.button) return;
+      e.preventDefault();
+      const g = head.closest(".side-group");
+      if (g.classList.contains("open")) { close(); return; }
+      if (g.querySelectorAll(".stack-item").length === 1) {   // one page: open it straight away
+        const only = g.querySelector(".stack-item").getAttribute("href");
+        head.classList.add("bounce");
+        setTimeout(() => go(head, only), STILL ? 0 : 260);
+        return;
+      }
+      open(g);
+      return;
+    }
+    const item = e.target.closest("a.stack-item");
+    if (!item || e.metaKey || e.ctrlKey || e.shiftKey || e.button) return;
+    const href = item.getAttribute("href");
+    const [path, hash] = href.split("#");
+    if (path === location.pathname && hash) {               // a section of this page: open it here
+      e.preventDefault();
+      close();
+      history.replaceState(null, "", `#${hash}`);
+      window.dispatchEvent(new HashChangeEvent("hashchange"));
+      markHere();
+      return;
+    }
+    e.preventDefault();
+    close();
+    const icon = item.closest(".side-group").querySelector("a.app-link");
+    icon.classList.add("bounce");
+    setTimeout(() => go(icon, href), STILL ? 0 : 200);
+  });
+  const go = (icon, href) => openApp(icon.querySelector(".app-icon"), href);
+  document.addEventListener("click", (e) => { if (!e.target.closest(".side-group")) close(); });
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && nav.querySelector(".side-group.open")) {
+      const head = nav.querySelector(".side-group.open a.app-link");
+      close();
+      head?.focus();
+    }
+    if (!nav.querySelector(".side-group.open") || !["ArrowDown", "ArrowUp"].includes(e.key)) return;
+    const items = [...nav.querySelectorAll(".side-group.open .stack-item")];
+    const i = items.indexOf(document.activeElement);
+    e.preventDefault();
+    items[(i + (e.key === "ArrowDown" ? 1 : -1) + items.length) % items.length]?.focus();
+  });
+  window.addEventListener("hashchange", markHere);
+}
+
+function markHere() {
+  document.querySelectorAll(".stack-item").forEach((a) => a.classList.toggle("here", isHere(a.getAttribute("href"))));
 }
 
 // Badges on the icons, like Mail's unread count: corrections waiting for review, calls in progress.
@@ -266,6 +372,8 @@ async function sideBadges(me) {
       if (b && n) { b.hidden = false; b.textContent = n > 99 ? "99+" : n; }
     };
     set("review", d.pending_reviews);
+    set("insights", d.pending_reviews);
     set("customers", d.in_progress);
+    set("calling", d.in_progress);
   } catch { /* badges are a nicety */ }
 }
