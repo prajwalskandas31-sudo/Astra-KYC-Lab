@@ -105,8 +105,8 @@ async function callbacks() {
 
 async function anchorsBox() {
   const a = await api("/admin/anchors");
-  $("anchors").innerHTML = (a.valid ? `<p>✅ ${a.entries} anchored calls; chain and signatures verify. Log: <code>${esc(a.path || "")}</code></p>`
-    : `<div class="banner bad">Anchor log broken at entry ${esc(a.broken_at)}: ${esc(a.reason)}</div>`)
+  $("anchors").innerHTML = (a.valid ? `<p>✅ ${a.entries} anchored calls; chain and signatures verify.${a.path ? ` Log: <code>${esc(a.path)}</code>` : ""}</p>`
+    : `<div class="banner bad">${a.broken_at != null ? `Anchor log broken at entry ${esc(a.broken_at)}: ` : ""}${esc(a.reason)}</div>`)
     + a.warnings.map((w) => `<div class="banner warn">⚠ ${esc(w)}</div>`).join("");
 }
 

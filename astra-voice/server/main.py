@@ -568,6 +568,9 @@ def update_user(user_id: str, body: UserPatch, staff: Staff = Depends(require("t
             raise HTTPException(400, p)
         u.password_hash = security.hash_password(body.password)
     u.session_version += 1   # any change logs the user out everywhere
+    if not u.active or "team" not in security.PERMS.get(u.role, set()):
+        if (n := _withdraw_invites_of(db, u.username)):
+            log_event(db, staff.username, "invite.revoke", u.username, f"{n} pending invite(s) withdrawn with the account change")
     log_event(db, staff.username, "user.update", u.username,
               json.dumps({k: v for k, v in body.model_dump().items() if v is not None and k != "password"}))
     db.commit()
@@ -725,7 +728,24 @@ def _open_invite(db: Session, token: str) -> Invite:
         raise HTTPException(410 if inv else 404, msg + " Ask your admin for a new one.")
     if inv.org_id and not (db.get(Organization, inv.org_id) or Organization(active=False)).active:
         raise HTTPException(410, "This organisation's access is switched off.")
+    if not _can_invite(db, inv.created_by, inv.org_id):
+        raise HTTPException(410, "This invite was withdrawn. Ask your admin for a new one.")
     return inv
+
+
+def _can_invite(db: Session, username: str, org_id: str | None) -> bool:
+    """Whether the person who sent an invite may still send it: still active, still able to manage a team,
+    and still in the organisation the invite is for (platform admins may invite into any organisation)."""
+    by = db.query(User).filter(User.username == username).first()
+    if not by or not by.active or "team" not in security.PERMS.get(by.role, set()):
+        return False
+    return by.org_id is None or by.org_id == org_id
+
+
+def _withdraw_invites_of(db: Session, username: str) -> int:
+    """Withdraw the pending invites someone sent, when they lose the right to send them."""
+    return db.query(Invite).filter(Invite.created_by == username, Invite.used_at.is_(None),
+                                   Invite.revoked.is_(False)).update({Invite.revoked: True}, synchronize_session=False)
 
 
 class InviteCheck(BaseModel):
@@ -1758,7 +1778,7 @@ def get_metrics(staff: Staff = Depends(require("metrics")), db: Session = Depend
                    "configured": any(v for k, v in COSTS.items() if k != "human_call")}
     out["callbacks"] = {s: _scope(db.query(Callback).join(Customer), staff, Customer.org_id).filter(Callback.status == s).count()
                         for s in ("scheduled", "done", "failed", "cancelled")}
-    out["anchors"] = anchors.verify_log()
+    out["anchors"] = _anchor_summary(db, staff)
     helped = [c.state for c in _scope_calls(db.query(Call).filter(Call.flow == "form"), staff).all()]
     out["form_help"] = {"calls": len(helped), "boxes_explained": sum(len(s.get("explained", [])) for s in helped)}
     return out
@@ -1813,9 +1833,20 @@ def _org_events(db: Session, staff: Staff):
     return q
 
 
+def _anchor_summary(db: Session, staff: Staff) -> dict:
+    """The anchor log check. Platform staff see the whole log; an organisation sees only how many of its own calls
+    are anchored and whether the log verifies, not the platform's call volume or where the file lives."""
+    log = anchors.verify_log()
+    if staff.org_id is None:
+        return log
+    mine = _scope_calls(db.query(Call).filter(Call.anchored.is_(True)), staff).count()
+    return {"valid": log["valid"], "entries": mine, "broken_at": None,
+            "reason": None if log["valid"] else "The anchor log failed its check. Tell the platform admin."}
+
+
 @app.get("/api/admin/anchors")
-def anchor_status(staff: Staff = Depends(require("audit"))):
-    return {**anchors.verify_log(), "warnings": anchors.warnings()}
+def anchor_status(staff: Staff = Depends(require("audit")), db: Session = Depends(get_db)):
+    return {**_anchor_summary(db, staff), "warnings": anchors.warnings() if staff.org_id is None else []}
 
 
 @app.get("/api/language-review")
@@ -1883,7 +1914,13 @@ def _customer_by_phone(db: Session, caller: str) -> Customer | None:
     """The customer a caller ID belongs to. A withheld or junk number matches nobody (not even the guest record)."""
     if not security.indian_mobile(caller):
         return None
-    return db.query(Customer).filter(Customer.phone_hash == security.phone_index(caller), Customer.id != GUEST_ID).first()
+    found = db.query(Customer).filter(Customer.phone_hash == security.phone_index(caller), Customer.id != GUEST_ID) \
+        .order_by(Customer.created_at, Customer.id).limit(50).all()
+    # the same number on file in two organisations is ambiguous: match nobody, so one organisation cannot
+    # take over another's caller just by uploading the number
+    if len({c.org_id for c in found}) != 1:
+        return None
+    return found[0]
 
 
 @app.post("/api/telephony/{kind}/answer")
@@ -1911,7 +1948,7 @@ async def tel_inbound(kind: str, request: Request, key: str = "", db: Session = 
             raise HTTPException(403, "Bad Twilio signature")
     caller = form.get("From", "")
     cust = _customer_by_phone(db, caller)
-    wf = _armed("trigger.inbound", db) if cust else None
+    wf = _armed("trigger.inbound", db, cust.org_id) if cust else None
     call, first = _start(db, cust or guest(db), kind, "inbound", flow=workflows.FLOW_PREFIX + wf.id if wf else "form")
     call.channel_ref = form.get("CallSid") or form.get("CallUUID")
     log_event(db, "telephony", "call.inbound", call.id)
@@ -1974,7 +2011,7 @@ async def missed_call(request: Request, key: str = "", db: Session = Depends(get
     kind = telephony.provider()
     cust = _customer_by_phone(db, caller)
     if cust:
-        wf = _armed("trigger.missed_call", db)
+        wf = _armed("trigger.missed_call", db, cust.org_id)
         cb = jobs.schedule_callback(db, cust, "missed_call", flow=workflows.FLOW_PREFIX + wf.id if wf else "kyc")
         db.flush()   # so the audit line carries the callback's id
         log_event(db, "telephony", "missed_call.matched", cust.id, f"callback {cb.id if cb else 'limit reached'}")
@@ -1992,7 +2029,12 @@ AUTO_TRIGGERS = ("trigger.csv_upload", "trigger.missed_call", "trigger.inbound")
 
 def _armed(trigger: str, db: Session, org_id: str | None = None) -> Workflow | None:
     """The switched-on workflow of this organisation that starts on this trigger (at most one per automatic trigger).
-    Phone triggers (missed call, inbound) have no organisation, so they run the platform's own workflows."""
+    Phone triggers use the organisation of the customer who called. Nothing runs for an organisation that is
+    switched off or has its workflows feature turned off."""
+    if org_id is not None:
+        org = db.get(Organization, org_id)
+        if not org or not org.active or "workflows" not in org.features:
+            return None
     for wf in db.query(Workflow).filter(Workflow.active.is_(True), _org_eq(Workflow.org_id, org_id)) \
             .order_by(Workflow.updated_at.desc()).all():
         if any(n["type"] == trigger for n in workflows.triggers_of(wf.graph)):
