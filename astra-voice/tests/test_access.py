@@ -330,3 +330,20 @@ def test_agent_signing_in_goes_where_they_were_heading(google):
     with TestClient(main.app) as c:                                     # never off-site
         r, _ = _go(c, "/api/auth/sso/google/start?next=//evil.example")
         assert r.headers["location"] == "/"
+
+
+def test_privacy_and_terms_pages_are_public():
+    c = TestClient(main.app)
+    for page in ("/privacy.html", "/terms.html"):
+        r = c.get(page)
+        assert r.status_code == 200 and "Astra Voice" in r.text
+    assert "Limited Use" in c.get("/privacy.html").text   # Google's publishing review looks for this
+    assert "/privacy.html" in c.get("/login.html").text
+
+
+def test_docker_compose_passes_the_sign_in_settings():
+    from pathlib import Path
+    compose = (Path(__file__).resolve().parents[2] / "docker-compose.yml").read_text(encoding="utf-8")
+    for key in ("GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET", "MICROSOFT_CLIENT_ID", "MICROSOFT_CLIENT_SECRET",
+                "MICROSOFT_TENANT", "GITHUB_CLIENT_ID", "GITHUB_CLIENT_SECRET", "ADMIN_EMAIL"):
+        assert f"{key}: ${{{key}:-}}" in compose, key
