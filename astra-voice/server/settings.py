@@ -42,9 +42,13 @@ FIELDS: dict[str, tuple[str, str, bool, str, tuple[str, ...]]] = {
     "SARVAM_API_KEY": ("Sarvam API key", "voice", True, "Indic speech-to-text and text-to-speech.", ()),
     # phone calls
     "TELEPHONY_PROVIDER": ("Phone call provider", "phone", False, "none = browser calls only.", ("none", "twilio", "plivo", "exotel")),
+    "PUBLIC_BASE_URL": ("Public URL of this app", "phone", False,
+                        "https address the phone provider can reach, e.g. https://kyc.example.com or your ngrok URL. "
+                        "Platform setting only.", ()),
     "TELEPHONY_FROM": ("Calling number", "phone", False, "Your provider number in +E.164 form, e.g. +17372508034.", ()),
-    "TWILIO_ACCOUNT_SID": ("Twilio Account SID", "phone", False, "Starts with AC.", ()),
-    "TWILIO_AUTH_TOKEN": ("Twilio Auth Token", "phone", True, "Twilio Console > Account > API keys & tokens.", ()),
+    "TWILIO_ACCOUNT_SID": ("Twilio Account SID", "phone", False, "Starts with AC (34 characters).", ()),
+    "TWILIO_AUTH_TOKEN": ("Twilio Auth Token", "phone", True,
+                          "Twilio Console home > Account Info > Auth Token (32 characters). Not an API key (SK...).", ()),
     "RECORD_CALLS": ("Record phone calls", "phone", False, "Twilio records the call audio; staff can play it on the call record.", ("on", "off")),
     "PLIVO_AUTH_ID": ("Plivo Auth ID", "phone", False, "", ()),
     "PLIVO_AUTH_TOKEN": ("Plivo Auth Token", "phone", True, "", ()),
@@ -75,6 +79,32 @@ BUNDLES = (
      "SMS_FROM", "DLT_ENTITY_ID", "DLT_TEMPLATE_ID"),
 )
 _BUNDLE_OF = {name: b for b in BUNDLES for name in b}
+
+# Settings only the platform admin sets: where the provider sends its webhooks is the server's own address.
+PLATFORM_ONLY = {"PUBLIC_BASE_URL"}
+
+
+def format_problem(name: str, value: str) -> str | None:
+    """Catch the usual copy-paste mistakes before they turn into a call that silently never dials."""
+    import re
+    if name == "TWILIO_AUTH_TOKEN":
+        if value.startswith("SK"):
+            return ("is an API key SID (starts with SK), not the Auth Token. Copy the Auth Token from the "
+                    "Twilio Console home page, under Account Info (click Show)")
+        if not re.fullmatch(r"[0-9a-fA-F]{32}", value):
+            return "should be 32 letters and digits (Twilio Console home > Account Info > Auth Token)"
+    if name == "TWILIO_ACCOUNT_SID" and not re.fullmatch(r"AC[0-9a-fA-F]{32}", value):
+        return "should start with AC and be 34 characters long"
+    if name == "TELEPHONY_FROM" and not re.fullmatch(r"\+\d{8,15}", value):
+        return "should be in +E.164 form, e.g. +17372508034 (plus sign, country code, number, no spaces)"
+    if name == "PUBLIC_BASE_URL":
+        from urllib.parse import urlparse
+        u = urlparse(value)
+        if u.scheme != "https" or not u.hostname or u.username or u.password or u.query or u.fragment:
+            return "must be an https:// address such as https://kyc.example.com (no login, ? or #)"
+        if u.hostname in ("localhost", "127.0.0.1") or u.hostname.endswith(".local"):
+            return "must be reachable from the internet; localhost is not (use ngrok or your server's address)"
+    return None
 
 _cache: dict[tuple[str | None, str], str | None] = {}
 _cache_at = 0.0

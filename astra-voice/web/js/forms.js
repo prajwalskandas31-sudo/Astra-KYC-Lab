@@ -10,40 +10,65 @@ function showMsg(lines, kind, where = "msg") {
 }
 
 // ------------------------------------------------------------------ list
+let allForms = [];
+let openForms = new Set();   // forms whose boxes are shown
+
 function formHtml(f) {
   const id = encodeURIComponent(f.id);
   const marked = f.fields.filter((x) => x.box).length;
+  const photo = f.mime && f.mime !== "application/pdf";
+  const shown = openForms.has(f.id);
   return `<section class="card form-section">
     <div class="toolbar">
-      <div><h2 style="margin:0">${f.code ? `Form ${esc(f.code)}: ` : ""}${esc(f.title)}</h2>
-        <span class="sub">${f.fields.length} boxes · ${f.source === "designed" ? "designed in Astra" : `PDF ${esc(f.filename)}${marked ? `, ${marked} marked` : ""}`} · by ${esc(f.uploaded_by)} ${esc(fmtTime(f.created_at))}</span></div>
+      <span class="form-no" title="Callers can say this number">${esc(String(f.serial ?? "–"))}</span>
+      <div><h2 style="margin:0">Form ${esc(String(f.serial ?? ""))}: ${esc(f.title)}${f.code && f.code !== String(f.serial) ? ` <span class="tag" title="Code printed on the paper">printed as Form ${esc(f.code)}</span>` : ""}</h2>
+        <span class="sub">${f.fields.length} boxes · ${f.source === "designed" ? "designed in Astra" : `${photo ? "photo" : "PDF"} ${esc(f.filename)}${marked ? `, ${marked} marked` : ""}`} · ${f.updated_by ? `updated by ${esc(f.updated_by)}` : `by ${esc(f.uploaded_by)}`} ${esc(fmtTime(f.created_at))}</span></div>
       <span class="spacer"></span>
-      ${f.source !== "designed" ? `<a class="btn small" href="/api/forms/${id}/pdf" target="_blank" rel="noopener">Open PDF</a>` : ""}
+      <button class="btn small" data-toggle="${esc(f.id)}" aria-expanded="${shown}">${shown ? "Hide boxes" : "Show boxes"}</button>
+      ${f.source !== "designed" ? `<a class="btn small" href="/api/forms/${id}/pdf" target="_blank" rel="noopener">${photo ? "Open photo" : "Open PDF"}</a>` : ""}
       ${isAdmin() ? `<button class="btn small primary" data-edit="${esc(f.id)}">${f.source === "designed" ? "Edit" : "Edit / mark boxes"}</button>` : ""}
-      ${isAdmin() ? `<button class="btn small danger" data-remove="${esc(f.id)}" data-title="${esc(f.title)}">Remove</button>` : ""}
+      ${isAdmin() ? `<button class="btn small" data-replace="${esc(f.id)}" data-title="${esc(f.title)}" title="Upload a new version (PDF, scan or photo). It keeps Form ${esc(String(f.serial ?? ""))}.">Replace</button>` : ""}
+      ${isAdmin() ? `<button class="btn small danger" data-remove="${esc(f.id)}" data-title="${esc(f.title)}" data-serial="${esc(String(f.serial ?? ""))}">Remove</button>` : ""}
     </div>
-    <div class="form-boxes" style="max-height:none">${f.fields.map((x) => `<div class="form-box"><span class="n">${x.n}</span>
+    <div class="form-boxes" style="max-height:none" ${shown ? "" : "hidden"}>${f.fields.map((x) => `<div class="form-box"><span class="n">${x.n}</span>
       <span>${esc(x.label)}${x.options.length ? `<small>${x.options.map((o) => `(${esc(o.letter)}) ${esc(o.label)}`).join(" ")}</small>` : ""}</span>
       ${x.help ? `<em style="color:var(--ok)">own help: ${Object.keys(x.help).map((l) => esc(l.toUpperCase())).join(" ")}</em>`
         : x.kind === "generic" ? `<em style="color:var(--warn)" title="Astra has no specific explanation for this box. Add your own help text in the designer.">basic help only</em>` : ""}</div>`).join("")}</div>
   </section>`;
 }
 
+function renderForms() {
+  const q = $("formSearch").value.trim().toLowerCase();
+  const list = q ? allForms.filter((f) => String(f.serial) === q.replace(/^form\s*/, "") || f.title.toLowerCase().includes(q)
+    || (f.code || "").toLowerCase() === q.replace(/^form\s*/, "")) : allForms;
+  $("formCount").textContent = allForms.length ? `${list.length} of ${allForms.length} form${allForms.length > 1 ? "s" : ""}` : "";
+  $("forms").innerHTML = list.map(formHtml).join("") || (allForms.length
+    ? `<p class="sub form-section">No form matches “${esc(q)}”.</p>`
+    : `<p class="sub form-section">No forms yet.${isAdmin() ? " Design one, or upload a blank form (PDF, scan or photo)." : " Ask an admin to add one."}</p>`);
+}
+
 async function refresh() {
-  const forms = await api("/forms");
-  $("forms").innerHTML = forms.map(formHtml).join("") || `<p class="sub form-section">No forms yet.${isAdmin() ? " Design one, or upload a blank PDF." : " Ask an admin to add one."}</p>`;
-  $("go").disabled = !forms.length;
+  allForms = await api("/forms");
+  renderForms();
+  $("go").disabled = !allForms.length;
+}
+$("formSearch").addEventListener("input", renderForms);
+
+async function uploadOne(file, replaceId = "") {
+  const fd = new FormData();
+  fd.append("file", file);
+  if (replaceId) fd.append("replace", replaceId);
+  const f = await api("/forms/upload", { method: "POST", body: fd });
+  return `${file.name}: Form ${f.serial}, “${f.title}”, ${f.fields.length} boxes found${f.ocr ? " (read with OCR: check the boxes)" : ""}${f.replaced ? `, replaced the previous version of Form ${f.serial}` : ""}. Use “Edit / mark boxes” to check them.`;
 }
 
 $("pdf").addEventListener("change", async (e) => {
   const lines = [];
   let bad = false;
   for (const file of e.target.files) {
-    const fd = new FormData();
-    fd.append("file", file);
+    showMsg([`Reading ${file.name}…`], "info");
     try {
-      const f = await api("/forms/upload", { method: "POST", body: fd });
-      lines.push(`${file.name}: ${f.fields.length} boxes found${f.replaced ? `, replaced the previous Form ${f.code}` : ""}. Use “Edit / mark boxes” to check them.`);
+      lines.push(await uploadOne(file));
     } catch (err) {
       bad = true;
       lines.push(`${file.name}: ${err.message}`);
@@ -54,11 +79,30 @@ $("pdf").addEventListener("change", async (e) => {
   refresh();
 });
 
+let replacing = null;
+$("replaceFile").addEventListener("change", async (e) => {
+  const file = e.target.files[0];
+  e.target.value = "";
+  if (!file || !replacing) return;
+  showMsg([`Reading ${file.name}…`], "info");
+  try { showMsg([await uploadOne(file, replacing)], "info"); } catch (err) { showMsg([`${file.name}: ${err.message}`], "bad"); }
+  replacing = null;
+  refresh();
+});
+
 $("forms").addEventListener("click", async (e) => {
+  const tg = e.target.closest("button[data-toggle]");
+  if (tg) { openForms.has(tg.dataset.toggle) ? openForms.delete(tg.dataset.toggle) : openForms.add(tg.dataset.toggle); return renderForms(); }
   const ed = e.target.closest("button[data-edit]");
   if (ed) return openEditor(ed.dataset.edit);
+  const rp = e.target.closest("button[data-replace]");
+  if (rp) {
+    if (!confirm(`Upload a new version of “${rp.dataset.title}”? It keeps its form number; the boxes are read again from the new file.`)) return;
+    replacing = rp.dataset.replace;
+    return $("replaceFile").click();
+  }
   const b = e.target.closest("button[data-remove]");
-  if (!b || !confirm(`Remove "${b.dataset.title}"? Callers can no longer get help with it.`)) return;
+  if (!b || !confirm(`Remove Form ${b.dataset.serial}, "${b.dataset.title}"? Callers can no longer get help with it. Its number ${b.dataset.serial} will not be given to another form.`)) return;
   try { await api(`/forms/${encodeURIComponent(b.dataset.remove)}`, { method: "DELETE" }); } catch (err) { showMsg([err.message], "bad"); }
   refresh();
 });
@@ -199,7 +243,7 @@ function paperHtml() {
       ${f.options.length ? `<div class="opts">${f.options.map((o, j) => `<span>(${"abcdefghijkl"[j]}) ${esc(o)}</span>`).join("")}</div>` : sign ? '<div class="sig"></div>' : '<div class="line"></div>'}</div></div>`;
   }).join("");
   return `<div class="paper" id="printArea"><h2>${esc($("fdTitle").value || "Untitled form")}</h2>
-    <div class="ps">${$("fdCode").value ? `FORM ${esc($("fdCode").value.toUpperCase())} · ` : ""}Please write in capital letters. Call us and say a box number for help.</div>${rows}</div>`;
+    <div class="ps">${doc.serial ? `FORM ${esc(String(doc.serial))} · ` : $("fdCode").value ? `FORM ${esc($("fdCode").value.toUpperCase())} · ` : ""}Please write in capital letters. Call us, say the form number, then a box number for help.</div>${rows}</div>`;
 }
 function renderPreview() {
   if (!doc.pages) {
@@ -271,7 +315,7 @@ $("fdSave").addEventListener("click", async () => {
     doc = { ...saved, pages, fields: saved.fields.map((f) => ({ ...f, options: f.options.map((o) => o.label) })) };
     setDirty(false);
     renderBoxes(); renderPreview();
-    showMsg([`Saved. Callers now get help with ${saved.fields.length} boxes${saved.code ? ` on Form ${saved.code}` : ""}.`], "info", "fdMsg");
+    showMsg([`Saved as Form ${saved.serial}. Callers now get help with its ${saved.fields.length} boxes.`], "info", "fdMsg");
   } catch (err) { showMsg([err.message], "bad", "fdMsg"); }
 });
 $("designBtn").addEventListener("click", () => openEditor(null));
@@ -284,6 +328,10 @@ $("designBtn").addEventListener("click", () => openEditor(null));
   try {
     ({ kinds, languages } = await api("/form-kinds"));
     await refresh();
+    if (isAdmin()) {
+      const o = await api("/forms-ocr").catch(() => null);
+      if (o) $("ocrState").innerHTML = o.ready ? `🔍 Scans and photos: ${esc(o.engine)}` : `<span title="${esc(o.why)}">🔍 Scans and photos: OCR not set up (PDFs with text still work)</span>`;
+    }
     const customers = await api("/customers");
     $("who").insertAdjacentHTML("beforeend", customers.map((c) => `<option value="${esc(c.id)}">${esc(c.name)} (${esc(c.language)})</option>`).join(""));
   } catch (err) { showMsg([err.message], "bad"); }

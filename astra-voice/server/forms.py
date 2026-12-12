@@ -1,7 +1,8 @@
-"""Read a numbered paper form (PDF) into a list of boxes Astra can explain.
+"""Read a numbered paper form (PDF, scan or photo) into a list of boxes Astra can explain.
 
-A form must have a text layer (not a scan) and number its boxes 1, 2, 3 ...
-in order, with choices marked (a), (b), (c):
+A PDF with a text layer is read directly; a scanned PDF or a photo of the form is read with
+OCR (ocr.py, OCRia-nano-1.5). The form numbers its boxes 1, 2, 3 ... in order, with choices
+marked (a), (b), (c):
 
     5. Gender  (a) Male  (b) Female  (c) Other
 
@@ -15,7 +16,11 @@ import io
 import math
 import re
 
-MAX_PDF_BYTES = 5 * 1024 * 1024
+MAX_PDF_BYTES = 10 * 1024 * 1024   # phone photos of a form are often 3-8 MB
+# Pictures of a form that OCR can read, by file signature: (magic bytes, extension, media type)
+IMAGE_TYPES = ((b"\x89PNG", ".png", "image/png"), (b"\xff\xd8\xff", ".jpg", "image/jpeg"),
+               (b"RIFF", ".webp", "image/webp"), (b"II*\x00", ".tiff", "image/tiff"), (b"MM\x00*", ".tiff", "image/tiff"),
+               (b"BM", ".bmp", "image/bmp"))
 MAX_PAGES = 10
 MAX_FIELDS = 100
 
@@ -60,6 +65,7 @@ _KINDS = [(re.compile(p, re.I), k) for p, k in (
 )]
 MULTI_CHOICE = {"services"}
 
+_FORM_LINE = re.compile(r"form\s+(?:no\.?\s*)?([A-Za-z0-9]{1,4})\b\s*[:\-–]?\s*(.*)", re.I)
 _NUM = re.compile(r"(?:^|\s)(\d{1,3})[.)]\s+(?=\S)")
 _OPT = re.compile(r"\(([a-h])\)\s*")
 
@@ -129,7 +135,15 @@ def clean_fields(fields, langs) -> list[dict]:
     return out
 
 
-def extract_text(data: bytes) -> str:
+def image_type(data: bytes) -> tuple[str, str] | None:
+    """(extension, media type) if the bytes are a picture OCR can read."""
+    for magic, ext, mime in IMAGE_TYPES:
+        if data.startswith(magic) and (magic != b"RIFF" or data[8:12] == b"WEBP"):
+            return ext, mime
+    return None
+
+
+def extract_text(data: bytes, allow_empty: bool = False) -> str:
     from pypdf import PdfReader
 
     if not data.startswith(b"%PDF"):
@@ -145,9 +159,43 @@ def extract_text(data: bytes) -> str:
         raise
     except Exception as e:
         raise FormError("This PDF could not be read") from e
-    if not text.strip():
+    if not text.strip() and not allow_empty:
         raise FormError("This PDF has no readable text (it looks like a scan). Upload the original PDF.")
     return text
+
+
+def tidy_ocr(text: str) -> str:
+    """OCR spacing quirks -> the layout parse_text() expects: '1 . Name' / '1.Name' -> '1. Name', '( a )' -> '(a)'."""
+    text = re.sub(r"(?m)(^|\s)(\d{1,3})\s+([.)])(?=\s|[^\d\s])", r"\1\2\3", text)
+    text = re.sub(r"(?m)(^|\s)(\d{1,3})([.)])(?=[^\d\s.,)])", r"\1\2\3 ", text)
+    text = re.sub(r"\(\s*([a-hA-H])\s*\)", lambda m: f"({m.group(1).lower()}) ", text)
+    return text
+
+
+def read_upload(data: bytes) -> dict:
+    """{'code', 'title', 'fields', 'mime', 'ocr'} from an uploaded PDF, scanned PDF or photo of a form."""
+    from . import ocr
+
+    img = image_type(data)
+    if img:
+        ext, mime = img
+        try:
+            text = ocr.read_text(data, ext)
+        except ocr.OCRUnavailable as e:
+            raise FormError(str(e)) from e
+        if not text.strip():
+            raise FormError("No text could be read from this picture. Try a clearer photo: flat, well lit, all four edges in view.")
+        return {**parse_text(tidy_ocr(text)), "mime": mime, "ocr": True}
+    text = extract_text(data, allow_empty=True)
+    if text.strip():
+        return {**parse_text(text), "mime": "application/pdf", "ocr": False}
+    try:   # a scanned PDF: pictures of pages, no text layer
+        text = ocr.read_text(data, ".pdf")
+    except ocr.OCRUnavailable as e:
+        raise FormError(f"This PDF is a scan (it has no text). {e}") from e
+    if not text.strip():
+        raise FormError("No text could be read from this scanned PDF. Try a clearer scan or the original PDF.")
+    return {**parse_text(tidy_ocr(text)), "mime": "application/pdf", "ocr": True}
 
 
 def _is_heading(line: str) -> bool:
@@ -160,13 +208,15 @@ def parse_text(text: str) -> dict:
     """{'code', 'title', 'fields'} from the text of a numbered form."""
     lines = [re.sub(r"\s+", " ", ln).strip() for ln in text.splitlines()]
     lines = [ln for ln in lines if ln]
-    title = lines[0] if lines else "Form"
-    m = re.match(r"form\s+([A-Za-z0-9]{1,4})\b\s*[:\-–]?\s*(.*)", title, re.I)
+    # The title line: "FORM A: Account Opening". A scan often has the bank's name or logo text above it.
+    at = next((i for i, ln in enumerate(lines[:5]) if _FORM_LINE.match(ln)), 0)
+    title = lines[at] if lines else "Form"
+    m = _FORM_LINE.match(title)
     code, name = (m.group(1).upper(), m.group(2).strip()) if m else ("", title)
 
     fields: list[dict] = []
     section = ""
-    for ln in lines[1:]:
+    for ln in lines[at + 1:]:
         # Accept a number only if it is the next one expected, so "2. " inside other text is not a box.
         marks, want = [], len(fields) + 1
         for mt in _NUM.finditer(ln):
@@ -203,6 +253,7 @@ def _add_options(field: dict, text: str) -> None:
 
 
 def parse_pdf(data: bytes) -> dict:
+    """A PDF with a text layer (no OCR)."""
     return parse_text(extract_text(data))
 
 

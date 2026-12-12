@@ -21,20 +21,27 @@
   </header>
   <main id="listView">
     <div class="toolbar"><div><h1>Forms</h1>
-    <p class="lede" style="margin:0">Design a form here, or upload a blank PDF and mark its boxes. A customer holding the form can call and say a box number, and Astra explains in their language what to write there. Saving a form with the same code (Form A…) replaces the old one.</p></div>
+    <p class="lede" style="margin:0">Design a form here, or upload a blank form: a PDF, a scanned PDF or a photo (scans and photos are read with OCR). Every form gets its own number. A customer holding the form calls, says the form's number or name, then a box number, and Astra explains in their language what to write there. Use <strong>Replace</strong> to upload a new version of a form: it keeps its number.</p></div>
     <span class="spacer"></span><button class="btn primary" id="designBtn" hidden>+ Design a form</button></div>
     <div id="msg"></div>
     <section class="card">
       <div class="toolbar">
         <h2 style="margin:0">Try it: a customer calls in</h2><span class="spacer"></span>
-        <label class="btn" for="pdf" id="uploadLabel" hidden>Upload PDF</label>
-        <input type="file" id="pdf" accept="application/pdf,.pdf" multiple hidden>
+        <label class="btn" for="pdf" id="uploadLabel" hidden>Upload forms</label>
+        <input type="file" id="pdf" accept="application/pdf,.pdf,image/png,image/jpeg,image/webp,image/tiff,image/bmp,.png,.jpg,.jpeg,.webp,.tif,.tiff,.bmp" multiple hidden>
+        <input type="file" id="replaceFile" accept="application/pdf,.pdf,image/png,image/jpeg,image/webp,image/tiff,image/bmp,.png,.jpg,.jpeg,.webp,.tif,.tiff,.bmp" hidden>
       </div>
       <form class="inline-form" id="callForm" hidden>
         <select id="who" aria-label="Who is calling"><option value="">Walk-in caller (not in the customer list)</option></select>
         <button class="btn primary" id="go">Customer calls in</button>
       </form>
     </section>
+    <div class="toolbar forms-bar">
+      <input class="input" id="formSearch" type="search" placeholder="Search by number or name" aria-label="Search forms" style="flex:1;max-width:360px">
+      <span class="sub" id="formCount"></span>
+      <span class="spacer"></span>
+      <span class="sub" id="ocrState"></span>
+    </div>
     <div id="forms"><p class="sub">Loading...</p></div>
   </main>
   <main id="editView" class="wide" hidden>
