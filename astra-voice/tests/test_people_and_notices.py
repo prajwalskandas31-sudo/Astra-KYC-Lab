@@ -86,7 +86,8 @@ def test_org_admins_send_notifications_to_their_own_people_only():
     assert all(s["org_id"] == org_a for s in sent)
 
     for bad in ({"title": "x", "level": "info"}, {"title": "Fine", "level": "loud"},
-                {"title": "Fine", "link": "https://evil.example/"}, {"title": "Fine", "roles": ["king"]}):
+                {"title": "Fine", "link": "https://evil.example/"}, {"title": "Fine", "link": "//evil.example/x"},
+                {"title": "Fine", "link": "/\\evil.example"}, {"title": "Fine", "roles": ["king"]}):
         assert a_admin.post("/api/notifications", json=bad).status_code in (400, 422), bad
 
 
@@ -180,3 +181,33 @@ def test_the_new_pages_are_served_and_every_staff_page_gets_the_shared_shell():
         assert group in common
     shell = (WEB / "js" / "shell.js").read_text(encoding="utf-8")
     assert all(k in shell for k in ("Skip tour", "Previous", "Next", "bellBtn", "How this works", "About Astra Voice"))
+
+
+def test_a_moved_persons_history_stays_with_the_organisation_they_acted_for():
+    boss = admin()
+    org_a, org_b = new_org(), new_org()
+    a_admin, _, _ = invite_and_join(boss, "org_admin", org_a)
+    b_admin, _, _ = invite_and_join(boss, "org_admin", org_b)
+    mover, mover_name, _ = invite_and_join(boss, "agent", org_a)
+    assert mover.put("/api/me/profile", json={"title": "Done in A"}).status_code == 200
+    mover_id = next(u["id"] for u in a_admin.get("/api/users").json() if u["username"] == mover_name)
+    assert boss.patch(f"/api/users/{mover_id}", json={"org_id": org_b}).status_code == 200
+    seen_by_b = b_admin.get(f"/api/admin/events?user={mover_name}&days=1").json()
+    assert not any(e["action"] == "profile.edited" for e in seen_by_b)       # done while in A: B never sees it
+    assert any(e["action"] == "profile.edited" for e in a_admin.get(f"/api/admin/events?user={mover_name}&days=1").json())
+
+
+def test_a_removed_accounts_username_is_never_given_to_someone_else():
+    boss = admin()
+    org = new_org()
+    _, name, _ = invite_and_join(boss, "agent", org)
+    uid = next(u["id"] for u in boss.get("/api/users").json() if u["username"] == name)
+    assert boss.delete(f"/api/users/{uid}").status_code == 200
+    r = boss.post("/api/invites", json={"role": "agent", "org_id": org})
+    token = r.json()["path"].split("#", 1)[1]
+    from fastapi.testclient import TestClient
+    from server import main
+    from tests.test_access import H, pw
+    c = TestClient(main.app)
+    taken = c.post("/api/invites/accept", json={"token": token, "username": name.upper(), "password": pw()}, headers=H)
+    assert taken.status_code == 409 and "removed account" in taken.json()["detail"]

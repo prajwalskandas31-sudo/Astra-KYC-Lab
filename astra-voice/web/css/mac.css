@@ -193,7 +193,7 @@ html.immersive .desk-hero h1 { font-size: clamp(30px, 3.8vw, 44px); }
 
 .ring-wrap { position: relative; display: grid; place-items: center; flex: 1; }
 .ring { width: 124px; height: 124px; transform: rotate(-90deg); }
-.ring-bg { fill: none; stroke: rgba(255,255,255,.07); stroke-width: 10; }
+.ring-bg { fill: none; stroke: rgba(34, 211, 238, .22); stroke-width: 10; }
 .ring-fg { fill: none; stroke: url(#ringGrad); stroke-width: 10; stroke-linecap: round; transition: stroke-dashoffset 1.2s cubic-bezier(.2, .8, .2, 1); }
 .ring-n { position: absolute; display: grid; justify-items: center; }
 .ring-n span { font: 650 28px var(--sys); color: #f5f5f8; font-variant-numeric: tabular-nums; }

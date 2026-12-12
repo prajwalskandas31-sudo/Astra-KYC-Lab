@@ -25,7 +25,7 @@ from fastapi.responses import JSONResponse, PlainTextResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from sqlalchemy import case, func, or_
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm import Session
 
 from . import (anchors, audit, dialogue, form_agent, forms, hours, jobs, llm, locality, metrics, nlu, providers, recordings, review, security, settings,
@@ -250,14 +250,22 @@ async def audit_trail(request: Request, call_next):
 
 def _audit_write(cookie: str, method: str, path: str, status: int, ip: str, ms: int) -> None:
     body = security.read_session(cookie) or {}
-    try:
-        with SessionLocal() as db:
-            u = db.get(User, body.get("u")) if body.get("u") else None
-            log_event(db, u.username if u else "anonymous", f"http.{method.lower()}", path[:200],
-                      f"{status} · {ms} ms · {ip}")
-            db.commit()
-    except Exception:   # the audit log must never break the request it describes
-        log.exception("Could not write the audit line for %s %s", method, path)
+    for attempt in range(4):   # a busy database (many calls at once) is retried, so no action goes unrecorded
+        try:
+            with SessionLocal() as db:
+                u = db.get(User, body.get("u")) if body.get("u") else None
+                log_event(db, u.username if u else "anonymous", f"http.{method.lower()}", path[:200],
+                          f"{status} · {ms} ms · {ip}")
+                db.commit()
+            return
+        except OperationalError:
+            if attempt == 3:
+                log.exception("Could not write the audit line for %s %s", method, path)
+            else:
+                time.sleep(0.25 * (attempt + 1))
+        except Exception:   # the audit log must never break the request it describes
+            log.exception("Could not write the audit line for %s %s", method, path)
+            return
 
 
 @app.middleware("http")
@@ -605,6 +613,9 @@ def _username_ok(db: Session, username: str) -> None:
         raise HTTPException(400, "This username is reserved. Choose another.")
     if db.query(User).filter(func.lower(User.username) == username.lower()).first():
         raise HTTPException(409, "username already exists (names differing only in capital letters count as the same)")
+    if db.query(StaffEvent.id).filter(StaffEvent.action == "user.deleted", func.lower(StaffEvent.target) == username.lower()).first():
+        # the audit log still has this name's history: never give it to someone else
+        raise HTTPException(409, "This username belonged to a removed account. Choose another.")
 
 
 @app.get("/api/users")
@@ -2134,8 +2145,7 @@ def staff_events_csv(q: str = "", user: str = "", action: str = "", days: int = 
 def _org_events(db: Session, staff: Staff):
     q = db.query(StaffEvent)
     if staff.org_id:   # an organisation sees what its own people did
-        q = q.filter(StaffEvent.username.in_(db.query(User.username).filter(User.org_id == staff.org_id)),
-                     func.lower(StaffEvent.username).notin_(RESERVED_NAMES))
+        q = q.filter(StaffEvent.org_id == staff.org_id, func.lower(StaffEvent.username).notin_(RESERVED_NAMES))
     return q
 
 
@@ -3747,7 +3757,7 @@ def send_notification(body: NotifyIn, staff: Staff = Depends(require("team")), d
     if bad:
         raise HTTPException(400, f"Unknown role: {', '.join(bad)}")
     link = (body.link or "").strip() or None
-    if link and not re.fullmatch(r"/[A-Za-z0-9._\-/#?=&]*", link):
+    if link and not re.fullmatch(r"/(?![/\\])[A-Za-z0-9._\-/#?=&]*", link):   # not //host: that leaves the app
         raise HTTPException(400, "The link must be a page inside Astra Voice, starting with /")
     if staff.org_id:
         org_id = staff.org_id
