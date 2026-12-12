@@ -22,7 +22,7 @@ from datetime import datetime, time, timedelta, timezone
 import httpx
 from sqlalchemy.orm import Session
 
-from . import telephony
+from . import settings, telephony
 from .db import Call, Callback, Customer, SessionLocal, SmsLog, log_event
 
 log = logging.getLogger("astra.jobs")
@@ -183,14 +183,16 @@ def purge(db: Session, days: int = RETENTION_DAYS, now: datetime | None = None, 
 # ------------------------------------------------------------------ worker loops
 def dial_due_callbacks(start_call) -> int:
     """Place calls for due callbacks. `start_call(db, customer, channel, by)` -> Call."""
-    if not telephony.status()["ready"]:
-        return 0
     n = 0
     now = datetime.now(timezone.utc)
     with SessionLocal() as db:
         due = [c for c in db.query(Callback).filter(Callback.status == "scheduled").all()
                if c.due_at.replace(tzinfo=c.due_at.tzinfo or timezone.utc) <= now]
         for cb in due:
+            # each organisation may use its own phone credentials (Secrets screen); skip those without any
+            settings.set_org(cb.customer.org_id)
+            if not telephony.status()["ready"]:
+                continue
             cb.attempts += 1
             cb.status = "dialing"
             extra = {"flow": cb.flow} if (cb.flow or "kyc") != "kyc" else {}

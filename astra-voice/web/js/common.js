@@ -100,6 +100,8 @@ const ICON = {
   forms: '<path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5M9 13h6M9 17h4"/>',
   review: '<path d="M20.5 12a8.5 8.5 0 0 1-12.4 7.6L3.5 20.5l1-4.4A8.5 8.5 0 1 1 20.5 12z"/><path d="M8.5 12.2l2.4 2.4 4.6-4.8"/>',
   metrics: '<path d="M3.5 20.5h17M6.5 16.5v-4M10.5 16.5V7.5M14.5 16.5v-6M18.5 16.5V4.5"/>',
+  testcall: '<path d="M5 4h3.5l1.8 4.4-2.3 1.4a11 11 0 0 0 5.2 5.2l1.4-2.3L19 14.5V18a2 2 0 0 1-2 2A15 15 0 0 1 3 6a2 2 0 0 1 2-2z"/><path d="M15 3.5a5.5 5.5 0 0 1 5.5 5.5"/>',
+  secrets: '<rect x="4.5" y="10.5" width="15" height="10" rx="2.2"/><path d="M8 10.5V7.5a4 4 0 0 1 8 0v3"/><circle cx="12" cy="15.5" r="1.4"/>',
   admin: '<path d="M4 6.5h9M17 6.5h3M4 12h3M11 12h9M4 17.5h11M19 17.5h1"/><circle cx="15" cy="6.5" r="2"/><circle cx="9" cy="12" r="2"/><circle cx="17" cy="17.5" r="2"/>',
 };
 const NAV = [
@@ -109,6 +111,8 @@ const NAV = [
   ["/forms.html", "Forms", "forms", "forms"],
   ["/review.html", "Review queue", "review", "review"],
   ["/metrics.html", "Metrics", "metrics", "metrics"],
+  ["/test-call.html", "Test call", "test_call", "testcall"],
+  ["/secrets.html", "Secrets", "secrets", "secrets"],
   ["/admin.html", "Admin", "", "admin"],   // everyone: it holds your profile; team, orgs etc. by permission
 ];
 const LOGO = `<span class="logo-mark" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 32 32"><defs><linearGradient id="lmG" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#e9e6ff"/><stop offset="1" stop-color="#9d95ff"/></linearGradient></defs><path d="M7 19v-6M12.5 24V8M18 21V11M23.5 17.5v-3" stroke="url(#lmG)" stroke-width="2.6" stroke-linecap="round" fill="none"/></svg></span>`;
@@ -171,6 +175,7 @@ const STILL = matchMedia("(prefers-reduced-motion: reduce)").matches;
 const APP_COLOR = {
   dashboard: ["#2dd4bf"], customers: ["#38bdf8"], workflows: ["#a78bfa"],
   forms: ["#fbbf24"], review: ["#34d399"], metrics: ["#818cf8"], admin: ["#94a3b8"],
+  testcall: ["#f472b6"], secrets: ["#f59e0b"],
 };
 
 // Open a page the way macOS opens an app: the icon grows into the window.

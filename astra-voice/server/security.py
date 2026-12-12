@@ -46,24 +46,24 @@ ROLE_LABEL = {"admin": "Platform admin", "org_admin": "Organisation admin", "rev
               "agent": "Agent", "auditor": "Auditor"}
 ROLE_ABOUT = {
     "admin": "Everything, across all organisations: organisations, forms, retention, every team.",
-    "org_admin": "Runs the organisation: customers, calls, workflows, review queue, metrics, its team and invites.",
+    "org_admin": "Runs the organisation: customers, calls, workflows, review queue, metrics, its team, invites and secrets.",
     "reviewer": "Approves or rejects corrections customers asked for; reads records and metrics.",
-    "agent": "Starts and runs calls with customers; reads call records.",
+    "agent": "Adds single customers, starts and runs calls with them; reads call records.",
     "auditor": "Read-only: call records, metrics and the audit trail.",
 }
 _ORG_RUN = {"customers", "calls", "records", "review", "metrics", "audit", "workflows", "workflows_edit",
-            "upload", "erase", "forms", "team"}
+            "upload", "erase", "forms", "team", "customer_add", "secrets", "test_call"}
 PERMS = {
     "admin": _ORG_RUN | {"users", "admin", "orgs"},
     "org_admin": set(_ORG_RUN),
-    "reviewer": {"customers", "records", "review", "metrics", "audit", "workflows", "forms"},
-    "agent": {"customers", "calls", "records", "workflows", "forms"},
+    "reviewer": {"customers", "records", "review", "metrics", "audit", "workflows", "forms", "test_call"},
+    "agent": {"customers", "customer_add", "calls", "records", "workflows", "forms", "test_call"},
     "auditor": {"records", "metrics", "audit"},
 }
 # Features an organisation can have switched on, and the permissions each one carries.
 FEATURES = {
-    "customers": ("Customers", {"customers", "upload", "erase"}),
-    "calls": ("Calls", {"calls"}),
+    "customers": ("Customers", {"customers", "upload", "erase", "customer_add"}),
+    "calls": ("Calls", {"calls", "test_call"}),
     "workflows": ("Workflows", {"workflows", "workflows_edit"}),
     "forms": ("Forms", {"forms"}),
     "review": ("Review queue", {"review"}),

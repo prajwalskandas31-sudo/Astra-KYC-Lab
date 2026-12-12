@@ -18,6 +18,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import urlencode
 
+import httpx
 from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Request, Response, UploadFile
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, PlainTextResponse, RedirectResponse
@@ -27,11 +28,12 @@ from sqlalchemy import case, func
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from . import (anchors, audit, dialogue, form_agent, forms, jobs, llm, locality, metrics, nlu, providers, review, security, sms,
-               sso, telephony, workflows)
+from . import (anchors, audit, dialogue, form_agent, forms, jobs, llm, locality, metrics, nlu, providers, review, security, settings,
+               sms, sso, telephony, workflows)
 from .db import _id as _new_id
-from .db import (GUEST_ID, Call, Callback, Customer, Form as FormDoc, Invite, Organization, SessionLocal, guest, SmsLog,
-                 StaffEvent, StaffIdentity, Turn, User, RevokedSession, Workflow, WorkflowCard, init_db, log_event, reset)
+from .db import (GUEST_ID, Call, Callback, Customer, Form as FormDoc, Invite, Organization, OrgSecret, SessionLocal, guest,
+                 SmsLog, StaffEvent, StaffIdentity, TestCall, Turn, User, RevokedSession, Workflow, WorkflowCard, init_db,
+                 log_event, reset)
 from .prompts import LANG_NAMES, LANGS, REVIEW, SPEECH_LOCALES, join, line, review_sheet
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -45,8 +47,21 @@ BUSINESS = {
     "otp": os.getenv("SMS_CALL_CODE", "on").lower() not in ("off", "0", "false", "no"),
     "helper_check": os.getenv("HELPER_CHECK", "on").lower() not in ("off", "0", "false", "no"),
 }
-# Optional conversation model (ASTRA_LLM=claude): free, human replies to off-script talk. None = offline only.
-BRAIN = llm.from_env(BUSINESS_NAME)
+# Optional conversation model: human replies to off-script talk. Chosen per organisation on the Secrets screen
+# (falls back to the platform's choice, then .env). None = offline answers only.
+def _brain():
+    return llm.current(BUSINESS_NAME)
+
+
+def _cust_org(cust: Customer) -> str | None:
+    return None if cust.id == GUEST_ID else cust.org_id
+
+
+def _tel_org(call: Call) -> str | None:
+    """Whose phone credentials carried this call: the customer's organisation for outbound calls, the platform's for
+    inbound ones. Webhook signatures and recordings are checked with those credentials."""
+    st = call.state
+    return st["tel_org"] if "tel_org" in st else _cust_org(call.customer)
 DEMO_MODE = (os.getenv("DEMO_MODE") or "true").strip().lower() in ("1", "true", "yes", "on")
 # DEMO-ONLY login, used only when DEMO_MODE is on and no ADMIN_PASSWORD is configured. Shown on the login screen.
 DEMO_USER, DEMO_PASSWORD = "demo", "astra-demo"
@@ -950,6 +965,7 @@ def config(request: Request):
               "demo_login": {"username": DEMO_USER, "password": DEMO_PASSWORD} if demo_login_active() else None}
     if not _signed_in(request):   # the login page needs only this; providers and settings are for staff
         return public
+    settings.set_org(_session_org(request))   # providers as this person's organisation has them set up
     return {
         "business_name": BUSINESS_NAME,
         "demo_mode": DEMO_MODE,
@@ -958,7 +974,7 @@ def config(request: Request):
         "sms": sms.status(),
         "telephony": telephony.status(),
         "conversation_model": {**{k: v for k, v in llm.status().items() if k != "warnings"},
-                               "usage": BRAIN.usage() if hasattr(BRAIN, "usage") else None},
+                               "usage": (lambda b: b.usage() if hasattr(b, "usage") else None)(_brain())},
         "retention_days": jobs.RETENTION_DAYS,
         "languages": [{"code": c, "name": LANG_NAMES[c], "locale": SPEECH_LOCALES[c], "review": REVIEW[c]} for c in LANGS],
     }
@@ -971,6 +987,13 @@ def _signed_in(request: Request) -> bool:
     with SessionLocal() as db:
         u = db.get(User, body.get("u"))
         return bool(u and u.active and u.session_version == body.get("v") and not db.get(RevokedSession, body.get("n") or ""))
+
+
+def _session_org(request: Request) -> str | None:
+    body = security.read_session(request.cookies.get(COOKIE, "")) or {}
+    with SessionLocal() as db:
+        u = db.get(User, body.get("u"))
+        return u.org_id if u else None
 
 
 @app.get("/api/system/warnings")
@@ -1157,7 +1180,7 @@ class CustomerIn(BaseModel):
 
 
 @app.post("/api/customers")
-def add_customer(body: CustomerIn, staff: Staff = Depends(require("upload")), db: Session = Depends(get_db)):
+def add_customer(body: CustomerIn, staff: Staff = Depends(require("customer_add")), db: Session = Depends(get_db)):
     """Add one customer by hand: the same checks as a CSV row (Indian mobile, no repeats, PAN last 4 only)."""
     known = {h for (h,) in db.query(Customer.phone_hash).filter(Customer.id != GUEST_ID,
                                                                    _org_eq(Customer.org_id, staff.org_id))}
@@ -1404,6 +1427,7 @@ def _call_forms(db: Session, state: dict) -> list[dict]:
 
 def _start(db: Session, cust: Customer, channel: str, by: str, language: str | None = None,
            flow: str = "kyc") -> tuple[Call, dict]:
+    settings.set_org(_cust_org(cust))
     info = cust.as_engine_dict()
     want = language if (language in LANGS or language == AUTO) else cust.language
     if want == AUTO:   # "Auto (by location)": the language of the customer's area
@@ -1430,6 +1454,8 @@ def _start(db: Session, cust: Customer, channel: str, by: str, language: str | N
         state, utt = form_agent.start(info, BUSINESS, _call_forms(db, {}), ask_lang=by == "inbound")
     else:
         state, utt = dialogue.start(info, BUSINESS)
+    if channel != "browser":
+        state["tel_org"] = None if by == "inbound" else _cust_org(cust)
     call.state = state
     db.add(call)
     _add_turn(call, "agent", utt["text"], utt["en"], state["lang"], state["step"], kind="form" if call.flow == "form" else "kyc")
@@ -1539,6 +1565,7 @@ def start_call(body: StartCall, staff: Staff = Depends(require("calls")), db: Se
 
 def _process_turn(db: Session, call: Call, text: str, confidence: float | None, silence: bool,
                   interrupted_at: int | None = None) -> tuple[dict, str]:
+    settings.set_org(_cust_org(call.customer))
     state = call.state
     if state.get("ended"):
         raise HTTPException(409, "Call has already ended")
@@ -1547,7 +1574,7 @@ def _process_turn(db: Session, call: Call, text: str, confidence: float | None, 
     if call.flow == "form":
         heard, private = form_agent.safe_transcript(raw, state) if raw and not silence else ("(silence)", False)
         state, utt, note = form_agent.handle(state, _engine_customer(call), BUSINESS, _call_forms(db, state), raw,
-                                             confidence, silence, interrupted_at, BRAIN)
+                                             confidence, silence, interrupted_at, _brain())
         if private:
             state.setdefault("redactions", []).append("private")
         _add_turn(call, "customer", heard, note, lang_before, step_before, confidence, kind=state["turn_kind"])
@@ -1564,7 +1591,7 @@ def _process_turn(db: Session, call: Call, text: str, confidence: float | None, 
     else:
         state, utt, note = dialogue.handle(state, call.customer.as_engine_dict(), BUSINESS, raw, confidence, silence,
                                            otp_sender=_otp_sender(db, call), interrupted_at=interrupted_at,
-                                           model=BRAIN)
+                                           model=_brain())
     if silence or not raw:
         heard = "(silence)"
     elif step_before == "otp":
@@ -1721,7 +1748,9 @@ def _record(db: Session, call: Call) -> dict:
 
 @app.get("/api/calls/{call_id}")
 def get_call(call_id: str, staff: Staff = Depends(require("records")), db: Session = Depends(get_db)):
-    return _record(db, _get_call(db, call_id, staff))
+    call = _get_call(db, call_id, staff)
+    rec = call.state.get("recording") or {}
+    return {**_record(db, call), "recording": {"seconds": rec.get("seconds")} if rec.get("sid") else None}
 
 
 @app.get("/api/calls/{call_id}/download")
@@ -1998,7 +2027,7 @@ def _customer_by_phone(db: Session, caller: str) -> Customer | None:
 @app.post("/api/telephony/{kind}/answer")
 async def tel_answer(kind: str, request: Request, call_id: str, t: str = "", db: Session = Depends(get_db)):
     form = await _form(request)
-    _check_webhook(kind, call_id, t, request, form)
+    _check_webhook(kind, call_id, t, request, form, db)
     call = _get_call(db, call_id)
     first = call.turns[0]
     return Response(telephony.response_xml(kind, first.text, call.state["lang"], call.id, False),
@@ -2038,7 +2067,7 @@ def _lang_hints(state: dict) -> str | None:
 @app.post("/api/telephony/{kind}/turn")
 async def tel_turn(kind: str, request: Request, call_id: str, t: str = "", db: Session = Depends(get_db)):
     form = await _form(request)
-    _check_webhook(kind, call_id, t, request, form)
+    _check_webhook(kind, call_id, t, request, form, db)
     text, conf = telephony.parse_speech(kind, form)
 
     def turn() -> str:
@@ -2059,7 +2088,7 @@ async def tel_turn(kind: str, request: Request, call_id: str, t: str = "", db: S
 @app.post("/api/telephony/{kind}/status")
 async def tel_status(kind: str, request: Request, call_id: str, t: str = "", db: Session = Depends(get_db)):
     form = await _form(request)
-    _check_webhook(kind, call_id, t, request, form)
+    _check_webhook(kind, call_id, t, request, form, db)
     reason = str(form.get("CallStatus") or form.get("HangupCause") or form.get("Status") or "hangup")[:40]
 
     def end() -> None:
@@ -2070,12 +2099,14 @@ async def tel_status(kind: str, request: Request, call_id: str, t: str = "", db:
     return {"ok": True}
 
 
-def _check_webhook(kind: str, call_id: str, token: str, request: Request, form: dict) -> None:
+def _check_webhook(kind: str, call_id: str, token: str, request: Request, form: dict, db: Session | None = None) -> None:
     if kind not in ("twilio", "plivo", "exotel"):
         raise HTTPException(404, "Unknown provider")
     if not telephony.check_token(call_id, token):
         raise HTTPException(403, "Bad webhook token")
-    if kind == "twilio" and os.getenv("TWILIO_AUTH_TOKEN"):
+    call = db.get(Call, call_id) if db is not None else None
+    settings.set_org(_tel_org(call) if call else None)
+    if kind == "twilio" and settings.get("TWILIO_AUTH_TOKEN"):
         url = f"{telephony.base_url()}{request.url.path}?{request.url.query}"
         if not telephony.twilio_signature_ok(url, form, request.headers.get("x-twilio-signature", "")):
             raise HTTPException(403, "Bad Twilio signature")
@@ -2522,6 +2553,269 @@ def dashboard(staff: Staff = Depends(require("records")), db: Session = Depends(
                     "workflow": (c.state.get("wf") or {}).get("name"), "channel": c.channel,
                     "started_at": _iso(c.started_at), "lang": c.state.get("lang")} for c in recent],
     }
+
+
+# ------------------------------------------------------------------ secrets (platform admin: any scope; org admin: own org)
+class SecretsIn(BaseModel):
+    org_id: str | None = None
+    values: dict[str, str | None] = Field(default_factory=dict)
+
+
+class SecretsTestIn(BaseModel):
+    org_id: str | None = None
+    what: str = "llm"   # llm | phone
+
+
+def _secret_scope(staff: Staff, org_id: str | None, db: Session) -> str | None:
+    """The organisation whose secrets this request is about (None = platform defaults, platform admins only)."""
+    if staff.org_id:
+        if org_id and org_id != staff.org_id:
+            raise HTTPException(403, "You can only manage your own organisation's secrets")
+        return staff.org_id
+    if org_id:
+        if not db.get(Organization, org_id):
+            raise HTTPException(404, "Organisation not found")
+        return org_id
+    return None
+
+
+def _secrets_out(db: Session, scope: str | None) -> dict:
+    groups = []
+    for gkey, glabel in settings.GROUPS.items():
+        fields = []
+        for name, (label, group, secret, help_, choices) in settings.FIELDS.items():
+            if group != gkey:
+                continue
+            own = db.query(OrgSecret).filter(OrgSecret.name == name, _org_eq(OrgSecret.org_id, scope)).first()
+            value, where = settings.source(name, scope)
+            if scope is not None and where != "org":
+                # an organisation sees only that a value is inherited, never the platform's own settings
+                shown, where = "", ("inherited" if value else None)
+            else:
+                # secrets never leave the server: only their last 4 characters
+                shown = settings.masked(value) if secret else (value or "")
+            fields.append({
+                "name": name, "label": label, "secret": secret, "help": help_, "choices": list(choices),
+                "set": bool(value), "source": where, "own": bool(own),
+                "value": shown,
+                "updated_by": own.updated_by if own else None, "updated_at": _iso(own.updated_at) if own else None,
+            })
+        groups.append({"key": gkey, "label": glabel, "fields": fields})
+    return {"org_id": scope, "groups": groups}
+
+
+@app.get("/api/secrets")
+def get_secrets(org_id: str | None = None, staff: Staff = Depends(require("secrets")), db: Session = Depends(get_db)):
+    scope = _secret_scope(staff, org_id, db)
+    out = _secrets_out(db, scope)
+    out["scopes"] = ([{"id": None, "name": "Platform defaults (every organisation)"}]
+                     + [{"id": o.id, "name": o.name} for o in db.query(Organization).order_by(Organization.name)]
+                     if not staff.org_id else [{"id": staff.org_id, "name": staff.org_name}])
+    return out
+
+
+@app.put("/api/secrets")
+def put_secrets(body: SecretsIn, staff: Staff = Depends(require("secrets")), db: Session = Depends(get_db)):
+    scope = _secret_scope(staff, body.org_id, db)
+    changed = []
+    for name, value in body.values.items():
+        if name not in settings.FIELDS:
+            raise HTTPException(400, f"Unknown setting {name}")
+        value = (value or "").strip()
+        choices = settings.FIELDS[name][4]
+        if value and choices and value.lower() not in choices:
+            raise HTTPException(400, f"{settings.FIELDS[name][0]} must be one of {', '.join(choices)}")
+        if len(value) > 4000 or _CONTROL.search(value):
+            raise HTTPException(400, f"{settings.FIELDS[name][0]}: value is too long or has control characters")
+        # endpoints set by an organisation must be public https hosts; the Exotel host must be Exotel's for anyone
+        if value and (scope is not None or name == "EXOTEL_SUBDOMAIN") and (bad := settings.endpoint_problem(name, value)):
+            raise HTTPException(400, f"{settings.FIELDS[name][0]} {bad}")
+        row = db.query(OrgSecret).filter(OrgSecret.name == name, _org_eq(OrgSecret.org_id, scope)).first()
+        if not value:
+            if row:
+                db.delete(row)
+                changed.append(f"{name} cleared")
+            continue
+        value = value.lower() if choices else value
+        if row:
+            row.value, row.updated_by, row.updated_at = value, staff.username, datetime.now(timezone.utc)
+        else:
+            db.add(OrgSecret(org_id=scope, name=name, value=value, updated_by=staff.username))
+        changed.append(name)
+    if changed:
+        # names only: the audit trail never holds a secret
+        log_event(db, staff.username, "secrets.changed", scope or "platform", ", ".join(changed)[:500])
+    db.commit()
+    settings.invalidate()
+    return _secrets_out(db, scope)
+
+
+_LLM_BUNDLE_KEY = {"local": "LOCAL_LLM_URL", "gemini": "GEMINI_API_KEY", "claude": "ANTHROPIC_API_KEY", "openai": "OPENAI_API_KEY"}
+
+
+@app.post("/api/secrets/test")
+def test_secrets(body: SecretsTestIn, staff: Staff = Depends(require("secrets")), db: Session = Depends(get_db)):
+    scope = _secret_scope(staff, body.org_id, db)
+    settings.set_org(scope)
+    out = _run_secrets_test(body.what)
+    if scope is not None:
+        key = "TWILIO_ACCOUNT_SID" if body.what == "phone" else _LLM_BUNDLE_KEY.get(llm.status().get("provider"), "ASTRA_LLM")
+        if not settings.bundle_owner(key, scope):
+            # an organisation using the platform's setup learns only whether it works, not the platform's details
+            return {"ok": out["ok"], "detail": "Works, using the platform's setup." if out["ok"] else
+                    "Not working with the platform's setup. Add your own keys here, or ask the platform admin."}
+    return out
+
+
+def _run_secrets_test(what: str) -> dict:
+    body = SecretsTestIn(what=what)
+    if body.what == "phone":
+        st = telephony.status()
+        if not st["ready"]:
+            return {"ok": False, "detail": "; ".join(st["warnings"]) or "Phone calls are off (provider none)."}
+        if st["provider"] != "twilio":
+            return {"ok": True, "detail": f"{st['provider']} settings are complete (not checked online)."}
+        sid = settings.get("TWILIO_ACCOUNT_SID")
+        try:
+            r = httpx.get(f"https://api.twilio.com/2010-04-01/Accounts/{sid}.json",
+                          auth=(sid, settings.get("TWILIO_AUTH_TOKEN")), timeout=10)
+        except httpx.HTTPError as e:
+            return {"ok": False, "detail": f"Could not reach Twilio ({type(e).__name__})"}
+        if r.status_code != 200:
+            return {"ok": False, "detail": f"Twilio refused these credentials (HTTP {r.status_code})"}
+        acct = r.json()
+        return {"ok": True, "detail": f"Twilio account '{acct.get('friendly_name')}' ({acct.get('type')}, {acct.get('status')}). "
+                                      f"Recording: {'on' if telephony.record_calls() else 'off'}."}
+    st = llm.status()
+    if not st["active"]:
+        return {"ok": False, "detail": "; ".join(st["warnings"]) or "The conversation model is off (offline answers only)."}
+    brain = llm.current(BUSINESS_NAME)
+    if brain is None:
+        return {"ok": False, "detail": "The model could not be set up; see the server log."}
+    t0 = time.monotonic()
+    reply = brain.converse({"lang": "en", "mode": "side", "step": "dob", "pending_question": "What is your date of birth?",
+                            "history": [], "said": "Wait, who is calling? Is this a real bank call?", "mood": "worried",
+                            "now": datetime.now(jobs.IST).strftime("%H:%M")})
+    ms = round((time.monotonic() - t0) * 1000)
+    if not reply:
+        return {"ok": False, "detail": f"{st['provider']} ({st['model']}) gave no usable answer in {ms} ms. Check the key, URL and model."}
+    return {"ok": True, "detail": f"{st['provider']} ({st['model']}) answered in {ms} ms: \u201c{reply.get('reply_en') or reply.get('reply')}\u201d"}
+
+
+# ------------------------------------------------------------------ test calls (a staff member calls their own phone)
+TEST_CALLS_PER_DAY = int(os.getenv("TEST_CALLS_PER_DAY") or "2")
+TEST_CALLS_PER_ORG_DAY = int(os.getenv("TEST_CALLS_PER_ORG_DAY") or "10")   # an organisation's whole team, per day
+TEST_DOB, TEST_PAN = "1990-01-15", "1234"
+
+
+class TestCallIn(BaseModel):
+    phone: str = Field(max_length=40)
+    language: str = Field("en", max_length=10)
+
+
+def _test_calls_today(db: Session, username: str) -> int:
+    since = datetime.now(timezone.utc) - timedelta(days=1)
+    return db.query(TestCall).filter(TestCall.username == username, TestCall.at >= since.replace(tzinfo=None)).count()
+
+
+@app.get("/api/test-calls")
+def list_test_calls(staff: Staff = Depends(require("test_call")), db: Session = Depends(get_db)):
+    settings.set_org(staff.org_id)
+    rows = db.query(TestCall).filter(TestCall.username == staff.username).order_by(TestCall.at.desc()).limit(10).all()
+    out = []
+    for t in rows:
+        call = db.get(Call, t.call_id)
+        if call:
+            out.append({"call_id": call.id, "status": call.status, "started_at": _iso(call.started_at),
+                        "recording": bool(call.state.get("recording")), "lang": call.state.get("lang")})
+    tst = telephony.status()
+    return {"left_today": max(0, TEST_CALLS_PER_DAY - _test_calls_today(db, staff.username)), "per_day": TEST_CALLS_PER_DAY,
+            "phone_ready": tst["ready"] and tst["speech_dialogue"], "provider": tst["provider"],
+            "recording": telephony.record_calls(), "answers": {"date_of_birth": TEST_DOB, "pan_last4": TEST_PAN},
+            "calls": out, "warnings": tst["warnings"]}
+
+
+@app.post("/api/test-calls")
+def start_test_call(body: TestCallIn, staff: Staff = Depends(require("test_call")), db: Session = Depends(get_db)):
+    """Astra calls the staff member's own phone with the KYC script, recorded, so they can hear it and then check the
+    transcript, the answers Astra picked out and the recording. A few per day per person (TEST_CALLS_PER_DAY)."""
+    settings.set_org(staff.org_id)
+    tst = telephony.status()
+    if not (tst["ready"] and tst["speech_dialogue"]):
+        raise HTTPException(400, "Phone calls are not set up. An admin can add Twilio on the Secrets screen.")
+    if _test_calls_today(db, staff.username) >= TEST_CALLS_PER_DAY:
+        raise HTTPException(429, f"You have used your {TEST_CALLS_PER_DAY} test calls for today. Try again tomorrow.")
+    since = (datetime.now(timezone.utc) - timedelta(days=1)).replace(tzinfo=None)
+    team = [u for (u,) in db.query(User.username).filter(_org_eq(User.org_id, staff.org_id))]   # platform staff share one cap
+    if db.query(TestCall).filter(TestCall.username.in_(team), TestCall.at >= since).count() >= TEST_CALLS_PER_ORG_DAY:
+        raise HTTPException(429, f"Your team has used its {TEST_CALLS_PER_ORG_DAY} test calls for today.")
+    phone = security.indian_mobile(body.phone)
+    if not phone:
+        raise HTTPException(400, "Enter a 10-digit Indian mobile number (on a Twilio trial it must be a verified number).")
+    lang = body.language if body.language in LANGS else "en"
+    h = security.phone_index(phone)
+    cust = db.query(Customer).filter(Customer.phone_hash == h, Customer.purpose == "Test call",
+                                     _org_eq(Customer.org_id, staff.org_id)).first()
+    if cust is None:
+        cust = Customer(name=f"Test call ({staff.username})", language=lang, date_of_birth=TEST_DOB, pan_last4=TEST_PAN,
+                        address="Test address, MG Road, Bengaluru, Karnataka", purpose="Test call", status="Test",
+                        org_id=staff.org_id)
+        cust.set_phone(phone)
+        db.add(cust)
+        db.flush()
+    call = new_call(db, cust, tst["provider"], staff.username, lang, "kyc")
+    ok, ref = telephony.place_call(phone, call.id)
+    if not ok:
+        st = call.state
+        st.update(ended=True, status=dialogue.STATUS_NO_ANSWER, step="ended", ended_reason=f"Dial failed: {ref}")
+        call.state = st
+        _finish(db, call)
+        db.commit()
+        raise HTTPException(502, f"Could not place the call: {ref}")
+    call.channel_ref = ref
+    db.add(TestCall(username=staff.username, call_id=call.id))
+    log_event(db, staff.username, "call.test_started", call.id)
+    db.commit()
+    return {"call_id": call.id, "left_today": max(0, TEST_CALLS_PER_DAY - _test_calls_today(db, staff.username)),
+            "answers": {"date_of_birth": TEST_DOB, "pan_last4": TEST_PAN}}
+
+
+# ------------------------------------------------------------------ call recordings (Twilio keeps the audio)
+@app.post("/api/telephony/{kind}/recording")
+async def tel_recording(kind: str, request: Request, call_id: str, t: str = "", db: Session = Depends(get_db)):
+    form = await _form(request)
+    _check_webhook(kind, call_id, t, request, form, db)
+    rec_sid = str(form.get("RecordingSid") or "")
+    if form.get("RecordingStatus", "completed") != "completed" or not re.fullmatch(r"RE[0-9a-f]{32}", rec_sid):
+        return {"ok": True}
+
+    def save() -> None:
+        with _call_lock(call_id):
+            call = _get_call(db, call_id)
+            st = call.state
+            st["recording"] = {"sid": rec_sid, "seconds": int(form.get("RecordingDuration") or 0) or None}
+            call.state = st
+            log_event(db, "telephony", "call.recording_ready", call.id)
+            db.commit()
+    await asyncio.to_thread(save)
+    return {"ok": True}
+
+
+@app.get("/api/calls/{call_id}/recording")
+def call_recording(call_id: str, staff: Staff = Depends(require("records")), db: Session = Depends(get_db)):
+    call = _get_call(db, call_id, staff)
+    rec = call.state.get("recording") or {}
+    if not rec.get("sid"):
+        raise HTTPException(404, "No recording for this call")
+    settings.set_org(_tel_org(call))
+    got = telephony.fetch_recording(rec["sid"])
+    if not got:
+        raise HTTPException(502, "The recording could not be fetched from the phone provider")
+    log_event(db, staff.username, "call.recording_played", call.id)
+    db.commit()
+    audio, mime = got
+    return Response(audio, media_type=mime, headers={"Cache-Control": "private, no-store",
+                                                     "Content-Disposition": f'inline; filename="call-{call.id}.mp3"'})
 
 
 # ------------------------------------------------------------------ web UI

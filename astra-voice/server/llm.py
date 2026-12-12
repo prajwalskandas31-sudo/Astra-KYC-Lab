@@ -144,14 +144,16 @@ def _safe_reply(data: dict) -> bool:
 class ClaudeBrain:
     """Open conversation through the Claude API (Anthropic Python SDK)."""
 
-    def __init__(self, business: str):
+    def __init__(self, business: str, api_key: str | None = None, model: str = MODEL):
         import anthropic
 
         self._anthropic = anthropic
         self.business = business
         # A live call can't wait: one attempt with a short timeout, then the offline answers.
         # (Retries multiply the wait: timeout x (retries + 1) seconds of dead air.)
-        self.client = anthropic.Anthropic(timeout=TIMEOUT, max_retries=0)
+        self.client = anthropic.Anthropic(api_key=api_key, timeout=TIMEOUT, max_retries=0) if api_key \
+            else anthropic.Anthropic(timeout=TIMEOUT, max_retries=0)
+        self.model = model
         self.system = SYSTEM.format(business=business)
 
     def converse(self, ctx: dict) -> dict | None:
@@ -173,7 +175,7 @@ class ClaudeBrain:
         a = self._anthropic
         try:
             response = self.client.beta.messages.create(
-                model=MODEL,
+                model=self.model,
                 max_tokens=2048,
                 betas=["server-side-fallback-2026-07-01"],
                 fallbacks="default",
@@ -474,24 +476,143 @@ class GeminiBrain:
                 for m, b in self.budgets.items()}}
 
 
+class OpenAIBrain:
+    """Same job as ClaudeBrain, through any OpenAI-compatible chat API: your own model behind the LLM
+    monitor's gateway (ASTRA_LLM=local, LOCAL_LLM_URL / LOCAL_LLM_KEY / LOCAL_LLM_MODEL) or OpenAI itself
+    (ASTRA_LLM=openai). Same data rules: only the redacted payload leaves the server, and the reply passes
+    _safe_reply before Astra speaks it. Slow or failing: offline answers for that turn."""
+
+    def __init__(self, business: str, base_url: str, api_key: str, model: str, timeout: float):
+        import httpx
+
+        self._httpx = httpx
+        self.business = business
+        self.system = SYSTEM.format(business=business)
+        self.url = base_url.rstrip("/") + "/chat/completions"
+        self.model = model
+        self.timeout = timeout
+        self.stats = {"calls": 0, "failed": 0, "prompt_tokens": 0, "completion_tokens": 0}
+        self._lock = threading.Lock()
+        self.http = httpx.Client(timeout=timeout, headers={"Authorization": f"Bearer {api_key}"} if api_key else {},
+                                 follow_redirects=False)
+        self.base_url = base_url
+        self.recheck = False
+
+    def converse(self, ctx: dict) -> dict | None:
+        if self.recheck:
+            from . import settings
+            if (bad := settings.endpoint_problem("LOCAL_LLM_URL", self.base_url)):
+                log.warning("Own model URL refused at call time: %s", bad)
+                return self._fail()
+        payload = {
+            "call_language": LANG_NAMES.get(ctx.get("lang"), "English"),
+            "situation": ("in a side conversation; the KYC is paused" if ctx.get("mode") == "side"
+                          else "the customer just answered off-script during the KYC"),
+            "pending_kyc_step": STEP_DESCRIPTIONS.get(ctx.get("step"), ctx.get("step")),
+            "pending_kyc_question_was": ctx.get("pending_question", ""),
+            "recent_turns": ctx.get("history", [])[-6:],
+            "customer_just_said": scrub(ctx.get("said", "")),
+            "mood_guess": ctx.get("mood") or "unknown",
+            "time_in_india_now": ctx.get("now", ""),
+            "reply_field_script": SCRIPTS.get(ctx.get("lang"), "Latin (English)"),
+        }
+        system = self.system
+        if ctx.get("form"):
+            payload, system = _form_payload(ctx), FORM_SYSTEM.format(business=self.business)
+        body = {
+            "model": self.model,
+            "messages": [{"role": "system", "content": system + "\n\nAnswer with one JSON object only."},
+                         {"role": "user", "content": json.dumps(payload, ensure_ascii=False)}],
+            "response_format": {"type": "json_schema",
+                                "json_schema": {"name": "astra_reply", "strict": True, "schema": SCHEMA}},
+            "max_tokens": 600,
+            "temperature": 0.4,
+        }
+        with self._lock:
+            self.stats["calls"] += 1
+        try:
+            r = self.http.post(self.url, json=body)
+        except self._httpx.HTTPError as e:
+            log.warning("Own/OpenAI model unreachable or too slow (%s); offline answers for this turn.", type(e).__name__)
+            return self._fail()
+        if r.status_code != 200:
+            log.warning("Own/OpenAI model error %s: %s", r.status_code, r.text[:300])
+            return self._fail()
+        try:
+            out = r.json()
+            usage = out.get("usage") or {}
+            with self._lock:
+                self.stats["prompt_tokens"] += int(usage.get("prompt_tokens") or 0)
+                self.stats["completion_tokens"] += int(usage.get("completion_tokens") or 0)
+            text = out["choices"][0]["message"]["content"] or ""
+            text = text.strip().removeprefix("```json").removeprefix("```").removesuffix("```").strip()
+            data = json.loads(text)
+        except (ValueError, KeyError, IndexError, TypeError):
+            return self._fail()
+        if not isinstance(data, dict) or data.get("intent") not in INTENTS:
+            return self._fail()
+        data.setdefault("mood", "calm")
+        data.setdefault("asks_to_continue", False)
+        for k in ("reply", "reply_roman", "reply_en"):
+            data[k] = str(data.get(k) or "")
+        if not _safe_reply(data):
+            return self._fail()
+        return data
+
+    def _fail(self) -> None:
+        with self._lock:
+            self.stats["failed"] += 1
+        return None
+
+    def usage(self) -> dict:
+        with self._lock:
+            return {**self.stats, "model": self.model}
+
+
+LOCAL_TIMEOUT = float(os.getenv("ASTRA_LOCAL_LLM_TIMEOUT", "8"))   # a self-hosted model may need a little longer
+
+
+def _setting(name: str, default: str = "") -> str:
+    from . import settings
+    return settings.get(name, default).strip()
+
+
 def _provider() -> str:
-    requested = os.getenv("ASTRA_LLM", "off").strip().lower()
+    requested = _setting("ASTRA_LLM", "off").lower()
     if requested in ("claude", "anthropic", "on"):
         return "claude"
     if requested in ("gemini", "google"):
         return "gemini"
+    if requested in ("local", "own", "ollama", "self"):
+        return "local"
+    if requested == "openai":
+        return "openai"
     return "off"
 
 
 def status() -> dict:
-    requested = os.getenv("ASTRA_LLM", "off").strip().lower()
+    """The conversation model for the current organisation (settings.use_org), from the Secrets screen or .env."""
+    requested = _setting("ASTRA_LLM", "off").lower()
     provider = _provider()
     warnings = []
     if provider == "gemini":
-        ok = bool(os.getenv("GEMINI_API_KEY", "").strip())
+        ok = bool(_setting("GEMINI_API_KEY"))
         if not ok:
             warnings.append("ASTRA_LLM=gemini but GEMINI_API_KEY is empty; Astra uses offline answers only.")
-        return {"requested": requested, "active": ok, "model": GEMINI_MODEL if ok else None, "warnings": warnings}
+        return {"requested": requested, "provider": provider, "active": ok,
+                "model": (_setting("ASTRA_GEMINI_MODEL") or GEMINI_MODEL) if ok else None, "warnings": warnings}
+    if provider == "local":
+        ok = bool(_setting("LOCAL_LLM_URL"))
+        if not ok:
+            warnings.append("ASTRA_LLM=local but LOCAL_LLM_URL is empty; Astra uses offline answers only.")
+        return {"requested": requested, "provider": provider, "active": ok,
+                "model": (_setting("LOCAL_LLM_MODEL") or "default") if ok else None, "warnings": warnings}
+    if provider == "openai":
+        ok = bool(_setting("OPENAI_API_KEY"))
+        if not ok:
+            warnings.append("ASTRA_LLM=openai but OPENAI_API_KEY is empty; Astra uses offline answers only.")
+        return {"requested": requested, "provider": provider, "active": ok,
+                "model": (_setting("OPENAI_MODEL") or "gpt-5-mini") if ok else None, "warnings": warnings}
     on = provider == "claude"
     try:
         import anthropic  # noqa: F401
@@ -500,17 +621,57 @@ def status() -> dict:
         installed = False
     if on and not installed:
         warnings.append("ASTRA_LLM=claude but the 'anthropic' package is not installed; Astra uses offline answers only.")
-    return {"requested": requested, "active": on and installed, "model": MODEL if on and installed else None,
-            "warnings": warnings}
+    model = _setting("ASTRA_LLM_MODEL") or MODEL
+    return {"requested": requested, "provider": provider, "active": on and installed,
+            "model": model if on and installed else None, "warnings": warnings}
 
 
-def from_env(business: str) -> "ClaudeBrain | GeminiBrain | None":
+def _build(business: str):
+    p = _provider()
+    if p == "gemini":
+        brain = GeminiBrain(business, _setting("GEMINI_API_KEY"))
+        model = _setting("ASTRA_GEMINI_MODEL")
+        if model and model not in brain.budgets:
+            brain.model, brain.models = model, [model] + [m for m in brain.models if m != model]
+            brain.budgets[model] = _Budget(GEMINI_RPM, GEMINI_RPD)
+        return brain
+    if p == "local":
+        brain = OpenAIBrain(business, _setting("LOCAL_LLM_URL"), _setting("LOCAL_LLM_KEY"),
+                            _setting("LOCAL_LLM_MODEL") or "default", LOCAL_TIMEOUT)
+        from . import settings
+        if settings.source("LOCAL_LLM_URL", settings.current_org())[1] == "org":
+            brain.recheck = True   # an organisation's endpoint: re-check where it points before every request
+        return brain
+    if p == "openai":
+        return OpenAIBrain(business, "https://api.openai.com/v1", _setting("OPENAI_API_KEY"),
+                           _setting("OPENAI_MODEL") or "gpt-5-mini", TIMEOUT)
+    return ClaudeBrain(business, _setting("ANTHROPIC_API_KEY") or None, _setting("ASTRA_LLM_MODEL") or MODEL)
+
+
+_BRAINS: dict[tuple, object] = {}
+_BRAINS_LOCK = threading.Lock()
+_FINGERPRINT_KEYS = ("ASTRA_LLM", "GEMINI_API_KEY", "ASTRA_GEMINI_MODEL", "ANTHROPIC_API_KEY", "ASTRA_LLM_MODEL",
+                     "LOCAL_LLM_URL", "LOCAL_LLM_KEY", "LOCAL_LLM_MODEL", "OPENAI_API_KEY", "OPENAI_MODEL")
+
+
+def current(business: str):
+    """The conversation model for the current organisation, or None (offline answers).
+    Built once per distinct set of settings, so a change on the Secrets screen applies to the next turn."""
     if not status()["active"]:
         return None
-    try:
-        if _provider() == "gemini":
-            return GeminiBrain(business, os.getenv("GEMINI_API_KEY", "").strip())
-        return ClaudeBrain(business)
-    except Exception as e:  # missing credentials etc. must never stop the server
-        log.error("Conversation model disabled: %s", e)
-        return None
+    key = (business,) + tuple(_setting(k) for k in _FINGERPRINT_KEYS)
+    with _BRAINS_LOCK:
+        brain = _BRAINS.get(key)
+        if brain is None:
+            try:
+                brain = _build(business)
+            except Exception as e:  # missing credentials etc. must never stop a call
+                log.error("Conversation model disabled: %s", e)
+                return None
+            _BRAINS[key] = brain
+        return brain
+
+
+def from_env(business: str):
+    """Platform-level model at startup (kept for callers and tests that use it)."""
+    return current(business)

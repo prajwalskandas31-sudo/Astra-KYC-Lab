@@ -50,3 +50,10 @@ Thumbs.db
 astra-voice/data/
 
 .playwright-mcp/
+
+# LLM Ops console lives in its own repo (astra-llm-ops)
+llm-ops/
+
+# credentials downloaded from provider consoles: never commit
+client_secret_*.json
+*recovery_code*.txt
