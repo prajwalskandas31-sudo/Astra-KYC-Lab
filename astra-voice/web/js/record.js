@@ -82,6 +82,9 @@ function render(r) {
         <div class="sub">${esc(fmtTime(r.started_at))} → ${esc(fmtTime(r.ended_at))} · ${esc(r.channel)} · voice: ${esc(r.voice_provider)} · by ${esc(r.started_by || "—")}</div></div>
     </div>
     ${auditCard(r.audit)}
+    ${r.recording ? `<section class="card" style="margin-bottom:16px"><h2>Call recording</h2>
+      <audio controls preload="none" src="/api/calls/${id}/recording" style="width:100%"></audio>
+      <p class="sub">${r.recording.seconds ? `${r.recording.seconds} seconds · ` : ""}Kept by the phone provider; playing it is logged. Compare it with the transcript and the fields below.</p></section>` : ""}
     ${r.workflow ? `<section class="card" style="margin-bottom:16px"><h2>Workflow: ${esc(r.workflow.name)}</h2>
       <p class="sub" style="margin:0 0 8px">${r.workflow.steps.map(esc).join(" → ") || "—"}</p>
       ${Object.keys(r.workflow.answers || {}).length ? `<dl class="kv">${Object.entries(r.workflow.answers).map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join("")}</dl>` : ""}

@@ -17,6 +17,8 @@ import os
 
 import httpx
 
+from . import settings
+
 log = logging.getLogger("astra.sms")
 
 TEMPLATE = os.getenv(
@@ -27,7 +29,7 @@ TEMPLATE = os.getenv(
 
 
 def provider() -> str:
-    return (os.getenv("SMS_PROVIDER", "demo").strip().lower() or "demo")
+    return (settings.get("SMS_PROVIDER", "demo").strip().lower() or "demo")
 
 
 def status() -> dict:
@@ -37,13 +39,13 @@ def status() -> dict:
         "exotel": ["EXOTEL_SID", "EXOTEL_API_KEY", "EXOTEL_API_TOKEN", "SMS_FROM"],
         "plivo": ["PLIVO_AUTH_ID", "PLIVO_AUTH_TOKEN", "SMS_FROM"],
     }.get(p, [])
-    missing = [k for k in need if not os.getenv(k)]
+    missing = [k for k in need if not settings.get(k)]
     warnings = []
     if p not in ("demo", "twilio", "exotel", "plivo"):
         warnings.append(f"Unknown SMS_PROVIDER '{p}'. SMS call codes cannot be sent; calls continue without them and are flagged for staff.")
     elif missing:
         warnings.append(f"SMS_PROVIDER={p} but {', '.join(missing)} not set. SMS call codes cannot be sent.")
-    if p != "demo" and not (os.getenv("DLT_TEMPLATE_ID") and os.getenv("DLT_ENTITY_ID")) and p != "twilio":
+    if p != "demo" and not (settings.get("DLT_TEMPLATE_ID") and settings.get("DLT_ENTITY_ID")) and p != "twilio":
         warnings.append("DLT_ENTITY_ID / DLT_TEMPLATE_ID not set: Indian operators drop unregistered commercial SMS.")
     return {"provider": p, "ready": p == "demo" or (p in ("twilio", "exotel", "plivo") and not missing), "warnings": warnings}
 
@@ -68,24 +70,24 @@ def send(to: str, text: str) -> tuple[bool, str]:
         return False, "provider not configured"
     try:
         if p == "twilio":
-            sid = os.environ["TWILIO_ACCOUNT_SID"]
+            sid = settings.get("TWILIO_ACCOUNT_SID")
             r = httpx.post(f"https://api.twilio.com/2010-04-01/Accounts/{sid}/Messages.json",
-                           data={"To": _e164(to), "From": os.environ["SMS_FROM"], "Body": text},
-                           auth=(sid, os.environ["TWILIO_AUTH_TOKEN"]), timeout=10)
+                           data={"To": _e164(to), "From": settings.get("SMS_FROM"), "Body": text},
+                           auth=(sid, settings.get("TWILIO_AUTH_TOKEN")), timeout=10)
         elif p == "exotel":
-            sid, sub = os.environ["EXOTEL_SID"], os.getenv("EXOTEL_SUBDOMAIN", "api.exotel.com")
-            data = {"From": os.environ["SMS_FROM"], "To": _e164(to), "Body": text}
-            if os.getenv("DLT_ENTITY_ID"):
-                data |= {"DltEntityId": os.environ["DLT_ENTITY_ID"], "DltTemplateId": os.getenv("DLT_TEMPLATE_ID", "")}
+            sid, sub = settings.get("EXOTEL_SID"), settings.get("EXOTEL_SUBDOMAIN", "api.exotel.com")
+            data = {"From": settings.get("SMS_FROM"), "To": _e164(to), "Body": text}
+            if settings.get("DLT_ENTITY_ID"):
+                data |= {"DltEntityId": settings.get("DLT_ENTITY_ID"), "DltTemplateId": settings.get("DLT_TEMPLATE_ID", "")}
             r = httpx.post(f"https://{sub}/v1/Accounts/{sid}/Sms/send.json", data=data,
-                           auth=(os.environ["EXOTEL_API_KEY"], os.environ["EXOTEL_API_TOKEN"]), timeout=10)
+                           auth=(settings.get("EXOTEL_API_KEY"), settings.get("EXOTEL_API_TOKEN")), timeout=10)
         else:  # plivo
-            aid = os.environ["PLIVO_AUTH_ID"]
-            payload = {"src": os.environ["SMS_FROM"], "dst": _e164(to).lstrip("+"), "text": text}
-            if os.getenv("DLT_ENTITY_ID"):
-                payload |= {"dlt_entity_id": os.environ["DLT_ENTITY_ID"], "dlt_template_id": os.getenv("DLT_TEMPLATE_ID", "")}
+            aid = settings.get("PLIVO_AUTH_ID")
+            payload = {"src": settings.get("SMS_FROM"), "dst": _e164(to).lstrip("+"), "text": text}
+            if settings.get("DLT_ENTITY_ID"):
+                payload |= {"dlt_entity_id": settings.get("DLT_ENTITY_ID"), "dlt_template_id": settings.get("DLT_TEMPLATE_ID", "")}
             r = httpx.post(f"https://api.plivo.com/v1/Account/{aid}/Message/", json=payload,
-                           auth=(aid, os.environ["PLIVO_AUTH_TOKEN"]), timeout=10)
+                           auth=(aid, settings.get("PLIVO_AUTH_TOKEN")), timeout=10)
         if r.status_code >= 300:
             log.warning("SMS via %s failed: HTTP %s", p, r.status_code)
             return False, f"{p} HTTP {r.status_code}"

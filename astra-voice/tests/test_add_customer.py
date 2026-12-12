@@ -41,11 +41,15 @@ def test_aadhaar_in_address_is_masked_and_language_defaults_to_auto():
     assert new["language"] == "auto" and new["warning"] and "2345 6789 0123" not in new["address"]
 
 
-def test_agents_without_upload_permission_cannot_add():
+def test_agents_may_add_single_customers_but_auditors_may_not():
     c = client()
     c.post("/api/users", json={"username": "add.agent", "password": "a-long-password", "role": "agent"})
+    c.post("/api/users", json={"username": "add.auditor", "password": "a-long-password", "role": "auditor"})
     agent = client("add.agent", "a-long-password")
-    assert agent.post("/api/customers", json=GOOD).status_code == 403
+    r = agent.post("/api/customers", json={**GOOD, "phone": "9811122233"})
+    assert r.status_code == 200, r.text
+    assert agent.post("/api/customers/upload", files={"file": ("c.csv", b"name\n", "text/csv")}).status_code == 403
+    assert client("add.auditor", "a-long-password").post("/api/customers", json=GOOD).status_code == 403
 
 
 # ---------------------------------------------------------------- editing

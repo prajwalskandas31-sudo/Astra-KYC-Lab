@@ -43,7 +43,7 @@ def escape(text: str) -> str:
 
 import httpx
 
-from . import security
+from . import security, settings
 from .prompts import SPEECH_LOCALES
 
 log = logging.getLogger("astra.telephony")
@@ -63,7 +63,7 @@ WRITING_TIMEOUT = 20   # form help: the customer is writing, so wait longer befo
 
 
 def provider() -> str:
-    return (os.getenv("TELEPHONY_PROVIDER", "none").strip().lower() or "none")
+    return (settings.get("TELEPHONY_PROVIDER", "none").strip().lower() or "none")
 
 
 def base_url() -> str:
@@ -77,7 +77,7 @@ def status() -> dict:
         "plivo": ["PLIVO_AUTH_ID", "PLIVO_AUTH_TOKEN", "TELEPHONY_FROM", "PUBLIC_BASE_URL"],
         "exotel": ["EXOTEL_SID", "EXOTEL_API_KEY", "EXOTEL_API_TOKEN", "TELEPHONY_FROM", "EXOTEL_FLOW_URL"],
     }.get(p, [])
-    missing = [k for k in need if not os.getenv(k)]
+    missing = [k for k in need if not settings.get(k)]
     warnings = []
     if p not in ("none", "twilio", "plivo", "exotel"):
         warnings.append(f"Unknown TELEPHONY_PROVIDER '{p}'. Phone calls are disabled.")
@@ -99,19 +99,41 @@ def check_token(call_id: str, token: str) -> bool:
     return bool(token) and hmac.compare_digest(call_token(call_id), token)
 
 
-def webhook_url(kind: str, call_id: str) -> str:
-    p = provider()
+def webhook_url(kind: str, call_id: str, p: str | None = None) -> str:
+    p = p or provider()
     return f"{base_url()}/api/telephony/{p}/{kind}?{urlencode({'call_id': call_id, 't': call_token(call_id)})}"
 
 
 def twilio_signature_ok(url: str, params: dict, signature: str) -> bool:
     """https://www.twilio.com/docs/usage/security#validating-requests"""
-    token = os.getenv("TWILIO_AUTH_TOKEN", "")
+    token = settings.get("TWILIO_AUTH_TOKEN", "")
     if not token:
         return True
     payload = url + "".join(k + params[k] for k in sorted(params))
     want = base64.b64encode(hmac.new(token.encode(), payload.encode(), hashlib.sha1).digest()).decode()
     return hmac.compare_digest(want, signature or "")
+
+
+def record_calls() -> bool:
+    """Twilio calls are recorded unless RECORD_CALLS=off (the greeting already says the call is recorded)."""
+    return provider() == "twilio" and settings.get("RECORD_CALLS", "on").strip().lower() not in ("off", "0", "false", "no")
+
+
+def fetch_recording(recording_sid: str) -> tuple[bytes, str] | None:
+    """The call audio from Twilio (MP3), with the account's credentials. None if it is not available."""
+    sid, token = settings.get("TWILIO_ACCOUNT_SID"), settings.get("TWILIO_AUTH_TOKEN")
+    if not (sid and token and re.fullmatch(r"RE[0-9a-f]{32}", recording_sid or "")):
+        return None
+    try:
+        r = httpx.get(f"https://api.twilio.com/2010-04-01/Accounts/{sid}/Recordings/{recording_sid}.mp3",
+                      auth=(sid, token), timeout=30, follow_redirects=True)
+    except httpx.HTTPError as e:
+        log.warning("Could not fetch recording %s: %s", recording_sid, e)
+        return None
+    if r.status_code != 200:
+        log.warning("Twilio recording %s: HTTP %s", recording_sid, r.status_code)
+        return None
+    return r.content, "audio/mpeg"
 
 
 # ------------------------------------------------------------------ outbound
@@ -128,32 +150,37 @@ def place_call(to_phone: str, call_id: str) -> tuple[bool, str]:
     p = provider()
     try:
         if p == "twilio":
-            sid = os.environ["TWILIO_ACCOUNT_SID"]
+            sid = settings.get("TWILIO_ACCOUNT_SID")
+            data = {"To": _e164(to_phone), "From": settings.get("TELEPHONY_FROM"),
+                    "Url": webhook_url("answer", call_id), "Method": "POST",
+                    "StatusCallback": webhook_url("status", call_id),
+                    "StatusCallbackEvent": "completed", "Timeout": "30"}
+            if record_calls():
+                # Twilio keeps the audio; we keep only its recording id and stream it to signed-in staff.
+                data |= {"Record": "true", "RecordingChannels": "dual",
+                         "RecordingStatusCallback": webhook_url("recording", call_id),
+                         "RecordingStatusCallbackEvent": "completed"}
             r = httpx.post(f"https://api.twilio.com/2010-04-01/Accounts/{sid}/Calls.json",
-                           data={"To": _e164(to_phone), "From": os.environ["TELEPHONY_FROM"],
-                                 "Url": webhook_url("answer", call_id), "Method": "POST",
-                                 "StatusCallback": webhook_url("status", call_id),
-                                 "StatusCallbackEvent": "completed", "Timeout": "30"},
-                           auth=(sid, os.environ["TWILIO_AUTH_TOKEN"]), timeout=15)
+                           data=data, auth=(sid, settings.get("TWILIO_AUTH_TOKEN")), timeout=15)
             ok = r.status_code < 300
             return ok, (r.json().get("sid", "") if ok else f"twilio HTTP {r.status_code}")
         if p == "plivo":
-            aid = os.environ["PLIVO_AUTH_ID"]
+            aid = settings.get("PLIVO_AUTH_ID")
             r = httpx.post(f"https://api.plivo.com/v1/Account/{aid}/Call/",
-                           json={"from": os.environ["TELEPHONY_FROM"].lstrip("+"), "to": _e164(to_phone).lstrip("+"),
+                           json={"from": settings.get("TELEPHONY_FROM").lstrip("+"), "to": _e164(to_phone).lstrip("+"),
                                  "answer_url": webhook_url("answer", call_id), "answer_method": "POST",
                                  "hangup_url": webhook_url("status", call_id), "ring_timeout": 30},
-                           auth=(aid, os.environ["PLIVO_AUTH_TOKEN"]), timeout=15)
+                           auth=(aid, settings.get("PLIVO_AUTH_TOKEN")), timeout=15)
             ok = r.status_code < 300
             return ok, (str(r.json().get("request_uuid", "")) if ok else f"plivo HTTP {r.status_code}")
         # exotel: connect the customer to the configured flow (applet), passing our call id
-        sid, sub = os.environ["EXOTEL_SID"], os.getenv("EXOTEL_SUBDOMAIN", "api.exotel.com")
+        sid, sub = settings.get("EXOTEL_SID"), settings.get("EXOTEL_SUBDOMAIN", "api.exotel.com")
         r = httpx.post(f"https://{sub}/v1/Accounts/{sid}/Calls/connect.json",
-                       data={"From": _e164(to_phone), "CallerId": os.environ["TELEPHONY_FROM"],
-                             "Url": os.environ["EXOTEL_FLOW_URL"], "CustomField": call_id,
+                       data={"From": _e164(to_phone), "CallerId": settings.get("TELEPHONY_FROM"),
+                             "Url": settings.get("EXOTEL_FLOW_URL"), "CustomField": call_id,
                              "StatusCallback": f"{base_url()}/api/telephony/exotel/status?"
                                                f"{urlencode({'call_id': call_id, 't': call_token(call_id)})}"},
-                       auth=(os.environ["EXOTEL_API_KEY"], os.environ["EXOTEL_API_TOKEN"]), timeout=15)
+                       auth=(settings.get("EXOTEL_API_KEY"), settings.get("EXOTEL_API_TOKEN")), timeout=15)
         ok = r.status_code < 300
         return ok, (r.json().get("Call", {}).get("Sid", "") if ok else f"exotel HTTP {r.status_code}")
     except Exception as e:
@@ -187,7 +214,7 @@ def response_xml(kind: str, say_text: str, lang: str, call_id: str, ended: bool,
                  else _speak_twiml(say_text, lang, slow, audio_url))
         if ended:
             return f'<?xml version="1.0" encoding="UTF-8"?><Response>{speak}<Hangup/></Response>'
-        action = escape(webhook_url("turn", call_id))
+        action = escape(webhook_url("turn", call_id, p))
         hint = f' hints="{escape(hints)}"' if hints else ""
         return ('<?xml version="1.0" encoding="UTF-8"?><Response>'
                 f'<Gather input="speech" language="{locale}"{hint} speechTimeout="auto" timeout="{wait}" '
@@ -203,7 +230,7 @@ def response_xml(kind: str, say_text: str, lang: str, call_id: str, ended: bool,
         speak = f'<Speak language="{locale}">{escape(say_text)}</Speak>'
     if ended:
         return f'<?xml version="1.0" encoding="UTF-8"?><Response>{speak}<Hangup/></Response>'
-    action = escape(webhook_url("turn", call_id))
+    action = escape(webhook_url("turn", call_id, p))
     return ('<?xml version="1.0" encoding="UTF-8"?><Response>'
             f'<GetInput action="{action}" method="POST" inputType="speech" language="{locale}" '
             f'executionTimeout="{wait + 15}" speechEndTimeout="auto" redirect="true">{speak}</GetInput>'

@@ -12,6 +12,7 @@ import os
 
 import httpx
 
+from . import settings
 from .prompts import SARVAM_CODES, SPEECH_LOCALES
 
 _FROM_SARVAM = {v[:2]: k for k, v in SARVAM_CODES.items()}   # "od" -> "or"
@@ -27,11 +28,11 @@ class ProviderError(Exception):
 
 
 def _key() -> str:
-    return os.getenv("SARVAM_API_KEY", "").strip()
+    return settings.get("SARVAM_API_KEY", "").strip()
 
 
 def status() -> dict:
-    requested = os.getenv("VOICE_PROVIDER", "demo").strip().lower() or "demo"
+    requested = settings.get("VOICE_PROVIDER", "demo").strip().lower() or "demo"
     warnings: list[str] = []
     active = "demo"
     if requested == "sarvam":

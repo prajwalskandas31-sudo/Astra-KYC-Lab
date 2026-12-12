@@ -270,6 +270,27 @@ class WorkflowCard(Base):
     org_id = Column(String, ForeignKey("organizations.id"), nullable=True, index=True)
 
 
+class OrgSecret(Base):
+    """A secret or provider setting saved on the Secrets screen (see settings.py). org_id None = platform default."""
+    __tablename__ = "org_secrets"
+    __table_args__ = (UniqueConstraint("org_id", "name", name="uq_org_secret"),)
+    id = Column(String, primary_key=True, default=_id)
+    org_id = Column(String, ForeignKey("organizations.id"), nullable=True, index=True)
+    name = Column(String, nullable=False)
+    value = Column(Encrypted, nullable=False)
+    updated_by = Column(String, nullable=True)
+    updated_at = Column(DateTime(timezone=True), default=_now)
+
+
+class TestCall(Base):
+    """A staff member's test phone call to their own number (a few per day each)."""
+    __tablename__ = "test_calls"
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    username = Column(String, nullable=False, index=True)
+    call_id = Column(String, nullable=False)
+    at = Column(DateTime(timezone=True), default=_now)
+
+
 GUEST_ID = "guest"
 
 
