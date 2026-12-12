@@ -54,7 +54,7 @@ def _headers() -> dict:
     return {"api-subscription-key": key}
 
 
-async def sarvam_tts(text: str, lang: str, pace: float = 1.0) -> dict:
+async def sarvam_tts(text: str, lang: str, pace: float = 1.0, sample_rate: int | None = None) -> dict:
     payload = {
         "text": text[:1500],
         "target_language_code": SARVAM_CODES.get(lang, "en-IN"),
@@ -62,8 +62,13 @@ async def sarvam_tts(text: str, lang: str, pace: float = 1.0) -> dict:
         "model": SARVAM_TTS_MODEL,
         "pace": pace,   # slower speech on request (accessibility)
     }
+    if sample_rate:   # phone calls: audio at the line's rate (8000 / 16000), so nothing needs resampling
+        payload["speech_sample_rate"] = sample_rate
     async with httpx.AsyncClient(timeout=20) as client:
         r = await client.post(f"{SARVAM_BASE}/text-to-speech", json=payload, headers=_headers())
+        if r.status_code == 400 and sample_rate:   # a model that refuses the rate: take its default, we resample
+            payload.pop("speech_sample_rate")
+            r = await client.post(f"{SARVAM_BASE}/text-to-speech", json=payload, headers=_headers())
     if r.status_code != 200:
         raise ProviderError(f"Sarvam TTS failed ({r.status_code}): {r.text[:200]}")
     audios = r.json().get("audios") or []
@@ -73,6 +78,7 @@ async def sarvam_tts(text: str, lang: str, pace: float = 1.0) -> dict:
 
 
 async def sarvam_stt(audio: bytes, filename: str, content_type: str, lang: str | None) -> dict:
+    # "unknown" lets Sarvam detect the language (used while a phone caller is choosing one)
     data = {"model": SARVAM_STT_MODEL, "language_code": SARVAM_CODES.get(lang or "", "unknown")}
     files = {"file": (filename or "speech.webm", audio, content_type or "audio/webm")}
     async with httpx.AsyncClient(timeout=30) as client:

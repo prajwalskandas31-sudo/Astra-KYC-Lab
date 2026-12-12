@@ -1,6 +1,7 @@
 """Astra Voice: FastAPI app serving the API (/api/*) and the web UI (/)."""
 
 import asyncio
+import base64
 import csv
 import io
 import json
@@ -19,7 +20,7 @@ from pathlib import Path
 from urllib.parse import urlencode
 
 import httpx
-from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Request, Response, UploadFile
+from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Request, Response, UploadFile, WebSocket
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, PlainTextResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
@@ -28,7 +29,7 @@ from sqlalchemy import case, func, or_
 from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm import Session
 
-from . import (anchors, audit, dialogue, form_agent, forms, hours, jobs, llm, locality, metrics, nlu, providers, recordings, review, security, settings,
+from . import (anchors, audit, dialogue, exotel_stream, form_agent, forms, hours, jobs, llm, locality, metrics, nlu, providers, recordings, review, security, settings,
                sms, sso, telephony, workflows)
 from .db import _id as _new_id
 from .db import (GUEST_ID, Call, Callback, Customer, Form as FormDoc, Invite, Notification, NotificationRead, NumberRequest,
@@ -2330,6 +2331,112 @@ async def tel_status(kind: str, request: Request, call_id: str, t: str = "", db:
             db.commit()
     await asyncio.to_thread(end)
     return {"ok": True}
+
+
+# ------------------------------------------------------------------ Exotel: speech calls over the Voicebot audio stream
+def _exotel_reply(call: Call, utt: dict) -> "exotel_stream.Reply":
+    s = call.state
+    return exotel_stream.Reply(text=utt.get("text") or "", lang=s["lang"], parts=utt.get("parts"),
+                               ended=bool(s.get("ended")), slow=bool(s.get("slow")),
+                               wait=telephony.WRITING_TIMEOUT if s.get("cur") else telephony.GATHER_TIMEOUT,
+                               detect_lang=s.get("step") == "lang_pick")
+
+
+def _exotel_begin(info: dict) -> "tuple[str, exotel_stream.Reply] | None":
+    """Which call a new stream belongs to: ours by token (calls we place), by Exotel's call SID (a flow we connected
+    the customer to), or a new inbound call (a customer rang a number whose flow has the Voicebot applet)."""
+    params, custom = info["params"], info["custom"]
+    call_id = params.get("call_id") or custom.get("call_id") or ""
+    token = params.get("t") or custom.get("t") or ""
+    keyed = bool(os.getenv("WEBHOOK_SECRET")) and secrets.compare_digest(params.get("key") or custom.get("key") or "",
+                                                                          os.getenv("WEBHOOK_SECRET", ""))
+    with SessionLocal() as db:
+        call = None
+        if call_id:
+            # a call we placed: only its own token opens it, and a bad token or unknown call never falls through
+            if not telephony.check_token(call_id, token):
+                log.warning("Exotel stream refused: bad call token")
+                return None
+            call = db.get(Call, call_id)
+            if call is None:
+                return None
+        elif not keyed:
+            log.warning("Exotel stream refused: no valid call token or webhook key")
+            return None
+        elif info["call_sid"]:
+            # a flow we connected the customer to: only an outbound Exotel call, still live, placed in the last hour
+            since = (datetime.now(timezone.utc) - timedelta(hours=1)).replace(tzinfo=None)
+            mine = (Call.channel == "exotel", Call.started_by != "inbound", Call.started_at >= since)
+            for _ in range(10):   # the dialler stores Exotel's SID just after Exotel accepts the call
+                call = db.query(Call).filter(Call.channel_ref == info["call_sid"], *mine).first()
+                if call or not db.query(Call.id).filter(Call.channel_ref.is_(None), *mine).first():
+                    break
+                time.sleep(0.5)
+                db.expire_all()
+        if call is not None:
+            if call.channel != "exotel" or call.state.get("ended"):
+                return None
+            settings.set_org(_tel_org(call))
+            first = next((t for t in call.turns if t.speaker == "agent"), None)
+            return call.id, _exotel_reply(call, {"text": first.text if first else ""})
+        # a customer rang in (only reached with the webhook key)
+        settings.set_org(None)
+        if not telephony.status()["ready"] or telephony.provider() != "exotel":
+            return None
+        caller, dialled = info["from"], info["to"]
+        cust = _customer_by_phone(db, caller, dialled)
+        wf = _armed("trigger.inbound", db, cust.org_id) if cust else None
+        call, first = _start(db, cust or guest(db), "exotel", "inbound", flow=workflows.FLOW_PREFIX + wf.id if wf else "form")
+        call.channel_ref = info["call_sid"] or None
+        log_event(db, "telephony", "call.inbound", call.id)
+        db.commit()
+        return call.id, _exotel_reply(call, first)
+
+
+def _exotel_turn(call_id: str, text: str, silence: bool) -> "exotel_stream.Reply":
+    with SessionLocal() as db, _call_lock(call_id):
+        call = db.get(Call, call_id)
+        if call is None or call.state.get("ended"):
+            return exotel_stream.Reply(text="", lang=call.state["lang"] if call else "en", ended=True)
+        settings.set_org(_tel_org(call))
+        utt, _ = _process_turn(db, call, text, None, silence)
+        db.commit()
+        return _exotel_reply(call, utt)
+
+
+def _exotel_end(call_id: str, reason: str) -> None:
+    with SessionLocal() as db, _call_lock(call_id):
+        call = db.get(Call, call_id)
+        if call is not None:
+            settings.set_org(_tel_org(call))
+            _hangup(db, call, f"Phone call ended by network/customer ({reason[:40]}); retry later")
+            db.commit()
+
+
+async def _exotel_stt(wav: bytes, lang: str | None) -> str:
+    return (await providers.sarvam_stt(wav, "speech.wav", "audio/wav", lang))["transcript"]
+
+
+async def _exotel_tts(text: str, lang: str, rate: int, pace: float) -> bytes:
+    got = await providers.sarvam_tts(text, lang, pace, sample_rate=rate)
+    return exotel_stream.from_wav(base64.b64decode(got["audio_base64"]), rate)
+
+
+@app.websocket("/api/telephony/exotel/stream")
+async def exotel_stream_ws(ws: WebSocket):
+    """Exotel's bidirectional Voicebot stream. Authorised by the per-call token (calls we place) or ?key=WEBHOOK_SECRET
+    (a Voicebot applet in an Exotel flow); anything else is refused before the socket opens."""
+    q = dict(ws.query_params)
+    secret = os.getenv("WEBHOOK_SECRET", "")
+    ok = (q.get("call_id") and telephony.check_token(q["call_id"], q.get("t", ""))) or \
+         (secret and secrets.compare_digest(q.get("key", ""), secret))
+    if not ok:
+        await ws.close(code=1008)
+        return
+    await ws.accept()
+    hooks = exotel_stream.Hooks(begin=_exotel_begin, turn=_exotel_turn, end=_exotel_end,
+                                stt=_exotel_stt, tts=_exotel_tts)
+    await exotel_stream.Session(ws, hooks, q).run()
 
 
 def _check_webhook(kind: str, call_id: str, token: str, request: Request, form: dict, db: Session | None = None) -> None:
