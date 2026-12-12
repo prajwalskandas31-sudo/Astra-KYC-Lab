@@ -129,6 +129,8 @@ def status() -> dict:
                         "paste the Auth Token from Account Info instead.")
     if p != "none" and not os.getenv("WEBHOOK_SECRET"):
         warnings.append("WEBHOOK_SECRET not set: the missed-call webhook is disabled.")
+    if p == "exotel" and base_url() and not base_url().startswith("https://"):
+        warnings.append("PUBLIC_BASE_URL should start with https://: Exotel streams call audio only to a secure (wss) address.")
     no_voice = p == "exotel" and not settings.get("SARVAM_API_KEY", "").strip()
     if no_voice:
         warnings.append("Exotel calls need SARVAM_API_KEY: Exotel streams raw audio, and Sarvam turns it into text "
@@ -311,7 +313,8 @@ def place_call(to_phone: str, call_id: str) -> tuple[bool, str]:
         # applet streams to us (EXOTEL_FLOW_URL). Either way the conversation runs in exotel_stream.py.
         sid = settings.get("EXOTEL_SID")
         sub = settings.get("EXOTEL_SUBDOMAIN", "api.exotel.com").strip() or "api.exotel.com"
-        data = {"From": _e164(to_phone), "CallerId": exotel_number(caller_id), "TimeLimit": limit,
+        data = {"From": _e164(to_phone), "CallerId": exotel_number(caller_id),
+                "TimeLimit": min(limit, 14400),   # Exotel refuses more than 4 hours
                 "CustomField": call_id, "StatusCallback": webhook_url("status", call_id, "exotel")}
         flow = settings.get("EXOTEL_FLOW_URL", "").strip()
         if flow:

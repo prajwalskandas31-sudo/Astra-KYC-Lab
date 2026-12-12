@@ -2420,7 +2420,7 @@ async def _exotel_stt(wav: bytes, lang: str | None) -> str:
 
 async def _exotel_tts(text: str, lang: str, rate: int, pace: float) -> bytes:
     got = await providers.sarvam_tts(text, lang, pace, sample_rate=rate)
-    return exotel_stream.from_wav(base64.b64decode(got["audio_base64"]), rate)
+    return await asyncio.to_thread(exotel_stream.from_wav, base64.b64decode(got["audio_base64"]), rate)   # CPU work: off the event loop
 
 
 @app.websocket("/api/telephony/exotel/stream")

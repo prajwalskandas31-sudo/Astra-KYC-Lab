@@ -195,16 +195,19 @@ class Listener:
     def threshold(self) -> float:
         return max(MIN_LEVEL, self.noise * NOISE_FACTOR)
 
-    def loud(self, pcm: bytes) -> bool:
+    def loud(self, pcm: bytes, factor: float = 1.0) -> bool:
         level = rms(pcm)
-        is_loud = level > self.threshold()
-        if not is_loud:   # follow the line noise slowly, only while nobody is speaking
-            self.noise = 0.95 * self.noise + 0.05 * level
+        is_loud = level > self.threshold() * factor
+        # follow the line noise: quickly while quiet, very slowly while loud, so a constantly noisy line
+        # (traffic, a fan) raises the threshold instead of counting as endless speech
+        w = 0.05 if not is_loud else 0.003
+        self.noise = min(20000.0, (1 - w) * self.noise + w * level)
         return is_loud
 
     def barge_in(self, pcm: bytes) -> bool:
-        """While Astra speaks: has the caller been talking for BARGE_IN_MS?"""
-        if self.loud(pcm):
+        """While Astra speaks: has the caller been talking for BARGE_IN_MS? Needs louder audio than normal listening,
+        so an echo of Astra's own voice on the line does not make her stop."""
+        if self.loud(pcm, factor=2.0):
             self.loud_run_ms += self._ms(pcm)
         else:
             self.loud_run_ms = 0
@@ -275,6 +278,7 @@ class Session:
         self.mark_done = asyncio.Event()
         self.send_lock = asyncio.Lock()
         self.closed = False
+        self.speak_failures = 0
 
     # ---- sending
     async def _send(self, msg: dict) -> None:
@@ -323,18 +327,36 @@ class Session:
         self.reply = reply
         self.mode = "speaking"
         pace = 0.85 if reply.slow else 1.0
-        parts = [p for p in (reply.parts or []) if p.get("text")] or [{"lang": reply.lang, "text": reply.text}]
-        try:
+        parts = [p for p in (reply.parts or []) if isinstance(p, dict) and p.get("text")] or \
+            [{"lang": reply.lang, "text": reply.text}]
+        pieces = [(t, p.get("lang") or reply.lang) for p in parts for t in split_for_speech(str(p.get("text") or ""))]
+        spoke = not pieces          # nothing to say counts as fine
+        for text, lang in pieces:   # speak piece by piece: the caller hears the first sentence sooner
             audio = b""
-            for p in parts:
-                if (p.get("text") or "").strip():
-                    audio += await self.hooks.tts(p["text"], p.get("lang") or reply.lang, self.rate, pace)
-            if audio:
+            for attempt in range(2):   # one retry: a passing network error should not leave the caller in silence
+                try:
+                    audio = await self.hooks.tts(text, lang, self.rate, pace)
+                    break
+                except asyncio.CancelledError:
+                    raise
+                except Exception as e:
+                    log.warning("Call %s: text-to-speech failed (try %s): %s", self.call_id, attempt + 1, e)
+            if not audio:
+                continue
+            spoke = True
+            try:
                 await self._play(audio)
-        except asyncio.CancelledError:
-            raise
-        except Exception as e:
-            log.warning("Call %s: could not speak (%s)", self.call_id, e)
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:
+                log.warning("Call %s: could not send audio (%s)", self.call_id, e)
+                break
+        self.speak_failures = 0 if spoke else self.speak_failures + 1
+        if self.speak_failures >= 2:   # Astra cannot speak at all: end the call (staff retry it) rather than sit silent
+            log.error("Call %s: text-to-speech keeps failing; ending the call", self.call_id)
+            self.mode = "closing"
+            await self.close(1011)
+            return
         if reply.ended:
             self.mode = "closing"
             await asyncio.sleep(0.5)
@@ -356,7 +378,7 @@ class Session:
         if pcm is not None:
             try:
                 lang = None if (self.reply and self.reply.detect_lang) else (self.reply.lang if self.reply else None)
-                text = (await self.hooks.stt(to_wav(pcm, self.rate), lang)).strip()
+                text = str(await self.hooks.stt(to_wav(pcm, self.rate), lang) or "").strip()[:1000]
             except Exception as e:
                 log.warning("Call %s: speech-to-text failed (%s)", self.call_id, e)
                 text = ""
@@ -378,24 +400,34 @@ class Session:
 
     # ---- incoming
     async def on_start(self, msg: dict) -> bool:
-        start = msg.get("start") or {}
-        self.stream_sid = msg.get("stream_sid") or start.get("stream_sid") or ""
-        fmt = start.get("media_format") or {}
+        start = _dict(msg.get("start"))
+        self.stream_sid = _str(msg.get("stream_sid")) or _str(start.get("stream_sid"))
+        fmt = _dict(start.get("media_format"))
         try:
             rate = int(fmt.get("sample_rate") or self.params.get("sample-rate") or 8000)
         except (TypeError, ValueError):
             rate = 8000
         self.rate = rate if rate in RATES else 8000   # only rates Exotel offers: an odd one cannot stretch the caps
-        enc = str(fmt.get("encoding") or "").lower()
+        enc = _str(fmt.get("encoding")).lower()
         self.ulaw = "law" in enc
         self.listener = Listener(self.rate)
-        info = {"call_sid": start.get("call_sid") or "", "from": start.get("from") or "", "to": start.get("to") or "",
-                "custom": start.get("custom_parameters") or {}, "params": self.params}
-        got = await asyncio.to_thread(self.hooks.begin, info)
+        custom = {str(k)[:32]: _str(v, 256) for k, v in list(_dict(start.get("custom_parameters")).items())[:5]}
+        info = {"call_sid": _str(start.get("call_sid")), "from": _str(start.get("from"), 20),
+                "to": _str(start.get("to"), 20), "custom": custom, "params": self.params}
+        self.mode = "begin"
+        try:
+            got = await asyncio.to_thread(self.hooks.begin, info)
+        except Exception as e:
+            log.exception("Exotel stream: could not start the call (%s)", e)
+            got = None
+        if got and got[0] in _ACTIVE:
+            log.warning("Exotel stream refused: call %s already has a live stream", got[0])
+            got = None
         if not got:
             await self.close(1008)
             return False
         self.call_id, first = got
+        _ACTIVE.add(self.call_id)
         log.info("Exotel stream %s started for call %s (%s Hz, %s)", self.stream_sid, self.call_id, self.rate,
                  "mu-law" if self.ulaw else "PCM16")
         self.play_task = asyncio.create_task(self._speak(first))
@@ -404,7 +436,7 @@ class Session:
     def on_media(self, msg: dict) -> None:
         if not self.listener or self.mode in ("starting", "closing"):
             return
-        payload = (msg.get("media") or {}).get("payload") or ""
+        payload = _dict(msg.get("media")).get("payload") or ""
         if not isinstance(payload, str) or len(payload) > MAX_PAYLOAD * 4 // 3 + 4:
             return   # larger than any chunk Exotel sends: ignore it
         try:
@@ -413,6 +445,8 @@ class Session:
             return
         pcm = ulaw_to_pcm(raw) if self.ulaw else raw
         if self.mode == "speaking":
+            if BARGE_IN_MS <= 0 or (self.reply and self.reply.ended):
+                return   # barge-in off, or the goodbye: let it finish
             if self.listener.barge_in(pcm) and self.play_task and not self.play_task.done():
                 self.play_task.cancel()
                 asyncio.create_task(self._send({"event": "clear", "stream_sid": self.stream_sid}))
@@ -430,9 +464,13 @@ class Session:
             self._start_turn(None)   # nobody spoke: Astra prompts again (silence turn)
 
     def on_dtmf(self, msg: dict) -> None:
-        d = msg.get("dtmf") or {}
-        digit = str(d.get("digit") or msg.get("digit") or "").strip()
-        if digit and self.mode in ("listening", "speaking"):
+        d = _dict(msg.get("dtmf"))
+        digit = _str(d.get("digit") or msg.get("digit"), 4).strip()
+        if not (len(digit) == 1 and digit in "0123456789*#"):
+            return   # Exotel sends one key per event; anything else is not a key press
+        if self.reply and self.reply.ended:
+            return
+        if self.mode in ("listening", "speaking"):
             if self.play_task and not self.play_task.done():
                 self.play_task.cancel()
                 asyncio.create_task(self._send({"event": "clear", "stream_sid": self.stream_sid}))
@@ -441,7 +479,7 @@ class Session:
             self._start_turn(None, digits=digit)
 
     def on_mark(self, msg: dict) -> None:
-        name = (msg.get("mark") or {}).get("name")
+        name = _dict(msg.get("mark")).get("name")
         if name and name == self.mark_waiting:
             self.mark_done.set()
 
@@ -454,39 +492,126 @@ class Session:
         except Exception:
             pass
 
+    async def _receive(self) -> dict | None:
+        """The next JSON object from Exotel, None when the socket is gone. Text or binary frames; junk is skipped.
+        Wakes at least once a second so a caller who says nothing still gets a silence turn."""
+        while not self.closed:
+            try:
+                m = await asyncio.wait_for(self.ws.receive(), timeout=1.0)
+            except asyncio.TimeoutError:
+                self._tick()
+                continue
+            except Exception:
+                return None
+            if m.get("type") == "websocket.disconnect":
+                return None
+            raw = m.get("text")
+            if raw is None and m.get("bytes") is not None:
+                try:
+                    raw = m["bytes"].decode("utf-8")
+                except UnicodeDecodeError:
+                    continue
+            if not raw or len(raw) > MAX_PAYLOAD * 2:
+                continue
+            try:
+                msg = json.loads(raw)
+            except ValueError:
+                continue
+            if isinstance(msg, dict):
+                return msg
+        return None
+
+    def _tick(self) -> None:
+        """Silence turn when the caller has said nothing for the reply's wait time (also if Exotel sends no audio)."""
+        if self.mode == "listening" and self.listener and not self.listener.started and self.reply and \
+                time.monotonic() - self.listen_since >= max(2, self.reply.wait):
+            self._start_turn(None)
+
     async def run(self) -> None:
         reason = "stream closed"
         try:
             while not self.closed:
-                try:
-                    raw = await self.ws.receive_text()
-                except Exception:
+                msg = await self._receive()
+                if msg is None:
                     reason = "callended"
                     break
-                try:
-                    msg = json.loads(raw)
-                except ValueError:
-                    continue
                 ev = msg.get("event")
-                if ev == "start":
-                    if not await self.on_start(msg):
+                try:
+                    if ev == "start":
+                        if self.call_id or self.mode != "starting":
+                            continue   # a repeated start must not open a second call
+                        if not await self.on_start(msg):
+                            return
+                    elif ev == "media":
+                        self.on_media(msg)
+                    elif ev == "dtmf":
+                        self.on_dtmf(msg)
+                    elif ev == "mark":
+                        self.on_mark(msg)
+                    elif ev == "stop":
+                        stop = _dict(msg.get("stop"))
+                        reason = str(stop.get("reason") or "stopped")[:40]
+                        break
+                except Exception as e:   # one odd message must never take the call down
+                    log.warning("Call %s: ignored a bad %r message (%s)", self.call_id, ev, e)
+                    if ev == "start":
+                        await self.close(1011)
                         return
-                elif ev == "media":
-                    self.on_media(msg)
-                elif ev == "dtmf":
-                    self.on_dtmf(msg)
-                elif ev == "mark":
-                    self.on_mark(msg)
-                elif ev == "stop":
-                    reason = str((msg.get("stop") or {}).get("reason") or "stopped")
-                    break
         finally:
             for t in (self.play_task, self.turn_task):
                 if t and not t.done():
                     t.cancel()
             if self.call_id:
+                _ACTIVE.discard(self.call_id)
                 try:
                     await asyncio.to_thread(self.hooks.end, self.call_id, reason)
                 except Exception as e:
                     log.warning("Call %s: could not close the record (%s)", self.call_id, e)
             await self.close(1000)
+
+
+def _dict(v) -> dict:
+    return v if isinstance(v, dict) else {}
+
+
+def _str(v, limit: int = 64) -> str:
+    return v[:limit] if isinstance(v, str) else (str(v)[:limit] if isinstance(v, (int, float)) else "")
+
+
+_ACTIVE: set[str] = set()   # calls with a live stream: a second stream for the same call is refused
+
+_SENTENCE_END = ".?!।॥"
+
+
+def split_for_speech(text: str, limit: int = 450) -> list[str]:
+    """Text-to-speech takes at most 1500 characters per request: split long lines at sentence ends (then spaces)."""
+    text = (text or "").strip()
+    if len(text) <= limit:
+        return [text] if text else []
+    out, cur = [], ""
+    sentences, start = [], 0
+    for i, ch in enumerate(text):
+        if ch in _SENTENCE_END:
+            sentences.append(text[start:i + 1])
+            start = i + 1
+    sentences.append(text[start:])
+    for s in sentences:
+        s = s.strip()
+        while len(s) > limit:   # one very long sentence: cut at the last space before the limit
+            cut = s.rfind(" ", 0, limit)
+            cut = cut if cut > limit // 2 else limit
+            if cur:
+                out.append(cur)
+                cur = ""
+            out.append(s[:cut].strip())
+            s = s[cut:].strip()
+        if not s:
+            continue
+        if cur and len(cur) + 1 + len(s) > limit:
+            out.append(cur)
+            cur = s
+        else:
+            cur = f"{cur} {s}".strip()
+    if cur:
+        out.append(cur)
+    return [o for o in out if o]
