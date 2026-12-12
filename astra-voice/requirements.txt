@@ -1,5 +1,6 @@
 fastapi==0.115.12
 uvicorn==0.34.2
+websockets==15.0.1   # Exotel phone calls stream audio over a WebSocket (uvicorn needs this to accept one)
 sqlalchemy==2.0.40
 python-multipart==0.0.20
 httpx==0.28.1

@@ -6,11 +6,15 @@ TELEPHONY_PROVIDER
           TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN, TELEPHONY_FROM (your Twilio number).
   plivo   Outbound calls + speech dialogue via Plivo XML <GetInput inputType="speech">.
           PLIVO_AUTH_ID, PLIVO_AUTH_TOKEN, TELEPHONY_FROM.
-  exotel  Outbound calls that connect to an Exotel flow (EXOTEL_FLOW_URL), SMS and
-          missed-call numbers. Exotel's speech bots stream audio over a WebSocket
-          ("Voicebot" applet); that streaming bridge is NOT implemented here, so
-          the Exotel flow must hand the conversation to its own bot or an agent.
-          EXOTEL_SID, EXOTEL_API_KEY, EXOTEL_API_TOKEN, EXOTEL_SUBDOMAIN, TELEPHONY_FROM.
+  exotel  Speech dialogue over Exotel's bidirectional audio stream (exotel_stream.py): Exotel sends the call's
+          audio to wss://PUBLIC_BASE_URL/api/telephony/exotel/stream, Sarvam turns it into text and back
+          (SARVAM_API_KEY), and Astra's usual turn logic decides what to say.
+          Outbound: without EXOTEL_FLOW_URL the call is placed with Exotel's "Connect Voice AI" API (StreamUrl),
+          which streams straight to us. With EXOTEL_FLOW_URL the customer is connected to that flow instead; put a
+          Voicebot applet in it whose URL is .../api/telephony/exotel/stream?key=WEBHOOK_SECRET (we find the call
+          by Exotel's call SID). The same applet on an inbound flow lets customers ring Astra.
+          EXOTEL_SID, EXOTEL_API_KEY, EXOTEL_API_TOKEN, EXOTEL_SUBDOMAIN (api.exotel.com or api.in.exotel.com),
+          TELEPHONY_FROM (your ExoPhone), PUBLIC_BASE_URL.
 
 PUBLIC_BASE_URL  https URL the provider can reach (e.g. https://kyc.example.com or an ngrok URL).
 
@@ -108,7 +112,7 @@ def status() -> dict:
     need = {
         "twilio": ["TWILIO_ACCOUNT_SID", "TWILIO_AUTH_TOKEN", "TELEPHONY_FROM", "PUBLIC_BASE_URL"],
         "plivo": ["PLIVO_AUTH_ID", "PLIVO_AUTH_TOKEN", "TELEPHONY_FROM", "PUBLIC_BASE_URL"],
-        "exotel": ["EXOTEL_SID", "EXOTEL_API_KEY", "EXOTEL_API_TOKEN", "TELEPHONY_FROM", "EXOTEL_FLOW_URL"],
+        "exotel": ["EXOTEL_SID", "EXOTEL_API_KEY", "EXOTEL_API_TOKEN", "TELEPHONY_FROM", "PUBLIC_BASE_URL"],
     }.get(p, [])
     missing = [k for k in need if not (calling_number() if k == "TELEPHONY_FROM"
                                        else base_url() if k == "PUBLIC_BASE_URL" else settings.get(k))]
@@ -125,9 +129,13 @@ def status() -> dict:
                         "paste the Auth Token from Account Info instead.")
     if p != "none" and not os.getenv("WEBHOOK_SECRET"):
         warnings.append("WEBHOOK_SECRET not set: the missed-call webhook is disabled.")
-    ready = p in ("twilio", "plivo", "exotel") and not missing and not bad_token
+    no_voice = p == "exotel" and not settings.get("SARVAM_API_KEY", "").strip()
+    if no_voice:
+        warnings.append("Exotel calls need SARVAM_API_KEY: Exotel streams raw audio, and Sarvam turns it into text "
+                        "and back. Without it Exotel calls are disabled.")
+    ready = p in ("twilio", "plivo", "exotel") and not missing and not bad_token and not no_voice
     org = settings.current_org()
-    return {"provider": p, "ready": ready, "speech_dialogue": ready and p in ("twilio", "plivo"),
+    return {"provider": p, "ready": ready, "speech_dialogue": ready,
             "missed_call": ready and bool(os.getenv("WEBHOOK_SECRET")), "warnings": warnings,
             "number": calling_number() if ready else "",
             "dedicated": bool(ready and org and not settings.bundle_owner("TELEPHONY_FROM", org) and dedicated_number(org)),
@@ -217,6 +225,40 @@ def _twilio_error(r) -> str:
     return f"Twilio HTTP {r.status_code}" + (f" (error {body.get('code')}): {msg}" if msg else "")
 
 
+def exotel_number(number: str) -> str:
+    """An ExoPhone as Exotel writes it: +919513886363 -> 09513886363 (other forms are passed through)."""
+    d = "".join(ch for ch in number if ch.isdigit())
+    return "0" + d[2:] if number.startswith("+91") and len(d) == 12 else number
+
+
+STREAM_RATE = int(os.getenv("EXOTEL_STREAM_RATE") or "16000")   # 16 kHz audio gives speech-to-text more to work with
+
+
+def stream_url(call_id: str = "", key: str = "") -> str:
+    """The WebSocket Exotel streams a call's audio to: per-call token for calls we place, or the webhook key for a
+    Voicebot applet in a flow (e.g. customers who ring in)."""
+    q = {"sample-rate": STREAM_RATE}
+    q |= {"call_id": call_id, "t": call_token(call_id)} if call_id else {"key": key}
+    base = base_url()
+    ws = "wss://" + base[len("https://"):] if base.startswith("https://") else "ws://" + base.split("://", 1)[-1]
+    return f"{ws}/api/telephony/exotel/stream?{urlencode(q)}"
+
+
+def _exotel_error(r) -> str:
+    """Exotel's own reason, so staff know what to fix (e.g. a number not whitelisted on a trial account)."""
+    if r.status_code == 401:
+        return ("Exotel refused the API key and token (HTTP 401). Copy both from Exotel: Developer settings, API "
+                "Settings; and check the API host (api.exotel.com, or api.in.exotel.com for Mumbai accounts)")
+    msg = ""
+    try:
+        body = r.json()
+        ex = body.get("RestException") or body
+        msg = str(ex.get("Message") or ex.get("message") or "")[:300]
+    except ValueError:
+        msg = (r.text or "")[:300]
+    return f"Exotel HTTP {r.status_code}" + (f": {msg}" if msg else "")
+
+
 def place_call(to_phone: str, call_id: str) -> tuple[bool, str]:
     """Start a real phone call. Returns (ok, provider call id or error)."""
     st = status()
@@ -265,16 +307,25 @@ def place_call(to_phone: str, call_id: str) -> tuple[bool, str]:
                            auth=(aid, settings.get("PLIVO_AUTH_TOKEN")), timeout=15)
             ok = r.status_code < 300
             return ok, (str(r.json().get("request_uuid", "")) if ok else f"plivo HTTP {r.status_code}")
-        # exotel: connect the customer to the configured flow (applet), passing our call id
-        sid, sub = settings.get("EXOTEL_SID"), settings.get("EXOTEL_SUBDOMAIN", "api.exotel.com")
-        r = httpx.post(f"https://{sub}/v1/Accounts/{sid}/Calls/connect.json",
-                       data={"From": _e164(to_phone), "CallerId": caller_id, "TimeLimit": limit,
-                             "Url": settings.get("EXOTEL_FLOW_URL"), "CustomField": call_id,
-                             "StatusCallback": f"{base_url()}/api/telephony/exotel/status?"
-                                               f"{urlencode({'call_id': call_id, 't': call_token(call_id)})}"},
+        # exotel: stream the call straight to us ("Connect Voice AI"), or connect it to a flow whose Voicebot
+        # applet streams to us (EXOTEL_FLOW_URL). Either way the conversation runs in exotel_stream.py.
+        sid = settings.get("EXOTEL_SID")
+        sub = settings.get("EXOTEL_SUBDOMAIN", "api.exotel.com").strip() or "api.exotel.com"
+        data = {"From": _e164(to_phone), "CallerId": exotel_number(caller_id), "TimeLimit": limit,
+                "CustomField": call_id, "StatusCallback": webhook_url("status", call_id, "exotel")}
+        flow = settings.get("EXOTEL_FLOW_URL", "").strip()
+        if flow:
+            data["Url"] = flow
+        else:
+            data |= {"StreamUrl": stream_url(call_id), "StreamType": "bidirectional"}
+        r = httpx.post(f"https://{sub}/v1/Accounts/{sid}/Calls/connect.json", data=data,
                        auth=(settings.get("EXOTEL_API_KEY"), settings.get("EXOTEL_API_TOKEN")), timeout=15)
-        ok = r.status_code < 300
-        return ok, (r.json().get("Call", {}).get("Sid", "") if ok else f"exotel HTTP {r.status_code}")
+        if r.status_code < 300:
+            try:
+                return True, str((r.json().get("Call") or {}).get("Sid", ""))
+            except ValueError:
+                return True, ""
+        return False, _exotel_error(r)
     except Exception as e:
         log.warning("Outbound call via %s failed: %s", p, e)
         return False, f"{p} error"
