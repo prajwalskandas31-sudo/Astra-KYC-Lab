@@ -2312,26 +2312,34 @@ def _exotel_begin(info: dict) -> "tuple[str, exotel_stream.Reply] | None":
                                                                           os.getenv("WEBHOOK_SECRET", ""))
     with SessionLocal() as db:
         call = None
-        if call_id and telephony.check_token(call_id, token):
+        if call_id:
+            # a call we placed: only its own token opens it, and a bad token or unknown call never falls through
+            if not telephony.check_token(call_id, token):
+                log.warning("Exotel stream refused: bad call token")
+                return None
             call = db.get(Call, call_id)
-        elif keyed and info["call_sid"]:
-            for _ in range(10):   # the dialler stores Exotel's SID just after Exotel accepts the call
-                call = db.query(Call).filter(Call.channel_ref == info["call_sid"]).first()
-                if call or not db.query(Call.id).filter(Call.channel == "exotel", Call.started_by != "inbound",
-                                                        Call.channel_ref.is_(None)).first():
-                    break
-                time.sleep(0.5)
-                db.expire_all()
+            if call is None:
+                return None
         elif not keyed:
             log.warning("Exotel stream refused: no valid call token or webhook key")
             return None
+        elif info["call_sid"]:
+            # a flow we connected the customer to: only an outbound Exotel call, still live, placed in the last hour
+            since = (datetime.now(timezone.utc) - timedelta(hours=1)).replace(tzinfo=None)
+            mine = (Call.channel == "exotel", Call.started_by != "inbound", Call.started_at >= since)
+            for _ in range(10):   # the dialler stores Exotel's SID just after Exotel accepts the call
+                call = db.query(Call).filter(Call.channel_ref == info["call_sid"], *mine).first()
+                if call or not db.query(Call.id).filter(Call.channel_ref.is_(None), *mine).first():
+                    break
+                time.sleep(0.5)
+                db.expire_all()
         if call is not None:
-            settings.set_org(_tel_org(call))
-            if call.state.get("ended"):
+            if call.channel != "exotel" or call.state.get("ended"):
                 return None
+            settings.set_org(_tel_org(call))
             first = next((t for t in call.turns if t.speaker == "agent"), None)
             return call.id, _exotel_reply(call, {"text": first.text if first else ""})
-        # a customer rang in
+        # a customer rang in (only reached with the webhook key)
         settings.set_org(None)
         if not telephony.status()["ready"] or telephony.provider() != "exotel":
             return None

@@ -42,6 +42,8 @@ BARGE_IN_MS = int(os.getenv("EXOTEL_BARGE_IN_MS") or "400")             # caller
 MIN_LEVEL = int(os.getenv("EXOTEL_MIN_LEVEL") or "500")                 # RMS of 16-bit audio that can count as speech
 NOISE_FACTOR = float(os.getenv("EXOTEL_NOISE_FACTOR") or "3.0")         # speech must be this many times the line noise
 PREROLL_MS = 300                                                        # audio kept from just before speech started
+RATES = (8000, 16000, 24000)                                            # the sample rates Exotel streams
+MAX_PAYLOAD = 100 * 1024                                                # Exotel's largest media chunk
 LEAD_MS = 400                                                           # how far ahead of real time we send audio
 
 
@@ -223,6 +225,10 @@ class Listener:
                 self.speech_ms = ms
                 self.quiet_ms = 0
             return None
+        if len(self.buf) + len(pcm) > MAX_UTTERANCE_MS * self.rate * 2 // 1000:   # hard byte cap on one turn
+            out = bytes(self.buf)
+            self.reset()
+            return out if self.speech_ms >= MIN_SPEECH_MS else None
         self.buf.extend(pcm)
         if loud:
             self.speech_ms += ms
@@ -376,9 +382,10 @@ class Session:
         self.stream_sid = msg.get("stream_sid") or start.get("stream_sid") or ""
         fmt = start.get("media_format") or {}
         try:
-            self.rate = int(fmt.get("sample_rate") or self.params.get("sample-rate") or 8000)
-        except ValueError:
-            self.rate = 8000
+            rate = int(fmt.get("sample_rate") or self.params.get("sample-rate") or 8000)
+        except (TypeError, ValueError):
+            rate = 8000
+        self.rate = rate if rate in RATES else 8000   # only rates Exotel offers: an odd one cannot stretch the caps
         enc = str(fmt.get("encoding") or "").lower()
         self.ulaw = "law" in enc
         self.listener = Listener(self.rate)
@@ -397,8 +404,11 @@ class Session:
     def on_media(self, msg: dict) -> None:
         if not self.listener or self.mode in ("starting", "closing"):
             return
+        payload = (msg.get("media") or {}).get("payload") or ""
+        if not isinstance(payload, str) or len(payload) > MAX_PAYLOAD * 4 // 3 + 4:
+            return   # larger than any chunk Exotel sends: ignore it
         try:
-            raw = base64.b64decode((msg.get("media") or {}).get("payload") or "")
+            raw = base64.b64decode(payload)
         except Exception:
             return
         pcm = ulaw_to_pcm(raw) if self.ulaw else raw

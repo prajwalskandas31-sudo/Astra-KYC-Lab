@@ -147,6 +147,65 @@ def _until(ws, event: str, limit: int = 200) -> list[dict]:
     raise AssertionError(f"no {event} event")
 
 
+def _start_msg(call_sid: str, rate: str = "8000") -> str:
+    return json.dumps({"event": "start", "sequence_number": "1", "stream_sid": "s1", "start": {
+        "stream_sid": "s1", "call_sid": call_sid, "account_sid": "astra1", "from": "09000000002", "to": "09513886363",
+        "custom_parameters": {}, "media_format": {"encoding": "audio/x-raw", "sample_rate": rate, "bit_rate": "16"}}})
+
+
+def test_a_valid_token_for_an_unknown_call_opens_nothing(exotel_env):
+    """A token for a call that does not exist must not fall through to starting a new inbound call."""
+    q = f"call_id=no-such-call&t={telephony.call_token('no-such-call')}"
+    with TestClient(main.app) as c:
+        with pytest.raises(WebSocketDisconnect):
+            with c.websocket_connect(f"/api/telephony/exotel/stream?{q}") as ws:
+                ws.send_text(_start_msg("exo-ghost"))
+                ws.receive_text()
+    with SessionLocal() as db:
+        assert db.query(Call).filter(Call.channel_ref == "exo-ghost").count() == 0
+
+
+def test_the_webhook_key_cannot_take_over_another_kind_of_call(exotel_env, monkeypatch):
+    """The shared key finds calls by Exotel SID, but only live outbound Exotel calls: never a Twilio or inbound one."""
+    from server.db import Customer
+    with SessionLocal() as db:
+        cust = db.query(Customer).first()
+        other = main.new_call(db, cust, "twilio", "tester", "en", "kyc")
+        other.channel_ref = "exo-taken"
+        db.commit()
+        other_id = other.id
+
+    async def fake_tts(text, lang, rate, pace):
+        return _quiet(100, rate)
+
+    monkeypatch.setattr(main, "_exotel_tts", fake_tts)
+    with TestClient(main.app) as c, c.websocket_connect("/api/telephony/exotel/stream?key=hook-secret") as ws:
+        ws.send_text(_start_msg("exo-taken"))
+        _until(ws, "mark")
+        ws.send_text(json.dumps({"event": "stop", "stop": {"reason": "callended"}}))
+    with SessionLocal() as db:
+        assert not db.get(Call, other_id).state.get("ended")      # the Twilio call was not touched
+        rows = db.query(Call).filter(Call.channel_ref == "exo-taken").all()
+        assert {r.channel for r in rows} == {"twilio", "exotel"}   # a separate inbound call was started instead
+
+
+def test_an_unknown_sample_rate_falls_back_to_8000():
+    import asyncio
+
+    class FakeWs:
+        async def close(self, code=1000):
+            pass
+
+    async def none(*a):
+        return b""
+
+    hooks = xs.Hooks(begin=lambda info: None, turn=lambda *a: None, end=lambda *a: None, stt=none, tts=none)
+    for asked, used in (("999999999", 8000), ("16000", 16000), ("abc", 8000)):
+        s = xs.Session(FakeWs(), hooks, {})
+        asyncio.run(s.on_start(json.loads(_start_msg("exo-rate", asked))))
+        assert s.rate == used
+
+
 def test_a_caller_rings_in_and_talks_to_astra(exotel_env, monkeypatch):
     monkeypatch.setattr(xs, "END_SILENCE_MS", 500)
     heard = []
