@@ -161,7 +161,7 @@ async function invites() {
 async function users() {
   const list = await api("/users");
   $("users").innerHTML = list.map((u) => `<tr>
-    <td><strong>${esc(u.username)}</strong></td>
+    <td><strong>${esc(u.full_name || u.username)}</strong>${u.full_name ? `<div class="sub">@${esc(u.username)}</div>` : ""}</td>
     <td><select data-role="${esc(u.id)}" aria-label="Role of ${esc(u.username)}">${roles.filter((r) => u.org_id ? !r.platform_only : !r.org_only)
       .map((r) => `<option value="${esc(r.id)}" ${r.id === u.role ? "selected" : ""}>${esc(r.label)}</option>`).join("")}</select></td>
     <td>${esc(u.org || "Platform")}</td>

@@ -87,7 +87,7 @@ function tick() {
   const cfg = await loadConfig();
   providerBanner(cfg, $("banners"));
   const hour = new Date().getHours();
-  $("hello").textContent = `${hour < 12 ? "Good morning" : hour < 17 ? "Good afternoon" : "Good evening"}, ${me.username}`;
+  $("hello").textContent = `${hour < 12 ? "Good morning" : hour < 17 ? "Good afternoon" : "Good evening"}, ${(me.full_name || "").split(" ")[0] || me.username}`;   // the name from My profile
   $("biz").textContent = cfg.header_name || "Astra Voice";
   $("today").textContent = `Here is what Astra is doing for ${cfg.org_name || "you"} today.`;
   try {
