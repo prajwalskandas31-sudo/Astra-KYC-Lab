@@ -1,6 +1,7 @@
 """Gemini client on a small quota: cache, budget, cool-down and fallback. No network: a fake Gemini answers."""
 
 import json
+import time
 
 import httpx
 
@@ -94,3 +95,49 @@ def test_bad_key_pauses_all_models(monkeypatch):
     assert b.converse(ctx("hello there")) is None
     assert b.converse(ctx("hello again")) is None
     assert len(seen) == 1
+
+
+def test_overloaded_models_are_skipped_until_one_answers(monkeypatch):
+    def handler(req):
+        return ok(req) if "/third:" in req.url.path else httpx.Response(503, json={"error": {"message": "high demand"}})
+    b, seen = brain(handler, monkeypatch)
+    b.models.append("third")
+    b.budgets["third"] = llm._Budget(14, 480)
+    assert b.converse(ctx("first remark"))["reply"] == REPLY["reply"]
+    assert seen == ["main", "spare", "third"]
+    assert b.converse(ctx("second remark")) is not None
+    assert seen[3:] == ["third"]   # the overloaded ones are resting
+
+
+def test_all_overloaded_falls_back_to_offline_quickly(monkeypatch):
+    b, seen = brain(lambda _r: httpx.Response(503, json={}), monkeypatch)
+    t = time.monotonic()
+    assert b.converse(ctx("anything")) is None
+    assert seen == ["main", "spare"] and time.monotonic() - t < 1
+
+
+def test_slow_model_is_raced_by_the_next_one(monkeypatch):
+    monkeypatch.setattr(llm, "GEMINI_HEDGE", 0.1)
+
+    def handler(req):
+        if "/main:" in req.url.path:
+            time.sleep(1.5)
+        return ok(req)
+    b, seen = brain(handler, monkeypatch)
+    t = time.monotonic()
+    assert b.converse(ctx("a slow one")) is not None
+    assert seen == ["main", "spare"] and time.monotonic() - t < 1
+
+
+def test_fast_model_is_not_raced(monkeypatch):
+    b, seen = brain(ok, monkeypatch)
+    b.converse(ctx("a fast one"))
+    assert seen == ["main"]
+
+
+def test_repeated_overload_rests_longer(monkeypatch):
+    b, _ = brain(lambda _r: httpx.Response(503, json={}), monkeypatch)
+    b._call("main", {}, 1)
+    first = b.usage()["models"]["main"]["resting_s"]
+    b._call("main", {}, 1)
+    assert first == 30 and b.usage()["models"]["main"]["resting_s"] == 60

@@ -25,6 +25,7 @@ import re
 import threading
 import time
 from collections import OrderedDict, deque
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from datetime import datetime, timedelta, timezone
 
 from . import langs as _langs
@@ -207,8 +208,9 @@ class ClaudeBrain:
 
 GEMINI_MODEL = os.getenv("ASTRA_GEMINI_MODEL", "gemini-3.5-flash-lite")
 # Tried in order when the main model is out of quota or overloaded. Each Gemini model has its
-# own free-tier quota, so a second model roughly doubles the calls Astra can make.
-GEMINI_FALLBACKS = [m.strip() for m in os.getenv("ASTRA_GEMINI_FALLBACK_MODELS", "gemini-3.1-flash-lite").split(",")
+# own free-tier quota, and they are rarely all overloaded at once.
+GEMINI_FALLBACKS = [m.strip() for m in os.getenv("ASTRA_GEMINI_FALLBACK_MODELS",
+                                                     "gemini-3.1-flash-lite,gemini-3.6-flash,gemini-3.5-flash").split(",")
                     if m.strip() and m.strip() != GEMINI_MODEL]
 GEMINI_THINKING = os.getenv("ASTRA_GEMINI_THINKING", "low")  # low = fastest reliable on 3.x Flash; some models reject "minimal"
 # Our own budget per model, kept just under Google's free-tier limits (Flash Lite: 15 per minute,
@@ -217,6 +219,8 @@ GEMINI_RPM = int(os.getenv("ASTRA_GEMINI_RPM", "14"))
 GEMINI_RPD = int(os.getenv("ASTRA_GEMINI_RPD", "480"))
 GEMINI_CACHE_SIZE = int(os.getenv("ASTRA_GEMINI_CACHE", "500"))
 GEMINI_CACHE_TTL = 6 * 3600
+# No answer after this many seconds: ask the next model too and use whichever answers first.
+GEMINI_HEDGE = float(os.getenv("ASTRA_GEMINI_HEDGE", "1.5"))
 GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
 SCRIPTS = {"en": "Latin (English)", "hi": "Devanagari", "kn": "Kannada script", "ta": "Tamil script", "te": "Telugu script",
            **{_m.CODE: f"{_m.SCRIPT} script" for _m in _langs.MODULES}}
@@ -231,6 +235,7 @@ class _Budget:
         self.recent: deque[float] = deque()
         self.day, self.today = None, 0
         self.blocked_until = 0.0
+        self.overloads = 0   # 503s in a row: each one doubles the rest, up to 2 minutes
 
     def _roll(self, now: float) -> None:
         while self.recent and now - self.recent[0] >= 60:
@@ -278,7 +283,8 @@ class GeminiBrain:
       * budget: per-model minute/day counters, so Astra stops asking before Google refuses;
       * cool-down: after a 429 or 503 the model rests for as long as Google asks (a
         per-day 429 rests until the quota resets), instead of being hit on every turn;
-      * fallback model with its own quota, tried only while time is left in this turn.
+      * fallback models with their own quota, tried only while time is left in this turn:
+        at once after a 429/503, or alongside a model that is slow to answer.
     Whenever no call can be made, the engine uses its offline answers: the call goes on."""
 
     def __init__(self, business: str, api_key: str):
@@ -292,6 +298,7 @@ class GeminiBrain:
         self.budgets = {m: _Budget(GEMINI_RPM, GEMINI_RPD) for m in self.models}
         self.cache: OrderedDict[tuple, tuple[float, dict]] = OrderedDict()
         self.stats = {"calls": 0, "cache_hits": 0, "skipped_no_budget": 0, "rate_limited": 0, "failed": 0}
+        self._pool = ThreadPoolExecutor(max_workers=16, thread_name_prefix="gemini")
         self._lock = threading.Lock()  # turns of different calls run on different threads
         self.http = httpx.Client(timeout=TIMEOUT, headers={"x-goog-api-key": api_key})
 
@@ -321,16 +328,17 @@ class GeminiBrain:
             while len(self.cache) > GEMINI_CACHE_SIZE:
                 self.cache.popitem(last=False)
 
-    def _reserve(self) -> str | None:
+    def _reserve(self, tried: set[str]) -> str | None:
         """Pick the first model with budget left and count the call against it."""
         with self._lock:
             now = time.monotonic()
             for m in self.models:
                 b = self.budgets[m]
-                if b.available(now):
+                if m not in tried and b.available(now):
                     b.spend(now)
                     return m
-            self.stats["skipped_no_budget"] += 1
+            if not tried:
+                self.stats["skipped_no_budget"] += 1
             return None
 
     # ---------------------------------------------------------------- call
@@ -369,19 +377,36 @@ class GeminiBrain:
             },
         }
         deadline = time.monotonic() + TIMEOUT  # the whole turn, fallback included
+        tried: set[str] = set()
+        pending: set = set()
+        more, ask_at = True, 0.0  # may another model be asked, and from when
         while True:
-            left = deadline - time.monotonic()
-            if left < 1.0:
-                return None
-            model = self._reserve()
-            if not model:
-                log.info("Gemini: no call budget left right now; using offline answers for this turn.")
-                return None
-            data, retry = self._call(model, body, left)
-            if data is not None:
-                self._store(key, data)
-                return data
-            if not retry:
+            now = time.monotonic()
+            if more and now >= ask_at:
+                model = self._reserve(tried) if deadline - now >= 1.0 else None
+                if model:
+                    tried.add(model)
+                    pending.add(self._pool.submit(self._call, model, body, deadline - now))
+                    ask_at = now + GEMINI_HEDGE
+                else:
+                    more = False
+            if not pending:
+                if not more:
+                    log.info("Gemini: no model could answer in time; using offline answers for this turn.")
+                    return None
+                continue
+            until = min(deadline, ask_at) if more else deadline
+            done, pending = wait(pending, timeout=max(0.0, until - time.monotonic()), return_when=FIRST_COMPLETED)
+            for f in done:
+                data, retry = f.result()
+                if data is not None:
+                    self._store(key, data)
+                    return data
+                if retry:
+                    ask_at = 0.0
+                else:
+                    more = False
+            if time.monotonic() >= deadline:
                 return None
 
     def _call(self, model: str, body: dict, timeout: float) -> tuple[dict | None, bool]:
@@ -414,18 +439,20 @@ class GeminiBrain:
                 with self._lock:
                     self.stats["rate_limited"] += 1
                 daily = "per day" in msg.lower() or "perday" in msg.lower().replace(" ", "")
-                wait = _until_pacific_midnight() if daily else (_retry_delay(err) or 60)
-                log.warning("Gemini %s over its %s quota; resting it for %.0fs.", model, "daily" if daily else "per-minute", wait)
+                rest = _until_pacific_midnight() if daily else (_retry_delay(err) or 60)
+                log.warning("Gemini %s over its %s quota; resting it for %.0fs.", model, "daily" if daily else "per-minute", rest)
             else:
-                wait = _retry_delay(err) or 30
-                log.warning("Gemini %s overloaded (503); resting it for %.0fs.", model, wait)
-            b.cool_down(wait)
+                b.overloads += 1
+                rest = _retry_delay(err) or min(120, 15 * 2 ** min(b.overloads, 3))
+                log.warning("Gemini %s overloaded (503); resting it for %.0fs.", model, rest)
+            b.cool_down(rest)
             return None, True
         if r.status_code != 200:
             with self._lock:
                 self.stats["failed"] += 1
             log.warning("Gemini error %s: %s", r.status_code, r.text[:300])
             return None, False
+        b.overloads = 0
         try:
             cand = (r.json().get("candidates") or [{}])[0]
             if cand.get("finishReason") not in (None, "STOP"):
