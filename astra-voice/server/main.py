@@ -1321,44 +1321,97 @@ def demo_reset(staff: Staff = Depends(require("admin")), db: Session = Depends(g
 # ------------------------------------------------------------------ paper forms (form-filling help)
 def _form_out(f: FormDoc) -> dict:
     return {**f.as_engine_dict(), "filename": f.filename, "active": f.active, "uploaded_by": f.uploaded_by,
-            "created_at": _iso(f.created_at), "source": f.source or "pdf", "updated_by": f.updated_by}
+            "created_at": _iso(f.created_at), "source": f.source or "pdf", "updated_by": f.updated_by,
+            "mime": f.mime or "application/pdf", "label": _form_label(f)}
+
+
+def _form_label(f) -> str:
+    """'Form 3: Account Opening' (the number callers say), with the printed code if it has one."""
+    serial = f.serial if hasattr(f, "serial") else f.get("serial")
+    title = f.title if hasattr(f, "title") else f.get("title")
+    code = f.code if hasattr(f, "code") else f.get("code")
+    return f"Form {serial}: {title}" + (f" (printed as Form {code})" if code and code != str(serial) else "")
+
+
+def _active_forms(db: Session) -> list[FormDoc]:
+    return db.query(FormDoc).filter(FormDoc.active.is_(True)).order_by(FormDoc.serial, FormDoc.created_at).all()
+
+
+def _next_serial(db: Session) -> int:
+    """The next form number. Numbers of removed forms are not given out again: an old printed "Form 3" must never
+    come to mean a different form."""
+    return (db.query(func.max(FormDoc.serial)).scalar() or 0) + 1
+
+
+def _title_key(title: str) -> str:
+    return re.sub(r"[^\w]+", " ", title.casefold()).strip()
+
+
+def _check_unique_title(db: Session, title: str, serial: int | None) -> None:
+    """Two forms with one name would leave a caller saying that name with two answers."""
+    key = _title_key(title)
+    for f in _active_forms(db):
+        if f.serial != serial and _title_key(f.title) == key:
+            raise HTTPException(409, f"Form {f.serial} is already called \"{f.title}\". Give this form a different name, "
+                                     f"or use Replace on Form {f.serial} to update it.")
 
 
 @app.get("/api/forms")
 def list_forms(staff: Staff = Depends(require("forms")), db: Session = Depends(get_db)):
-    return [_form_out(f) for f in db.query(FormDoc).filter(FormDoc.active.is_(True)).order_by(FormDoc.code, FormDoc.created_at).all()]
+    return [_form_out(f) for f in _active_forms(db)]
+
+
+@app.get("/api/forms-ocr")
+def forms_ocr_status(staff: Staff = Depends(require("forms"))):
+    """Can scanned forms and photos be read here (OCRia-nano-1.5)?"""
+    from . import ocr
+    return ocr.status()
 
 
 @app.post("/api/forms/upload")
-def upload_form(file: UploadFile = File(...), staff: Staff = Depends(require("admin")), db: Session = Depends(get_db)):
+def upload_form(file: UploadFile = File(...), replace: str = Form(""), staff: Staff = Depends(require("admin")),
+                db: Session = Depends(get_db)):
+    """Add a form from a PDF, a scanned PDF or a photo (scans and photos are read with OCR).
+    `replace`: the id of a form this upload is a new version of; it keeps that form's number."""
     data = file.file.read(forms.MAX_PDF_BYTES + 1)
     if len(data) > forms.MAX_PDF_BYTES:
-        raise HTTPException(413, "The PDF is larger than 5 MB")
+        raise HTTPException(413, f"The file is larger than {forms.MAX_PDF_BYTES // (1024 * 1024)} MB")
     try:
-        parsed = forms.parse_pdf(data)
+        parsed = forms.read_upload(data)
     except forms.FormError as e:
         raise HTTPException(400, str(e))
-    used = {f.code: f for f in db.query(FormDoc).filter(FormDoc.active.is_(True)).all()}
-    replaced = False
-    if parsed["code"] and parsed["code"] in used:   # a new version of Form A replaces the old one
-        used[parsed["code"]].active = False
-        replaced = True
-    f = FormDoc(code=parsed["code"], title=parsed["title"], filename=Path(file.filename or "form.pdf").name[:120], pdf=data,
-                fields_json=json.dumps(parsed["fields"], ensure_ascii=False), uploaded_by=staff.username)
+    active = _active_forms(db)
+    old = None
+    if replace:
+        old = next((f for f in active if f.id == replace), None)
+        if not old:
+            raise HTTPException(404, "The form to replace was not found (or it was already replaced: reload)")
+    elif parsed["code"]:   # a new version of Form A replaces the old one
+        old = next((f for f in active if f.code == parsed["code"]), None)
+    serial = old.serial if old else _next_serial(db)
+    _check_unique_title(db, parsed["title"], serial)
+    if old:
+        old.active = False
+    f = FormDoc(code=parsed["code"] or (old.code if old else ""), title=parsed["title"], serial=serial,
+                filename=Path(file.filename or "form.pdf").name[:120], pdf=data, mime=parsed["mime"],
+                fields_json=json.dumps(parsed["fields"], ensure_ascii=False), uploaded_by=staff.username,
+                updated_by=staff.username if old else None)
     db.add(f)
     db.flush()
-    log_event(db, staff.username, "form.upload", f.id, f"{f.code} {f.title}, {len(parsed['fields'])} boxes")
+    log_event(db, staff.username, "form.replace" if old else "form.upload", f.id,
+              f"Form {serial} {f.title}, {len(parsed['fields'])} boxes" + (" (OCR)" if parsed["ocr"] else ""))
     db.commit()
-    return {**_form_out(f), "replaced": replaced}
+    return {**_form_out(f), "replaced": bool(old), "ocr": parsed["ocr"]}
 
 
 @app.delete("/api/forms/{form_id}")
 def remove_form(form_id: str, staff: Staff = Depends(require("admin")), db: Session = Depends(get_db)):
+    """Callers can no longer get help with the form. Old call records keep its boxes; its number is not reused."""
     f = db.get(FormDoc, form_id)
     if not f:
         raise HTTPException(404, "Form not found")
     f.active = False
-    log_event(db, staff.username, "form.remove", form_id, f.title)
+    log_event(db, staff.username, "form.remove", form_id, f"Form {f.serial} {f.title}")
     db.commit()
     return {"ok": True}
 
@@ -1368,7 +1421,7 @@ def form_pdf(form_id: str, staff: Staff = Depends(require("forms")), db: Session
     f = db.get(FormDoc, form_id)
     if not f:
         raise HTTPException(404, "Form not found")
-    return Response(f.pdf, media_type="application/pdf",
+    return Response(f.pdf, media_type=f.mime or "application/pdf",
                     headers={"Content-Disposition": "inline", "X-Content-Type-Options": "nosniff"})
 
 
@@ -1459,7 +1512,7 @@ def _on_ended(db: Session, call: Call) -> None:
             jobs.schedule_callback(db, call.customer, source, flow="form")
     elif source:
         jobs.schedule_callback(db, call.customer, source)
-    payload = jobs.crm_payload(call, f"{os.getenv('PUBLIC_BASE_URL', '')}/record.html?id={call.id}")
+    payload = jobs.crm_payload(call, f"{telephony.base_url()}/record.html?id={call.id}")
     if os.getenv("CRM_WEBHOOK_URL"):
         threading.Thread(target=jobs.send_crm, args=(payload,), daemon=True).start()
 
@@ -1495,8 +1548,10 @@ def _engine_customer(call: Call) -> dict:
 
 def _call_forms(db: Session, state: dict) -> list[dict]:
     """Active forms, plus the one this call is about if an admin replaced it meanwhile."""
-    rows = db.query(FormDoc).filter((FormDoc.active.is_(True)) | (FormDoc.id == state.get("form_id"))).order_by(FormDoc.code, FormDoc.created_at).all()
-    return [f.as_engine_dict() for f in rows]
+    rows = db.query(FormDoc).filter((FormDoc.active.is_(True)) | (FormDoc.id == state.get("form_id"))).order_by(FormDoc.serial, FormDoc.created_at).all()
+    # A form replaced during this call: the caller keeps the version they started with (one per number).
+    mine = next((f for f in rows if f.id == state.get("form_id")), None)
+    return [f.as_engine_dict() for f in rows if not (mine and f is not mine and f.serial == mine.serial)]
 
 
 def _start(db: Session, cust: Customer, channel: str, by: str, language: str | None = None,
@@ -1616,10 +1671,11 @@ def start_call(body: StartCall, staff: Staff = Depends(require("calls")), db: Se
         if not wf or not _mine(staff, wf.org_id):
             raise HTTPException(404, "Workflow not found")
     if body.channel == "phone":
-        settings.set_org(_cust_org(cust))   # the customer's organisation decides the phone account and the hours
+        settings.set_org(_cust_org(cust))   # dial with this customer's organisation's phone setup
         tst = telephony.status()
         if not tst["ready"]:
-            raise HTTPException(400, "Phone calls are not configured (TELEPHONY_PROVIDER). Use the browser call.")
+            raise HTTPException(400, "Phone calls are not set up: " + ("; ".join(tst["warnings"]) or "the phone call provider is none")
+                                + ". Fix it on the Secrets screen, or use the browser call.")
         if not hours.can_start(org_id=_cust_org(cust)):
             raise HTTPException(409, hours.closed_message(_cust_org(cust)) + " Queue the call instead: it is dialled when calls open.")
         call = new_call(db, cust, tst["provider"], staff.username, body.language, body.flow)
@@ -2313,7 +2369,7 @@ def _run_effects(db: Session, call: Call) -> None:
                           provider=info, status="sent" if ok else "failed"))
             done = "sms sent" if ok else "sms failed"
         elif ef["do"] == "webhook":
-            payload = {**jobs.crm_payload(call, f"{os.getenv('PUBLIC_BASE_URL', '')}/record.html?id={call.id}"),
+            payload = {**jobs.crm_payload(call, f"{telephony.base_url()}/record.html?id={call.id}"),
                        "event": "astra.workflow.action", "workflow": {"id": wf["id"], "name": wf["name"]},
                        "answers": wf.get("vars", {})}
             threading.Thread(target=jobs.send_webhook, args=(ef["url"], payload), daemon=True).start()
@@ -2569,10 +2625,13 @@ def _new_form_version(db: Session, staff: Staff, body: FormIn, old: FormDoc | No
         fields = forms.clean_fields(body.fields, LANGS)
     except forms.FormError as e:
         raise HTTPException(400, str(e))
-    for f in db.query(FormDoc).filter(FormDoc.active.is_(True)).all():
-        if f is old or (code and f.code == code):   # the new version replaces the old one
-            f.active = False
-    doc = FormDoc(code=code, title=body.title.strip(), fields_json=json.dumps(fields, ensure_ascii=False),
+    replaced = [f for f in _active_forms(db) if f is old or (code and f.code == code)]   # new version replaces these
+    serial = old.serial if old else (replaced[0].serial if replaced else _next_serial(db))
+    _check_unique_title(db, body.title.strip(), serial)
+    for f in replaced:
+        f.active = False
+    doc = FormDoc(code=code, title=body.title.strip(), serial=serial, mime=old.mime if old else "application/pdf",
+                  fields_json=json.dumps(fields, ensure_ascii=False),
                   filename=old.filename if old else f"{(code or 'form').lower()}-designed",
                   pdf=old.pdf if old else b"", source=old.source if old else "designed",
                   uploaded_by=old.uploaded_by if old else staff.username, updated_by=staff.username)
@@ -2613,6 +2672,8 @@ def edit_form(form_id: str, body: FormIn, staff: Staff = Depends(require("admin"
 def _pdf_pages(f: FormDoc) -> int:
     if not f.pdf:
         return 0
+    if (f.mime or "application/pdf") != "application/pdf":   # a photo of the form: one page
+        return 1
     try:
         import pypdfium2 as pdfium
         return len(pdfium.PdfDocument(f.pdf))
@@ -2637,6 +2698,11 @@ def form_page_image(form_id: str, page: int, staff: Staff = Depends(require("for
     f = db.get(FormDoc, form_id)
     if not f or not f.pdf:
         raise HTTPException(404, "This form has no PDF")
+    if (f.mime or "application/pdf") != "application/pdf":   # a photo of the form is its own page picture
+        if page != 1:
+            raise HTTPException(404, "No such page")
+        return Response(f.pdf, media_type=f.mime, headers={"Cache-Control": "private, max-age=300",
+                                                           "X-Content-Type-Options": "nosniff"})
     import pypdfium2 as pdfium
     doc = pdfium.PdfDocument(f.pdf)
     if not 1 <= page <= min(len(doc), forms.MAX_PAGES):
@@ -2721,7 +2787,7 @@ def _secrets_out(db: Session, scope: str | None) -> dict:
     for gkey, glabel in settings.GROUPS.items():
         fields = []
         for name, (label, group, secret, help_, choices) in settings.FIELDS.items():
-            if group != gkey:
+            if group != gkey or (scope is not None and name in settings.PLATFORM_ONLY):
                 continue
             own = db.query(OrgSecret).filter(OrgSecret.name == name, _org_eq(OrgSecret.org_id, scope)).first()
             value, where = settings.source(name, scope)
@@ -2738,7 +2804,12 @@ def _secrets_out(db: Session, scope: str | None) -> dict:
                 "updated_by": own.updated_by if own else None, "updated_at": _iso(own.updated_at) if own else None,
             })
         groups.append({"key": gkey, "label": glabel, "fields": fields})
-    return {"org_id": scope, "groups": groups}
+    with settings.use_org(scope):
+        tst = telephony.status()
+    # names of what is missing only, never values: safe for an organisation admin too
+    phone = {"ready": tst["ready"], "provider": tst["provider"],
+             "warnings": [w for w in tst["warnings"] if "WEBHOOK_SECRET" not in w]}
+    return {"org_id": scope, "groups": groups, "phone": phone}
 
 
 @app.get("/api/secrets")
@@ -2767,6 +2838,10 @@ def put_secrets(body: SecretsIn, staff: Staff = Depends(require("secrets")), db:
         # endpoints set by an organisation must be public https hosts; the Exotel host must be Exotel's for anyone
         if value and (scope is not None or name == "EXOTEL_SUBDOMAIN") and (bad := settings.endpoint_problem(name, value)):
             raise HTTPException(400, f"{settings.FIELDS[name][0]} {bad}")
+        if name in settings.PLATFORM_ONLY and scope is not None:
+            raise HTTPException(403, f"{settings.FIELDS[name][0]} is set by the platform admin only")
+        if value and (bad := settings.format_problem(name, value)):
+            raise HTTPException(400, f"{settings.FIELDS[name][0]} {bad}")
         if name == "TELEPHONY_FROM" and value and scope is not None and db.query(Organization).filter(
                 Organization.calling_number == re.sub(r"[^\d+]", "", value), Organization.id != scope).first():
             raise HTTPException(409, "This number is assigned to another organisation")
@@ -2782,6 +2857,13 @@ def put_secrets(body: SecretsIn, staff: Staff = Depends(require("secrets")), db:
         else:
             db.add(OrgSecret(org_id=scope, name=name, value=value, updated_by=staff.username))
         changed.append(name)
+    # Twilio keys saved but no provider chosen here and the effective one is "none": the keys could never be used,
+    # and the call screen would quietly offer browser calls only. Choose Twilio for this scope.
+    if ((body.values.get("TWILIO_ACCOUNT_SID") or "").strip() and not (body.values.get("TELEPHONY_PROVIDER") or "").strip()
+            and not db.query(OrgSecret).filter(OrgSecret.name == "TELEPHONY_PROVIDER", _org_eq(OrgSecret.org_id, scope)).first()
+            and settings.get("TELEPHONY_PROVIDER", "none", org_id=scope).strip().lower() in ("", "none")):
+        db.add(OrgSecret(org_id=scope, name="TELEPHONY_PROVIDER", value="twilio", updated_by=staff.username))
+        changed.append("TELEPHONY_PROVIDER")
     if changed:
         # names only: the audit trail never holds a secret
         log_event(db, staff.username, "secrets.changed", scope or "platform", ", ".join(changed)[:500])
@@ -2882,7 +2964,9 @@ def start_test_call(body: TestCallIn, staff: Staff = Depends(require("test_call"
     settings.set_org(staff.org_id)
     tst = telephony.status()
     if not (tst["ready"] and tst["speech_dialogue"]):
-        raise HTTPException(400, "Phone calls are not set up. An admin can add Twilio on the Secrets screen.")
+        why = "; ".join(w for w in tst["warnings"] if "WEBHOOK_SECRET" not in w)
+        raise HTTPException(400, "Phone calls are not set up" + (f": {why}" if why else "")
+                            + ". An admin can fix this on the Secrets screen.")
     if not hours.can_start(org_id=staff.org_id):
         raise HTTPException(409, hours.closed_message(staff.org_id))
     if _test_calls_today(db, staff.username) >= TEST_CALLS_PER_DAY:
