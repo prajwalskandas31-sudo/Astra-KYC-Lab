@@ -64,7 +64,7 @@ function render(d, me) {
     const day = new Date(`${x.date}T00:00:00`);
     const lbl = day.toLocaleDateString(undefined, { weekday: "short", day: "numeric", month: "short" });
     return `<div class="b" style="--i:${i}" title="${esc(lbl)}: ${x.calls} call(s), ${x.completed} completed">
-      <div class="col" style="height:${Math.max(3, (100 * x.calls) / max)}%"><i style="height:${x.calls ? (100 * x.completed) / x.calls : 0}%"></i></div>
+      <div class="col ${x.calls ? "" : "none"}" style="height:${Math.max(3, (100 * x.calls) / max)}%"><i style="height:${x.calls ? (100 * x.completed) / x.calls : 0}%"></i></div>
       <span class="x">${day.getDate()}</span></div>`;
   }).join("");
 
