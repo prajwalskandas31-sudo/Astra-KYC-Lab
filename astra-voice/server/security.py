@@ -63,7 +63,7 @@ PERMS = {
 # Features an organisation can have switched on, and the permissions each one carries.
 FEATURES = {
     "customers": ("Customers", {"customers", "upload", "erase", "customer_add"}),
-    "calls": ("Calls", {"calls"}),
+    "calls": ("Calls", {"calls", "test_call"}),
     "workflows": ("Workflows", {"workflows", "workflows_edit"}),
     "forms": ("Forms", {"forms"}),
     "review": ("Review queue", {"review"}),

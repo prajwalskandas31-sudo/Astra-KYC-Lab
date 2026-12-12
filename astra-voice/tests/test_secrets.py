@@ -173,3 +173,23 @@ def test_test_calls_need_phone_setup():
     assert agent.get("/api/test-calls").json()["phone_ready"] is False
     r = agent.post("/api/test-calls", json={"phone": "9845011223"})
     assert r.status_code == 400 and "Secrets" in r.json()["detail"]
+
+
+def test_secret_tests_do_not_reveal_the_platforms_setup_to_orgs(monkeypatch):
+    monkeypatch.setenv("TELEPHONY_PROVIDER", "twilio")
+    monkeypatch.setenv("TWILIO_ACCOUNT_SID", "ACplatformfake")
+    monkeypatch.setenv("TWILIO_AUTH_TOKEN", "fake-token")
+    monkeypatch.setenv("TELEPHONY_FROM", "+10000000002")
+    monkeypatch.setenv("PUBLIC_BASE_URL", "http://testserver")
+    import httpx
+
+    class Ok:
+        status_code = 200
+
+        def json(self):
+            return {"friendly_name": "Platform Secret Name", "type": "Trial", "status": "active"}
+    monkeypatch.setattr(httpx, "get", lambda *a, **k: Ok())
+    boss, _, _ = invite_and_join(admin(), "org_admin", new_org())
+    r = boss.post("/api/secrets/test", json={"what": "phone"}).json()
+    assert r["ok"] and "Platform Secret Name" not in r["detail"] and "platform's setup" in r["detail"]
+    assert "Platform Secret Name" in admin().post("/api/secrets/test", json={"what": "phone"}).json()["detail"]

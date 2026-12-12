@@ -493,9 +493,17 @@ class OpenAIBrain:
         self.timeout = timeout
         self.stats = {"calls": 0, "failed": 0, "prompt_tokens": 0, "completion_tokens": 0}
         self._lock = threading.Lock()
-        self.http = httpx.Client(timeout=timeout, headers={"Authorization": f"Bearer {api_key}"} if api_key else {})
+        self.http = httpx.Client(timeout=timeout, headers={"Authorization": f"Bearer {api_key}"} if api_key else {},
+                                 follow_redirects=False)
+        self.base_url = base_url
+        self.recheck = False
 
     def converse(self, ctx: dict) -> dict | None:
+        if self.recheck:
+            from . import settings
+            if (bad := settings.endpoint_problem("LOCAL_LLM_URL", self.base_url)):
+                log.warning("Own model URL refused at call time: %s", bad)
+                return self._fail()
         payload = {
             "call_language": LANG_NAMES.get(ctx.get("lang"), "English"),
             "situation": ("in a side conversation; the KYC is paused" if ctx.get("mode") == "side"
@@ -628,8 +636,12 @@ def _build(business: str):
             brain.budgets[model] = _Budget(GEMINI_RPM, GEMINI_RPD)
         return brain
     if p == "local":
-        return OpenAIBrain(business, _setting("LOCAL_LLM_URL"), _setting("LOCAL_LLM_KEY"),
-                           _setting("LOCAL_LLM_MODEL") or "default", LOCAL_TIMEOUT)
+        brain = OpenAIBrain(business, _setting("LOCAL_LLM_URL"), _setting("LOCAL_LLM_KEY"),
+                            _setting("LOCAL_LLM_MODEL") or "default", LOCAL_TIMEOUT)
+        from . import settings
+        if settings.source("LOCAL_LLM_URL", settings.current_org())[1] == "org":
+            brain.recheck = True   # an organisation's endpoint: re-check where it points before every request
+        return brain
     if p == "openai":
         return OpenAIBrain(business, "https://api.openai.com/v1", _setting("OPENAI_API_KEY"),
                            _setting("OPENAI_MODEL") or "gpt-5-mini", TIMEOUT)

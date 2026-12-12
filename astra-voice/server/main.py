@@ -2650,10 +2650,25 @@ def put_secrets(body: SecretsIn, staff: Staff = Depends(require("secrets")), db:
     return _secrets_out(db, scope)
 
 
+_LLM_BUNDLE_KEY = {"local": "LOCAL_LLM_URL", "gemini": "GEMINI_API_KEY", "claude": "ANTHROPIC_API_KEY", "openai": "OPENAI_API_KEY"}
+
+
 @app.post("/api/secrets/test")
 def test_secrets(body: SecretsTestIn, staff: Staff = Depends(require("secrets")), db: Session = Depends(get_db)):
     scope = _secret_scope(staff, body.org_id, db)
     settings.set_org(scope)
+    out = _run_secrets_test(body.what)
+    if scope is not None:
+        key = "TWILIO_ACCOUNT_SID" if body.what == "phone" else _LLM_BUNDLE_KEY.get(llm.status().get("provider"), "ASTRA_LLM")
+        if not settings.bundle_owner(key, scope):
+            # an organisation using the platform's setup learns only whether it works, not the platform's details
+            return {"ok": out["ok"], "detail": "Works, using the platform's setup." if out["ok"] else
+                    "Not working with the platform's setup. Add your own keys here, or ask the platform admin."}
+    return out
+
+
+def _run_secrets_test(what: str) -> dict:
+    body = SecretsTestIn(what=what)
     if body.what == "phone":
         st = telephony.status()
         if not st["ready"]:
@@ -2730,11 +2745,10 @@ def start_test_call(body: TestCallIn, staff: Staff = Depends(require("test_call"
         raise HTTPException(400, "Phone calls are not set up. An admin can add Twilio on the Secrets screen.")
     if _test_calls_today(db, staff.username) >= TEST_CALLS_PER_DAY:
         raise HTTPException(429, f"You have used your {TEST_CALLS_PER_DAY} test calls for today. Try again tomorrow.")
-    if staff.org_id:
-        since = (datetime.now(timezone.utc) - timedelta(days=1)).replace(tzinfo=None)
-        team = [u for (u,) in db.query(User.username).filter(User.org_id == staff.org_id)]
-        if db.query(TestCall).filter(TestCall.username.in_(team), TestCall.at >= since).count() >= TEST_CALLS_PER_ORG_DAY:
-            raise HTTPException(429, f"Your organisation has used its {TEST_CALLS_PER_ORG_DAY} test calls for today.")
+    since = (datetime.now(timezone.utc) - timedelta(days=1)).replace(tzinfo=None)
+    team = [u for (u,) in db.query(User.username).filter(_org_eq(User.org_id, staff.org_id))]   # platform staff share one cap
+    if db.query(TestCall).filter(TestCall.username.in_(team), TestCall.at >= since).count() >= TEST_CALLS_PER_ORG_DAY:
+        raise HTTPException(429, f"Your team has used its {TEST_CALLS_PER_ORG_DAY} test calls for today.")
     phone = security.indian_mobile(body.phone)
     if not phone:
         raise HTTPException(400, "Enter a 10-digit Indian mobile number (on a Twilio trial it must be a verified number).")
