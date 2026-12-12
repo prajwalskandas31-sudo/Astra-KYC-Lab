@@ -214,8 +214,14 @@ html.immersive .desk-hero h1 { font-size: clamp(30px, 3.8vw, 44px); }
 .todo .all-clear span { background: rgba(52, 211, 153, .15); color: #34d399; font-weight: 700; }
 
 .w-chart .bars { height: 150px; margin-top: auto; }
-.w-chart .bars .col { background: rgba(255,255,255,.05); max-width: 20px; }
-html.immersive .w-chart .bars .col i { background: linear-gradient(180deg, #8f89ff, #5b54e0); }
+/* all calls in teal-blue (as the completion ring), the completed part brighter green-teal on top; empty days faint */
+.w-chart .bars .col { background: linear-gradient(180deg, rgba(56, 189, 248, .7), rgba(34, 211, 238, .28)); max-width: 20px;
+  box-shadow: 0 0 14px -4px rgba(56, 189, 248, .45); }
+.w-chart .bars .col.none { background: rgba(56, 189, 248, .14); box-shadow: none; }
+html.immersive .w-chart .bars .col i { background: linear-gradient(180deg, #34d399, #22d3ee); }
+.w-chart .legend { margin-top: 10px; }
+.legend .lg-calls { background: linear-gradient(180deg, #38bdf8, rgba(34, 211, 238, .4)); }
+.legend .lg-done { background: linear-gradient(180deg, #34d399, #22d3ee); }
 html.immersive:not(.fx-still) .w-chart .bars .col { animation: grow .7s cubic-bezier(.2, .8, .2, 1) both; animation-delay: calc(var(--i) * 25ms); transform-origin: bottom; }
 @keyframes grow { from { transform: scaleY(0); } }
 
