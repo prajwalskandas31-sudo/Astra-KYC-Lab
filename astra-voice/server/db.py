@@ -236,6 +236,10 @@ class Form(Base):
     __tablename__ = "forms"
     id = Column(String, primary_key=True, default=_id)
     code = Column(String, nullable=False, default="")   # "A" in "FORM A"
+    # The form's number (Form 1, Form 2 ...): kept by every new version of the form, never given to another form,
+    # so a printed "Form 3" always means the same form. Callers can say it instead of the name.
+    serial = Column(Integer, nullable=True, index=True)
+    mime = Column(String, nullable=False, default="application/pdf")   # the upload: a PDF, or a photo / scan of the form
     title = Column(String, nullable=False)
     filename = Column(String, nullable=False)
     pdf = Column(LargeBinary, nullable=False)          # empty for forms designed in the app (printed from HTML)
@@ -247,7 +251,8 @@ class Form(Base):
     created_at = Column(DateTime(timezone=True), default=_now)
 
     def as_engine_dict(self) -> dict:
-        return {"id": self.id, "code": self.code, "title": self.title, "fields": json.loads(self.fields_json)}
+        return {"id": self.id, "serial": self.serial, "code": self.code, "title": self.title,
+                "fields": json.loads(self.fields_json)}
 
 
 class Workflow(Base):
@@ -445,7 +450,8 @@ def _migrate() -> None:
         "callbacks": [("flow", "VARCHAR NOT NULL DEFAULT 'kyc'"), ("created_by", "VARCHAR")],
         "staff_events": [("changes", "VARCHAR")],
         "organizations": [("profile_json", "VARCHAR"), ("call_hours", "VARCHAR"), ("calling_number", "VARCHAR")],
-        "forms": [("source", "VARCHAR NOT NULL DEFAULT 'pdf'"), ("updated_by", "VARCHAR")],
+        "forms": [("source", "VARCHAR NOT NULL DEFAULT 'pdf'"), ("updated_by", "VARCHAR"), ("serial", "INTEGER"),
+                  ("mime", "VARCHAR NOT NULL DEFAULT 'application/pdf'")],
     }
     with engine.begin() as conn:
         for table, cols in add.items():
@@ -474,6 +480,32 @@ def _migrate() -> None:
                          {"h": security.phone_index(security.decrypt(phone)), "i": rid})
 
 
+def number_forms(db: Session) -> None:
+    """Give forms from earlier versions a number. Versions of one form (same code, or same title) share it."""
+    rows = db.query(Form).order_by(Form.created_at).all()
+    if all(f.serial for f in rows):
+        return
+    by_code, by_title = {}, {}
+    for f in rows:
+        if f.serial:
+            if f.code:
+                by_code.setdefault(f.code, f.serial)
+            by_title.setdefault(f.title.strip().lower(), f.serial)
+    nxt = max((f.serial or 0 for f in rows), default=0)
+    for f in rows:
+        if f.serial:
+            continue
+        same = (by_code.get(f.code) if f.code else None) or by_title.get(f.title.strip().lower())
+        if not same:
+            nxt += 1
+            same = nxt
+        f.serial = same
+        if f.code:
+            by_code.setdefault(f.code, same)
+        by_title.setdefault(f.title.strip().lower(), same)
+    db.commit()
+
+
 def demo_mode() -> bool:
     return (os.getenv("DEMO_MODE") or "true").strip().lower() in ("1", "true", "yes", "on")
 
@@ -482,6 +514,7 @@ def init_db() -> None:
     Base.metadata.create_all(engine)
     _migrate()
     with SessionLocal() as db:
+        number_forms(db)
         # Sample customers only in demo mode: a real deployment starts empty (upload a CSV).
         if demo_mode() and db.query(Customer).count() == 0:
             seed(db)

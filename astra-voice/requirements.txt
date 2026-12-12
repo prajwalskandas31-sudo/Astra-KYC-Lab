@@ -7,3 +7,4 @@ cryptography==44.0.2
 anthropic>=2.18.0
 pypdf==5.4.0
 pypdfium2==5.15.2
+liteparse==2.23.3   # OCR for scanned forms and photos (OCRia-nano-1.5); model: lit models pull ocria-nano

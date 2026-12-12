@@ -13,7 +13,15 @@ from server.db import Callback, Customer, SessionLocal
 from tests.test_access import admin, invite_and_join, new_org, nine_digits
 
 IST = timezone(timedelta(hours=5, minutes=30))
-TOKEN = "fake-token"   # what tests/test_scenarios.twilio_sign signs with
+TOKEN = secrets.token_hex(16)   # a well-formed fake: the Secrets screen checks Twilio formats
+
+
+def _sid(tag: str) -> str:
+    """A well-formed fake Account SID, the same for the same tag within a run."""
+    return SIDS.setdefault(tag, "AC" + secrets.token_hex(16))
+
+
+SIDS: dict[str, str] = {}
 
 
 def _secrets(c, values, org_id=None):
@@ -62,7 +70,7 @@ def test_an_org_sets_up_then_calls_one_customer_and_queues_many(dialler):
     assert r.status_code == 400 and "Secrets" in r.json()["detail"]
 
     # the org admin adds their Twilio account and their details
-    _secrets(boss, {"TELEPHONY_PROVIDER": "twilio", "TWILIO_ACCOUNT_SID": "ACorgsetup", "TWILIO_AUTH_TOKEN": TOKEN,
+    _secrets(boss, {"TELEPHONY_PROVIDER": "twilio", "TWILIO_ACCOUNT_SID": _sid("ACorgsetup"), "TWILIO_AUTH_TOKEN": TOKEN,
                     "TELEPHONY_FROM": "+15550002222"})
     r = boss.put("/api/org", json={"spoken_name": "Kaveri Finance", "contact_email": "ops@kaveri.example",
                                    "call_hours": ""})
@@ -73,7 +81,7 @@ def test_an_org_sets_up_then_calls_one_customer_and_queues_many(dialler):
     # one customer: a real phone call straight from the Customers page, from the org's own account
     r = agent.post("/api/calls", json={"customer_id": ids[0], "channel": "phone"})
     assert r.status_code == 200, r.text
-    assert dialler[-1]["sid"] == "ACorgsetup" and dialler[-1]["from"] == "+15550002222"
+    assert dialler[-1]["sid"] == _sid("ACorgsetup") and dialler[-1]["from"] == "+15550002222"
     record = agent.get(f"/api/calls/{r.json()['call_id']}").json()
     assert "Kaveri Finance" in json.dumps(record)        # Astra introduces the organisation by its own name
 
@@ -94,11 +102,11 @@ def test_an_org_sets_up_then_calls_one_customer_and_queues_many(dialler):
     ours = _our_callbacks(ids)
     assert all(st == "done" and by == agent_name and call for st, by, call in ours.values()), ours
     assert {d["to"] for d in dialler if d["org"] == org} >= {c.phone for c in _customers(ids)}
-    assert all(d["sid"] == "ACorgsetup" for d in dialler if d["org"] == org)
+    assert all(d["sid"] == _sid("ACorgsetup") for d in dialler if d["org"] == org)
 
     # another organisation cannot queue this one's customers
     other, _, _ = invite_and_join(admin(), "org_admin", new_org())
-    _secrets(other, {"TELEPHONY_PROVIDER": "twilio", "TWILIO_ACCOUNT_SID": "ACother", "TWILIO_AUTH_TOKEN": TOKEN,
+    _secrets(other, {"TELEPHONY_PROVIDER": "twilio", "TWILIO_ACCOUNT_SID": _sid("ACother"), "TWILIO_AUTH_TOKEN": TOKEN,
                      "TELEPHONY_FROM": "+15550003333"})
     r = other.post("/api/calls/queue", json={"customer_ids": ids})
     assert r.json()["queued"] == 0 and {x["reason"] for x in r.json()["skipped"]} == {"not found"}
@@ -116,7 +124,7 @@ def test_queued_calls_can_be_scheduled_and_cancelled(dialler, monkeypatch):
     monkeypatch.setenv("CALL_WINDOW", "09:00-18:00")
     org = new_org()
     boss, _, _ = invite_and_join(admin(), "org_admin", org)
-    _secrets(boss, {"TELEPHONY_PROVIDER": "twilio", "TWILIO_ACCOUNT_SID": "ACsched", "TWILIO_AUTH_TOKEN": TOKEN,
+    _secrets(boss, {"TELEPHONY_PROVIDER": "twilio", "TWILIO_ACCOUNT_SID": _sid("ACsched"), "TWILIO_AUTH_TOKEN": TOKEN,
                     "TELEPHONY_FROM": "+15550004444"})
     ids = [_add(boss, f"Later {i}") for i in range(2)]
     tomorrow_7pm = (datetime.now(IST) + timedelta(days=1)).replace(hour=19, minute=0, second=0, microsecond=0)
@@ -161,7 +169,7 @@ def test_org_hours_stay_inside_the_platform_hours(monkeypatch):
 def test_no_call_is_placed_after_the_stop_and_live_calls_get_a_time_limit(monkeypatch):
     monkeypatch.setenv("PUBLIC_BASE_URL", "http://testserver")
     monkeypatch.setenv("TELEPHONY_PROVIDER", "twilio")
-    monkeypatch.setenv("TWILIO_ACCOUNT_SID", "ACplatform")
+    monkeypatch.setenv("TWILIO_ACCOUNT_SID", _sid("ACplatform"))
     monkeypatch.setenv("TWILIO_AUTH_TOKEN", TOKEN)
     monkeypatch.setenv("TELEPHONY_FROM", "+15550005555")
     sent = []
@@ -184,7 +192,7 @@ def test_no_call_is_placed_after_the_stop_and_live_calls_get_a_time_limit(monkey
 def test_the_worker_holds_queued_calls_outside_hours(dialler, monkeypatch):
     org = new_org()
     boss, _, _ = invite_and_join(admin(), "org_admin", org)
-    _secrets(boss, {"TELEPHONY_PROVIDER": "twilio", "TWILIO_ACCOUNT_SID": "ACclosed", "TWILIO_AUTH_TOKEN": TOKEN,
+    _secrets(boss, {"TELEPHONY_PROVIDER": "twilio", "TWILIO_ACCOUNT_SID": _sid("ACclosed"), "TWILIO_AUTH_TOKEN": TOKEN,
                     "TELEPHONY_FROM": "+15550006666"})
     cid = _add(boss, "After hours")
     assert boss.post("/api/calls/queue", json={"customer_ids": [cid]}).json()["queued"] == 1
@@ -201,7 +209,7 @@ def test_the_worker_holds_queued_calls_outside_hours(dialler, monkeypatch):
 @pytest.fixture
 def platform_twilio(monkeypatch):
     monkeypatch.setenv("TELEPHONY_PROVIDER", "twilio")
-    monkeypatch.setenv("TWILIO_ACCOUNT_SID", "ACplatform")
+    monkeypatch.setenv("TWILIO_ACCOUNT_SID", _sid("ACplatform"))
     monkeypatch.setenv("TWILIO_AUTH_TOKEN", TOKEN)
     monkeypatch.setenv("TELEPHONY_FROM", "+15550007777")
 
@@ -227,7 +235,7 @@ def test_an_org_requests_its_own_number_and_only_it_calls_their_customers(platfo
     assert page["calling_number"] == number and page["number_in_use"] == number
     cid = _add(boss, "Dedicated")
     assert boss.post("/api/calls", json={"customer_id": cid, "channel": "phone"}).status_code == 200
-    assert dialler[-1]["from"] == number and dialler[-1]["sid"] == "ACplatform"
+    assert dialler[-1]["from"] == number and dialler[-1]["sid"] == _sid("ACplatform")
 
     # nobody else can have it: not another org's dedicated number, nor another org's own account number
     other = new_org()
@@ -262,7 +270,7 @@ def test_an_org_requests_its_own_number_and_only_it_calls_their_customers(platfo
 def test_recordings_are_stored_encrypted_and_deleted_with_the_customer(dialler, monkeypatch):
     org = new_org()
     boss, _, _ = invite_and_join(admin(), "org_admin", org)
-    _secrets(boss, {"TELEPHONY_PROVIDER": "twilio", "TWILIO_ACCOUNT_SID": "ACaudio", "TWILIO_AUTH_TOKEN": TOKEN,
+    _secrets(boss, {"TELEPHONY_PROVIDER": "twilio", "TWILIO_ACCOUNT_SID": _sid("ACaudio"), "TWILIO_AUTH_TOKEN": TOKEN,
                     "TELEPHONY_FROM": "+15550008888"})
     cid = _add(boss, "Recorded")
     call_id = boss.post("/api/calls", json={"customer_id": cid, "channel": "phone"}).json()["call_id"]
@@ -276,7 +284,11 @@ def test_recordings_are_stored_encrypted_and_deleted_with_the_customer(dialler, 
     monkeypatch.setattr(m, "threading", types.SimpleNamespace(Thread=_Inline, Lock=threading.Lock))
     from fastapi.testclient import TestClient
     from server.main import app
-    from tests.test_scenarios import hook
+    from tests.test_scenarios import twilio_sign
+
+    def hook(raw, path, params):
+        sig = twilio_sign(f"http://testserver{path}", params, TOKEN)
+        return raw.post(path, data=params, headers={"x-twilio-signature": sig})
     rec = {"RecordingSid": "RE" + "b" * 32, "RecordingStatus": "completed", "RecordingDuration": "63"}
     q = f"call_id={call_id}&t={telephony.call_token(call_id)}"
     assert hook(TestClient(app), f"/api/telephony/twilio/recording?{q}", rec).status_code == 200
@@ -345,7 +357,7 @@ def test_queued_calls_can_be_edited_reordered_deleted_and_retried(dialler):
     org = new_org()
     boss, _, _ = invite_and_join(admin(), "org_admin", org)
     auditor, _, _ = invite_and_join(boss, "auditor", org)
-    _secrets(boss, {"TELEPHONY_PROVIDER": "twilio", "TWILIO_ACCOUNT_SID": "ACqueue", "TWILIO_AUTH_TOKEN": TOKEN,
+    _secrets(boss, {"TELEPHONY_PROVIDER": "twilio", "TWILIO_ACCOUNT_SID": _sid("ACqueue"), "TWILIO_AUTH_TOKEN": TOKEN,
                     "TELEPHONY_FROM": "+15550009999"})
     ids = [_add(boss, f"Queue {i}") for i in range(3)]
     at = (datetime.now(IST) + timedelta(days=1)).replace(hour=11, minute=0, second=0, microsecond=0)

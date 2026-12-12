@@ -7,10 +7,12 @@ import pytest
 
 from server import llm, settings, telephony
 from tests.test_access import admin, invite_and_join, new_org
-from tests.test_scenarios import hook
+from tests.test_scenarios import hook, twilio_sign
 
 FAKE = "test" + secrets.token_hex(6)        # made at run time: no key-like literal is committed
 ORG_KEY = "test" + secrets.token_hex(6)
+ORG_SID = "AC" + secrets.token_hex(16)            # well-formed fakes: the Secrets screen checks Twilio formats
+ORG_TOKEN = secrets.token_hex(16)
 
 
 def _field(body, name):
@@ -128,7 +130,7 @@ def org_twilio(monkeypatch):
     monkeypatch.setenv("PUBLIC_BASE_URL", "http://testserver")
     org = new_org()
     boss, name, _ = invite_and_join(admin(), "org_admin", org)
-    _save(boss, {"TELEPHONY_PROVIDER": "twilio", "TWILIO_ACCOUNT_SID": "ACorgfake", "TWILIO_AUTH_TOKEN": "fake-token",
+    _save(boss, {"TELEPHONY_PROVIDER": "twilio", "TWILIO_ACCOUNT_SID": ORG_SID, "TWILIO_AUTH_TOKEN": ORG_TOKEN,
                  "TELEPHONY_FROM": "+10000000001"})
     dialled = []
 
@@ -147,7 +149,7 @@ def test_test_calls_use_the_orgs_twilio_are_limited_and_recorded(org_twilio, mon
     assert r.status_code == 200, r.text
     cid = r.json()["call_id"]
     assert r.json()["answers"] == {"date_of_birth": "1990-01-15", "pan_last4": "1234"}
-    assert dialled[-1][2] == "ACorgfake" and dialled[-1][3] is True      # the org's own account, recording on
+    assert dialled[-1][2] == ORG_SID and dialled[-1][3] is True      # the org's own account, recording on
     assert boss.post("/api/test-calls", json={"phone": "9845011223"}).status_code == 200
     third = boss.post("/api/test-calls", json={"phone": "9845011223"})
     assert third.status_code == 429
@@ -160,7 +162,8 @@ def test_test_calls_use_the_orgs_twilio_are_limited_and_recorded(org_twilio, mon
     from server.main import app
     raw = TestClient(app)
     assert hook(raw, f"/api/telephony/twilio/recording?{q}", rec, sign=False).status_code == 403
-    assert hook(raw, f"/api/telephony/twilio/recording?{q}", rec).status_code == 200
+    signed = {"x-twilio-signature": twilio_sign(f"http://testserver/api/telephony/twilio/recording?{q}", rec, ORG_TOKEN)}
+    assert raw.post(f"/api/telephony/twilio/recording?{q}", data=rec, headers=signed).status_code == 200
     assert boss.get(f"/api/calls/{cid}").json()["recording"]["seconds"] == 41
     audio = boss.get(f"/api/calls/{cid}/recording")
     assert audio.status_code == 200 and audio.content == b"ID3fake-mp3" and audio.headers["content-type"] == "audio/mpeg"
@@ -193,3 +196,110 @@ def test_secret_tests_do_not_reveal_the_platforms_setup_to_orgs(monkeypatch):
     r = boss.post("/api/secrets/test", json={"what": "phone"}).json()
     assert r["ok"] and "Platform Secret Name" not in r["detail"] and "platform's setup" in r["detail"]
     assert "Platform Secret Name" in admin().post("/api/secrets/test", json={"what": "phone"}).json()["detail"]
+
+
+# ------------------------------------------------------------------ Twilio set up on the Secrets screen
+def test_secrets_screen_catches_twilio_copy_paste_mistakes():
+    boss, _, _ = invite_and_join(admin(), "org_admin", new_org())
+    api_key_sid = "SK" + secrets.token_hex(16)                          # an API key SID pasted as the Auth Token
+    r = boss.put("/api/secrets", json={"values": {"TWILIO_AUTH_TOKEN": api_key_sid}})
+    assert r.status_code == 400 and "API key SID" in r.json()["detail"] and api_key_sid not in r.text
+    assert boss.put("/api/secrets", json={"values": {"TWILIO_ACCOUNT_SID": "12345"}}).status_code == 400
+    assert boss.put("/api/secrets", json={"values": {"TELEPHONY_FROM": "098450 11223"}}).status_code == 400
+
+
+def test_saving_twilio_keys_turns_phone_calls_on_and_says_what_is_missing(monkeypatch):
+    monkeypatch.setenv("TELEPHONY_PROVIDER", "none")
+    monkeypatch.delenv("PUBLIC_BASE_URL", raising=False)
+    org = new_org()
+    boss, _, _ = invite_and_join(admin(), "org_admin", org)
+    out = _save(boss, {"TELEPHONY_PROVIDER": "", "TWILIO_ACCOUNT_SID": "AC" + secrets.token_hex(16),
+                       "TWILIO_AUTH_TOKEN": secrets.token_hex(16), "TELEPHONY_FROM": "+10000000003"})
+    assert _field(out, "TELEPHONY_PROVIDER")["value"] == "twilio"           # chosen for them: keys alone did nothing before
+    assert out["phone"]["ready"] is False and any("PUBLIC_BASE_URL" in w for w in out["phone"]["warnings"])
+    assert "PUBLIC_BASE_URL" not in [f["name"] for g in out["groups"] for f in g["fields"]]   # platform setting only
+    assert boss.put("/api/secrets", json={"values": {"PUBLIC_BASE_URL": "https://evil.example.com"}}).status_code == 403
+
+    a = admin()
+    assert a.put("/api/secrets", json={"values": {"PUBLIC_BASE_URL": "http://localhost:3000"}}).status_code == 400
+    _save(a, {"PUBLIC_BASE_URL": "https://kyc.example.com/"})
+    try:
+        assert telephony.base_url() == "https://kyc.example.com"
+        assert boss.get("/api/secrets").json()["phone"]["ready"] is True
+        # the call screen now offers the phone, and a phone call dials with the organisation's own account
+        dialled = []
+        monkeypatch.setattr(telephony, "place_call", lambda to, cid: (dialled.append(settings.get("TWILIO_ACCOUNT_SID")) or True, "CAx"))
+        cust = boss.post("/api/customers", json={"name": "Phone Test", "phone": "9845" + str(secrets.randbelow(10**6)).zfill(6),
+                                                  "date_of_birth": "1990-01-15", "pan_last4": "1234", "language": "en",
+                                                  "address": "1 MG Road, Hubli 580020"})
+        assert cust.status_code == 200, cust.text
+        r = boss.post("/api/calls", json={"customer_id": cust.json()["id"], "language": "en", "channel": "phone"})
+        assert r.status_code == 200, r.text
+        with settings.use_org(org):
+            assert dialled == [settings.get("TWILIO_ACCOUNT_SID")]
+    finally:
+        _save(a, {"PUBLIC_BASE_URL": ""})
+
+
+def test_twilio_keys_without_a_provider_explain_why_calls_stay_in_the_browser(monkeypatch):
+    monkeypatch.setenv("TELEPHONY_PROVIDER", "none")
+    monkeypatch.setenv("TWILIO_ACCOUNT_SID", "AC" + secrets.token_hex(16))
+    st = telephony.status()
+    assert not st["ready"] and any("Choose twilio" in w for w in st["warnings"])
+
+
+def test_an_api_key_sid_as_token_stops_dialling_and_a_401_is_explained(monkeypatch):
+    monkeypatch.setenv("TELEPHONY_PROVIDER", "twilio")
+    monkeypatch.setenv("TWILIO_ACCOUNT_SID", "AC" + secrets.token_hex(16))
+    monkeypatch.setenv("TWILIO_AUTH_TOKEN", "SK" + secrets.token_hex(16))   # saved before the Secrets screen checked it
+    monkeypatch.setenv("TELEPHONY_FROM", "+10000000004")
+    monkeypatch.setenv("PUBLIC_BASE_URL", "https://kyc.example.com")
+    st = telephony.status()
+    assert not st["ready"] and any("API key SID" in w for w in st["warnings"])
+
+    class Refused:
+        status_code = 401
+
+        def json(self):
+            return {"code": 20003, "message": "Authenticate"}
+    assert "Auth Token" in telephony._twilio_error(Refused())
+
+    class Trial:
+        status_code = 400
+
+        def json(self):
+            return {"code": 21219, "message": "The number is unverified. Trial accounts cannot call unverified numbers."}
+    assert "21219" in telephony._twilio_error(Trial()) and "unverified" in telephony._twilio_error(Trial())
+
+
+def test_trial_accounts_get_the_call_with_fewer_options(monkeypatch):
+    monkeypatch.setenv("TELEPHONY_PROVIDER", "twilio")
+    monkeypatch.setenv("TWILIO_ACCOUNT_SID", "AC" + secrets.token_hex(16))
+    monkeypatch.setenv("TWILIO_AUTH_TOKEN", secrets.token_hex(16))
+    monkeypatch.setenv("TELEPHONY_FROM", "+10000000005")
+    monkeypatch.setenv("PUBLIC_BASE_URL", "https://kyc.example.com")
+    monkeypatch.setenv("RECORD_CALLS", "on")
+    import httpx
+    sent = []
+
+    class R:
+        def __init__(self, code, body):
+            self.status_code, self._body = code, body
+
+        def json(self):
+            return self._body
+
+    def post(url, data, auth, timeout):
+        sent.append(dict(data))
+        if "Record" in data or "StatusCallbackEvent" in data:
+            return R(400, {"code": 0, "message": "Invalid or disallowed parameters provided - trial accounts have limited parameter access"})
+        return R(201, {"sid": "CA" + "b" * 32})
+    monkeypatch.setattr(httpx, "post", post)
+    ok, ref = telephony.place_call("9845011223", "trialcall1")
+    assert ok and ref == "CA" + "b" * 32 and len(sent) == 2 and "Record" in sent[0] and "Record" not in sent[1]
+    assert "Url" in sent[1] and "/api/telephony/twilio/answer" in sent[1]["Url"]
+
+    sent.clear()
+    monkeypatch.setattr(httpx, "post", lambda url, data, auth, timeout: sent.append(1) or R(400, {"code": 21211, "message": "Invalid To number"}))
+    ok, ref = telephony.place_call("9845011223", "trialcall2")
+    assert not ok and "21211" in ref and len(sent) == 1                       # other errors are not retried

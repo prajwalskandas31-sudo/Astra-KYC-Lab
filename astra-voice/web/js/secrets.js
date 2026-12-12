@@ -32,7 +32,8 @@ function row(f) {
   const who = f.own && f.updated_by ? ` · saved by ${esc(f.updated_by)} ${esc(fmtTime(f.updated_at))}` : "";
   return `<tr>
     <td style="width:30%"><strong>${esc(f.label)}</strong><div class="sub">${esc(f.help)}</div></td>
-    <td>${input(f)}${f.secret ? ` <button class="btn small" type="button" data-show="f_${esc(f.name)}" title="Show what you typed">Show</button>` : ""}</td>
+    <td>${input(f)}${f.secret ? ` <button class="btn small" type="button" data-show="f_${esc(f.name)}" title="Show what you typed">Show</button>` : ""}
+      ${f.secret && f.set ? `<div class="sub">${f.value ? `Saved: <code>${esc(f.value)}</code>. For safety the full key is never shown again; type a new one to replace it.` : "Set (inherited)."}</div>` : ""}</td>
     <td style="white-space:nowrap"><span class="${cls}">${label}</span><div class="sub">${who}</div></td>
     <td>${f.own ? `<button class="btn small" type="button" data-clear="${esc(f.name)}" title="Remove this organisation's value and use the inherited one">Clear</button>` : ""}</td>
   </tr>`;
@@ -45,9 +46,17 @@ function render(body) {
       <div class="toolbar"><h2 style="margin:0">${esc(g.label)}</h2><span class="spacer"></span>
         ${TESTS[g.key] ? `<button class="btn small" type="button" data-test="${TESTS[g.key][0]}">${TESTS[g.key][1]}</button>` : ""}
         <button class="btn primary small" type="button" data-save="${esc(g.key)}">Save</button></div>
+      ${g.key === "phone" ? phoneState(body.phone) : ""}
       <div class="table-wrap"><table><tbody>${g.fields.map(row).join("")}</tbody></table></div>
       <div class="test-out" data-out="${esc(g.key)}"></div>
     </section>`).join("");
+}
+
+function phoneState(p) {
+  if (!p) return "";
+  if (p.ready) return `<div class="banner info" style="margin:8px 0">✓ Phone calls are ready (${esc(p.provider)}). The call screen shows "Call by phone".</div>`;
+  const why = p.warnings.length ? p.warnings.map(esc).join("<br>") : "Phone call provider is none, so calls run in the browser only.";
+  return `<div class="banner warn" style="margin:8px 0">⚠ Phone calls are off, so the call screen offers browser calls only.<br>${why}</div>`;
 }
 
 function flash(text, kind = "info") {
