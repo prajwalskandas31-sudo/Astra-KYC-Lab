@@ -18,26 +18,72 @@
     <span class="spacer"></span>
   </header>
   <main>
-    <h1>Admin</h1>
+    <h1 id="title">Admin</h1>
     <div id="msg"></div>
-    <section class="card" id="warnCard"><h2>System checks</h2><div id="warnings">Loading…</div></section>
 
-    <section class="card admin-only" style="margin-top:16px">
-      <h2>Staff accounts</h2>
-      <div class="table-wrap"><table>
-        <thead><tr><th>User</th><th>Role</th><th>Active</th><th>Last login</th><th></th></tr></thead>
-        <tbody id="users"></tbody>
-      </table></div>
-      <form id="newUser" class="inline-form">
-        <input id="nu" placeholder="username" required pattern="[A-Za-z0-9._-]{3,40}">
-        <input id="np" placeholder="password (10+ chars)" type="password" required minlength="10">
-        <select id="nr"><option>agent</option><option>reviewer</option><option>auditor</option><option>admin</option></select>
-        <button class="btn primary small">Add user</button>
-      </form>
-      <p class="foot">Roles: <b>agent</b> runs calls · <b>reviewer</b> approves corrections · <b>auditor</b> read-only records and metrics · <b>admin</b> everything.</p>
+    <section class="card" id="profile">
+      <h2>My profile</h2>
+      <p id="whoami" class="lede"></p>
+      <h3 style="margin:14px 0 6px;font-size:15px">Sign-in options</h3>
+      <p class="foot" style="margin-top:0">Connect a Google, Microsoft or GitHub account to sign in with one click. It is matched by that account, not by email.</p>
+      <div id="identities"></div>
+      <div id="connect" class="sso" style="max-width:360px"></div>
     </section>
 
-    <section class="card" style="margin-top:16px">
+    <section class="card" id="warnCard" data-perm="admin" style="margin-top:16px"><h2>System checks</h2><div id="warnings">Loading…</div></section>
+
+    <section class="card" data-perm="orgs" style="margin-top:16px">
+      <h2>Organisations</h2>
+      <p class="foot" style="margin-top:0">Each organisation sees only its own customers, calls and workflows. Switch off features it should not use; that removes them for everyone in it, whatever their role. To give an organisation its admin, invite someone as <b>Organisation admin</b> below.</p>
+      <div class="table-wrap"><table>
+        <thead><tr><th>Organisation</th><th>Features</th><th>Admins</th><th>People</th><th>Customers</th><th></th></tr></thead>
+        <tbody id="orgs"></tbody>
+      </table></div>
+      <form id="newOrg" class="inline-form" style="align-items:center">
+        <input id="orgName" placeholder="Organisation name" required minlength="2" maxlength="80">
+        <span id="orgFeatures"></span>
+        <button class="btn primary small">Add organisation</button>
+      </form>
+    </section>
+
+    <section class="card" data-perm="team" style="margin-top:16px">
+      <h2>Invite people</h2>
+      <p class="foot" style="margin-top:0">Pick what they will be able to do. The role (and organisation) is fixed in the invite; they choose their own username and password, and can connect Google later.</p>
+      <form id="invite">
+        <div class="role-pick" id="rolePick"></div>
+        <div class="inline-form" style="margin-top:0;align-items:center">
+          <select id="invOrg" class="select-sm" aria-label="Organisation" hidden></select>
+          <input id="invNote" placeholder="Who is it for? (optional, e.g. name or email)" maxlength="120" style="min-width:260px">
+          <label class="sub">Expires in <select id="invDays" class="select-sm"><option value="1">1 day</option><option value="7" selected>7 days</option><option value="30">30 days</option></select></label>
+          <button class="btn primary small">Create invite link</button>
+        </div>
+      </form>
+      <div id="inviteLink"></div>
+      <h3 style="margin:18px 0 6px;font-size:15px">Invites</h3>
+      <div class="table-wrap"><table>
+        <thead><tr><th>For</th><th>Role</th><th>Organisation</th><th>Status</th><th>Expires</th><th>By</th><th></th></tr></thead>
+        <tbody id="invites"></tbody>
+      </table></div>
+    </section>
+
+    <section class="card" data-perm="team" style="margin-top:16px">
+      <h2>Team</h2>
+      <div class="table-wrap"><table>
+        <thead><tr><th>User</th><th>Role</th><th>Organisation</th><th>Active</th><th>Last login</th><th></th></tr></thead>
+        <tbody id="users"></tbody>
+      </table></div>
+      <details style="margin-top:10px"><summary class="sub">Add someone directly with a password instead</summary>
+      <form id="newUser" class="inline-form">
+        <input id="nu" placeholder="username" required pattern="[A-Za-z0-9._\-]{3,40}">
+        <input id="np" placeholder="password (10+ chars)" type="password" required minlength="10">
+        <select id="nr"></select>
+        <select id="no" hidden></select>
+        <button class="btn primary small">Add user</button>
+      </form></details>
+      <p class="foot">Roles: <b>Platform admin</b> everything · <b>Organisation admin</b> runs one organisation (customers, calls, workflows, review, team) · <b>Reviewer</b> approves corrections · <b>Agent</b> runs calls · <b>Auditor</b> read-only records and metrics.</p>
+    </section>
+
+    <section class="card" data-perm="customers" style="margin-top:16px">
       <h2>Callbacks</h2>
       <p class="foot">Created by missed calls, "call me later" and unanswered calls. Times are kept inside the calling window (default 9 am to 8 pm IST). With a phone provider set, they are dialled automatically; otherwise start them from here.</p>
       <div class="table-wrap"><table>
@@ -46,14 +92,14 @@
       </table></div>
     </section>
 
-    <section class="card admin-only" style="margin-top:16px">
+    <section class="card" data-perm="admin" style="margin-top:16px">
       <h2>Data retention (DPDP)</h2>
       <p id="retention"></p>
       <button class="btn small" id="purge">Run retention purge now</button>
       <p class="foot">Runs automatically every day. Deletes calls, transcripts and SMS logs older than the retention period. Customers can also ask for erasure: use <em>Erase</em> on the Customers page.</p>
     </section>
 
-    <section class="card" style="margin-top:16px"><h2>Audit anchors</h2><div id="anchors"></div></section>
+    <section class="card" data-perm="audit" style="margin-top:16px"><h2>Audit anchors</h2><div id="anchors"></div></section>
 
     <section class="card" style="margin-top:16px">
       <h2>Language review (native speakers)</h2>
@@ -64,7 +110,7 @@
       </table></div></details>
     </section>
 
-    <section class="card" style="margin-top:16px">
+    <section class="card" data-perm="audit" style="margin-top:16px">
       <h2>Staff activity log</h2>
       <div class="table-wrap"><table>
         <thead><tr><th>When</th><th>User</th><th>Action</th><th>Target</th><th>Detail</th></tr></thead>

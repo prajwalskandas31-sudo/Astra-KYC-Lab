@@ -1,19 +1,95 @@
-import { api, esc, fmtTime, staffNav, LANG_LABEL, loadConfig } from "./common.js";
+import { api, esc, fmtTime, staffNav, LANG_LABEL, loadConfig, param, SSO_LOGOS } from "./common.js";
 
 const $ = (id) => document.getElementById(id);
 const msg = (html, kind = "info") => { $("msg").innerHTML = html ? `<div class="banner ${kind}">${html}</div>` : ""; };
-let me;
+const can = (p) => me.permissions.includes(p);
+let me, roles = [], orgList = [], featureList = [];
+
+// ------------------------------------------------------------------ my profile + sign-in options
+async function profile() {
+  $("whoami").innerHTML = `Signed in as <strong>${esc(me.username)}</strong> · ${esc(me.role_label || me.role)}`
+    + (me.org ? ` in <strong>${esc(me.org)}</strong>` : me.role === "admin" ? " (all organisations)" : "");
+  const r = await api("/auth/identities");
+  const linked = new Set(r.linked.map((i) => i.provider));
+  $("identities").innerHTML = r.linked.length ? `<ul style="margin:0 0 10px;padding-left:18px">${r.linked.map((i) => `<li>
+      <strong>${esc(i.name)}</strong>${i.email ? ` (${esc(i.email)})` : ""} · connected ${esc(fmtTime(i.created_at))}
+      ${i.last_used ? ` · last used ${esc(fmtTime(i.last_used))}` : ""}
+      <button class="btn small" data-unlink="${esc(i.id)}">Disconnect</button></li>`).join("")}</ul>`
+    : `<p class="sub" style="margin:0 0 10px">No sign-in accounts connected yet.</p>`;
+  const open = r.providers.filter((p) => !linked.has(p.id));
+  $("connect").innerHTML = open.map((p) => `<button class="sso-btn" data-link="${esc(p.id)}">${SSO_LOGOS[p.id] || ""}Connect ${esc(p.name)}</button>`).join("")
+    || (r.providers.length ? "" : `<p class="foot" style="margin:0">Google / Microsoft / GitHub sign-in is not set up on this server (see <code>.env.example</code>).</p>`);
+}
+
+// ------------------------------------------------------------------ organisations
+const featureBoxes = (have, name) => featureList.map((f) => `<label class="feat"><input type="checkbox" name="${name}" value="${esc(f.id)}" ${have.includes(f.id) ? "checked" : ""}>${esc(f.label)}</label>`).join("");
+
+async function orgs() {
+  const r = await api("/orgs");
+  featureList = r.features;
+  orgList = r.orgs;
+  $("orgFeatures").innerHTML = featureBoxes(featureList.map((f) => f.id), "nf");
+  $("orgs").innerHTML = orgList.length ? orgList.map((o) => `<tr data-org="${esc(o.id)}">
+    <td><strong>${esc(o.name)}</strong>${o.active ? "" : ` <span class="tag">switched off</span>`}</td>
+    <td>${featureBoxes(o.features, `f-${o.id}`)}</td>
+    <td>${o.admins.length ? o.admins.map(esc).join(", ") : `<span class="sub">none yet: invite one</span>`}</td>
+    <td class="num">${o.members}</td><td class="num">${o.customers}</td>
+    <td style="text-align:right;white-space:nowrap"><button class="btn small" data-org-invite="${esc(o.id)}">Invite admin</button>
+      <button class="btn small ${o.active ? "danger" : ""}" data-org-active="${esc(o.id)}" data-on="${o.active}">${o.active ? "Switch off" : "Switch on"}</button></td></tr>`).join("")
+    : `<tr><td colspan="6" class="empty">No organisations yet. Everyone is platform staff.</td></tr>`;
+  fillOrgSelects();
+}
+
+function fillOrgSelects() {
+  const platform = !me.org_id;
+  for (const id of ["invOrg", "no"]) {
+    const sel = $(id);
+    sel.hidden = !platform || !orgList.length;
+    sel.innerHTML = `<option value="">Platform (no organisation)</option>` + orgList.filter((o) => o.active).map((o) => `<option value="${esc(o.id)}">${esc(o.name)}</option>`).join("");
+  }
+  syncOrgChoice();
+}
+
+// org_admin needs an organisation; platform admin must not have one
+function syncOrgChoice() {
+  const role = document.querySelector('input[name="role"]:checked')?.value;
+  const sel = $("invOrg");
+  if (sel.hidden) return;
+  [...sel.options].forEach((o) => { o.disabled = (role === "org_admin" && !o.value) || (role === "admin" && !!o.value); });
+  if (sel.selectedOptions[0]?.disabled) sel.value = [...sel.options].find((o) => !o.disabled)?.value ?? "";
+}
+
+// ------------------------------------------------------------------ invites + team
+function renderRoles() {
+  const start = roles.some((r) => r.id === "agent") ? "agent" : roles[0]?.id;
+  $("rolePick").innerHTML = roles.map((r) => `<label><span><input type="radio" name="role" value="${esc(r.id)}" ${r.id === start ? "checked" : ""}><strong>${esc(r.label)}</strong></span><small>${esc(r.about)}</small></label>`).join("");
+  $("nr").innerHTML = roles.map((r) => `<option value="${esc(r.id)}" ${r.id === start ? "selected" : ""}>${esc(r.label)}</option>`).join("");
+}
+
+async function invites() {
+  const list = await api("/invites");
+  const label = { pending: "Waiting", used: "Joined", expired: "Expired", revoked: "Withdrawn" };
+  $("invites").innerHTML = list.length ? list.map((i) => `<tr>
+    <td>${esc(i.note || "—")}</td><td>${esc(i.role_label)}</td><td>${esc(i.org || "Platform")}</td>
+    <td>${esc(label[i.state] || i.state)}${i.used_by ? ` as <strong>${esc(i.used_by)}</strong>` : ""}</td>
+    <td>${esc(fmtTime(i.expires_at))}</td><td>${esc(i.created_by)}</td>
+    <td style="text-align:right">${i.state === "pending" ? `<button class="btn small" data-revoke="${esc(i.id)}">Withdraw</button>` : ""}</td></tr>`).join("")
+    : `<tr><td colspan="7" class="empty">No invites yet.</td></tr>`;
+}
 
 async function users() {
   const list = await api("/users");
   $("users").innerHTML = list.map((u) => `<tr>
     <td><strong>${esc(u.username)}</strong></td>
-    <td><select data-role="${esc(u.id)}">${["agent", "reviewer", "auditor", "admin"].map((r) => `<option ${r === u.role ? "selected" : ""}>${r}</option>`).join("")}</select></td>
+    <td><select data-role="${esc(u.id)}" aria-label="Role of ${esc(u.username)}">${roles.filter((r) => u.org_id ? !r.platform_only : !r.org_only)
+      .map((r) => `<option value="${esc(r.id)}" ${r.id === u.role ? "selected" : ""}>${esc(r.label)}</option>`).join("")}</select></td>
+    <td>${esc(u.org || "Platform")}</td>
     <td>${u.active ? "Yes" : "No"}</td><td>${esc(fmtTime(u.last_login))}</td>
     <td style="text-align:right">${u.username === me.username ? "" :
       `<button class="btn small" data-toggle="${esc(u.id)}" data-active="${u.active}">${u.active ? "Deactivate" : "Activate"}</button>`}</td></tr>`).join("");
 }
 
+// ------------------------------------------------------------------ the rest of the admin page
 async function callbacks() {
   const list = await api("/callbacks");
   const why = { missed_call: "Missed call from customer", customer_request: "Customer asked to call later", no_answer: "No answer", staff: "Staff" };
@@ -46,8 +122,10 @@ async function events() {
   $("events").innerHTML = list.map((e) => `<tr><td>${esc(fmtTime(e.at))}</td><td>${esc(e.user)}</td><td>${esc(e.action)}</td><td>${esc(e.target || "")}</td><td class="sub">${esc(e.detail || "")}</td></tr>`).join("");
 }
 
+// ------------------------------------------------------------------ actions
 document.body.addEventListener("click", async (e) => {
-  const t = e.target;
+  const t = e.target.closest("button");
+  if (!t) return;
   try {
     if (t.dataset.toggle) {
       await api(`/users/${t.dataset.toggle}`, { method: "PATCH", body: { active: t.dataset.active !== "true" } });
@@ -59,18 +137,81 @@ document.body.addEventListener("click", async (e) => {
       const r = await api("/admin/retention/run", { method: "POST" });
       msg(`Retention purge done: ${r.calls_deleted} call(s), ${r.turns_deleted} transcript line(s), ${r.sms_deleted} SMS deleted (older than ${esc(r.cutoff)}).`);
       events();
+    } else if (t.dataset.link) {
+      const r = await api(`/auth/sso/${encodeURIComponent(t.dataset.link)}/link`, { method: "POST" });
+      location.href = r.url;
+    } else if (t.dataset.unlink) {
+      await api(`/auth/identities/${t.dataset.unlink}`, { method: "DELETE" });
+      msg("Disconnected.");
+      profile();
+    } else if (t.dataset.revoke) {
+      await api(`/invites/${t.dataset.revoke}`, { method: "DELETE" });
+      invites();
+    } else if (t.dataset.orgActive) {
+      await api(`/orgs/${t.dataset.orgActive}`, { method: "PATCH", body: { active: t.dataset.on !== "true" } });
+      msg(t.dataset.on === "true" ? "Organisation switched off: its people can no longer sign in." : "Organisation switched on.");
+      orgs();
+    } else if (t.dataset.orgInvite) {
+      const radio = document.querySelector('input[name="role"][value="org_admin"]');
+      if (radio) radio.checked = true;
+      $("invOrg").value = t.dataset.orgInvite;
+      syncOrgChoice();
+      $("invNote").focus();
+      $("invite").scrollIntoView({ behavior: "smooth", block: "center" });
+    } else if (t.id === "copyLink") {
+      await navigator.clipboard.writeText($("linkText").value);
+      t.textContent = "Copied";
     }
   } catch (err) { msg(esc(err.message), "bad"); }
 });
+
 document.body.addEventListener("change", async (e) => {
-  if (!e.target.dataset.role) return;
-  try { await api(`/users/${e.target.dataset.role}`, { method: "PATCH", body: { role: e.target.value } }); msg("Role updated. That user must log in again."); }
-  catch (err) { msg(esc(err.message), "bad"); users(); }
+  const el = e.target;
+  if (el.name === "role") return syncOrgChoice();
+  if (el.dataset.role) {
+    try { await api(`/users/${el.dataset.role}`, { method: "PATCH", body: { role: el.value } }); msg("Role updated. That user must log in again."); }
+    catch (err) { msg(esc(err.message), "bad"); users(); }
+    return;
+  }
+  const row = el.closest("tr[data-org]");
+  if (row && el.type === "checkbox") {
+    const features = [...row.querySelectorAll('input[type="checkbox"]:checked')].map((x) => x.value);
+    try { await api(`/orgs/${row.dataset.org}`, { method: "PATCH", body: { features } }); msg("Features updated. They apply to that organisation straight away."); }
+    catch (err) { msg(esc(err.message), "bad"); orgs(); }
+  }
 });
+
+$("invite").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const role = document.querySelector('input[name="role"]:checked')?.value;
+  try {
+    const r = await api("/invites", { method: "POST", body: {
+      role, org_id: $("invOrg").hidden ? null : ($("invOrg").value || null),
+      note: $("invNote").value, days: Number($("invDays").value) } });
+    const url = `${location.origin}${r.path}`;
+    $("inviteLink").innerHTML = `<div class="banner info">Invite for <strong>${esc(r.role_label)}</strong>${r.org ? ` in <strong>${esc(r.org)}</strong>` : ""}, valid until ${esc(fmtTime(r.expires_at))}. Send this link; it works once and is shown only now.
+      <div class="link-box"><input id="linkText" readonly value="${esc(url)}" aria-label="Invite link"><button type="button" class="btn small primary" id="copyLink">Copy</button></div></div>`;
+    $("invNote").value = "";
+    invites();
+  } catch (err) { msg(esc(err.message), "bad"); }
+});
+
+$("newOrg").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const features = [...document.querySelectorAll('input[name="nf"]:checked')].map((x) => x.value);
+  try {
+    await api("/orgs", { method: "POST", body: { name: $("orgName").value, features } });
+    $("orgName").value = "";
+    msg("Organisation added. Now invite its admin.");
+    orgs();
+  } catch (err) { msg(esc(err.message), "bad"); }
+});
+
 $("newUser").addEventListener("submit", async (e) => {
   e.preventDefault();
   try {
-    await api("/users", { method: "POST", body: { username: $("nu").value, password: $("np").value, role: $("nr").value } });
+    await api("/users", { method: "POST", body: { username: $("nu").value, password: $("np").value, role: $("nr").value,
+      org_id: $("no").hidden ? null : ($("no").value || null) } });
     e.target.reset();
     msg("User added.");
     users();
@@ -79,14 +220,28 @@ $("newUser").addEventListener("submit", async (e) => {
 
 (async () => {
   me = await staffNav();
-  const isAdmin = me.role === "admin";
-  document.querySelectorAll(".admin-only").forEach((el) => { el.hidden = !isAdmin; });
-  const cfg = await loadConfig();
-  $("retention").textContent = `Call records are kept for ${cfg.retention_days} days, then deleted.`;
-  const w = await api("/system/warnings");
-  $("warnings").innerHTML = w.warnings.length ? w.warnings.map((x) => `<div class="banner warn">⚠ ${esc(x)}</div>`).join("")
-    : `<p>✅ No configuration warnings.</p>`;
-  const jobs = [callbacks(), anchorsBox(), languages(), events()];
-  if (isAdmin) jobs.push(users());
+  document.querySelectorAll("[data-perm]").forEach((el) => { el.hidden = !can(el.dataset.perm); });
+  const adminish = can("audit") || can("team");
+  $("title").textContent = adminish ? (me.org ? `${me.org} · Admin` : "Admin") : "My profile";
+  if (param("sso_error")) msg(esc(param("sso_error")), "bad");
+  else if (param("linked")) msg("Connected. You can now sign in with it.");
+  const jobs = [profile(), languages()];
+  if (can("admin")) {
+    const cfg = await loadConfig();
+    $("retention").textContent = `Call records are kept for ${cfg.retention_days} days, then deleted.`;
+    jobs.push(api("/system/warnings").then((w) => {
+      $("warnings").innerHTML = w.warnings.length ? w.warnings.map((x) => `<div class="banner warn">⚠ ${esc(x)}</div>`).join("")
+        : `<p>✅ No configuration warnings.</p>`;
+    }));
+  }
+  if (can("customers")) jobs.push(callbacks());
+  if (can("audit")) jobs.push(anchorsBox(), events());
+  if (can("team")) {
+    roles = await api("/roles");
+    renderRoles();
+    jobs.push(users(), invites());
+    if (can("orgs")) jobs.push(orgs()); else fillOrgSelects();
+  }
   await Promise.allSettled(jobs);
+  if (location.hash === "#profile") $("profile").scrollIntoView({ block: "start" });
 })();

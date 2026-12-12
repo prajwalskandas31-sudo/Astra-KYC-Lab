@@ -1,6 +1,12 @@
 // Shared helpers for all pages.
 export const LANG_LABEL = { auto: "📍 Auto (by location)", en: "English", hi: "हिंदी Hindi", kn: "ಕನ್ನಡ Kannada", ta: "தமிழ் Tamil", te: "తెలుగు Telugu",
   mr: "मराठी Marathi", bn: "বাংলা Bengali", gu: "ગુજરાતી Gujarati", ml: "മലയാളം Malayalam", pa: "ਪੰਜਾਬੀ Punjabi", or: "ଓଡ଼ିଆ Odia" };
+// Sign-in provider marks (login page and profile).
+export const SSO_LOGOS = {
+  google: '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="#4285F4" d="M23.5 12.3c0-.8-.1-1.6-.2-2.3H12v4.5h6.5a5.6 5.6 0 0 1-2.4 3.6v3h3.9c2.3-2.1 3.5-5.2 3.5-8.8z"/><path fill="#34A853" d="M12 24c3.2 0 6-1.1 7.9-2.9l-3.9-3c-1.1.7-2.4 1.2-4 1.2-3.1 0-5.7-2.1-6.6-4.9H1.4v3.1A12 12 0 0 0 12 24z"/><path fill="#FBBC05" d="M5.4 14.4a7.2 7.2 0 0 1 0-4.7V6.6h-4a12 12 0 0 0 0 10.8z"/><path fill="#EA4335" d="M12 4.8c1.7 0 3.3.6 4.5 1.8l3.4-3.4A12 12 0 0 0 1.4 6.6l4 3.1C6.3 6.9 8.9 4.8 12 4.8z"/></svg>',
+  microsoft: '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="#F25022" d="M1 1h10.5v10.5H1z"/><path fill="#7FBA00" d="M12.5 1H23v10.5H12.5z"/><path fill="#00A4EF" d="M1 12.5h10.5V23H1z"/><path fill="#FFB900" d="M12.5 12.5H23V23H12.5z"/></svg>',
+  github: '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M12 .5a11.5 11.5 0 0 0-3.6 22.4c.6.1.8-.3.8-.6v-2c-3.2.7-3.9-1.5-3.9-1.5-.5-1.3-1.3-1.7-1.3-1.7-1-.7.1-.7.1-.7 1.2.1 1.8 1.2 1.8 1.2 1 1.8 2.7 1.3 3.4 1 .1-.8.4-1.3.7-1.6-2.6-.3-5.3-1.3-5.3-5.7 0-1.3.5-2.3 1.2-3.1-.1-.3-.5-1.5.1-3.1 0 0 1-.3 3.2 1.2a11 11 0 0 1 5.8 0c2.2-1.5 3.2-1.2 3.2-1.2.6 1.6.2 2.8.1 3.1.8.8 1.2 1.9 1.2 3.1 0 4.4-2.7 5.4-5.3 5.7.4.4.8 1.1.8 2.2v3.2c0 .3.2.7.8.6A11.5 11.5 0 0 0 12 .5z"/></svg>',
+};
 const BACKEND = "http://localhost:3000";
 
 // Pages must be served by the Astra server (it serves the UI and the API on one port).
@@ -99,11 +105,11 @@ const ICON = {
 const NAV = [
   ["/", "Dashboard", "records", "dashboard"],
   ["/customers.html", "Customers", "customers", "customers"],
-  ["/workflows.html", "Workflows", "customers", "workflows"],
-  ["/forms.html", "Forms", "customers", "forms"],
+  ["/workflows.html", "Workflows", "workflows", "workflows"],
+  ["/forms.html", "Forms", "forms", "forms"],
   ["/review.html", "Review queue", "review", "review"],
   ["/metrics.html", "Metrics", "metrics", "metrics"],
-  ["/admin.html", "Admin", "audit", "admin"],
+  ["/admin.html", "Admin", "", "admin"],   // everyone: it holds your profile; team, orgs etc. by permission
 ];
 const LOGO = `<span class="logo-mark" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 32 32"><defs><linearGradient id="lmG" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#e9e6ff"/><stop offset="1" stop-color="#9d95ff"/></linearGradient></defs><path d="M7 19v-6M12.5 24V8M18 21V11M23.5 17.5v-3" stroke="url(#lmG)" stroke-width="2.6" stroke-linecap="round" fill="none"/></svg></span>`;
 
@@ -118,7 +124,9 @@ function isHere(href) {
 export async function staffNav() {
   const me = await api("/auth/me");
   if (!document.querySelector("aside.side")) {
-    const links = NAV.filter(([, , perm]) => me.permissions.includes(perm))
+    const adminish = ["audit", "team"].some((p) => me.permissions.includes(p));
+    const links = NAV.filter(([, , perm]) => !perm || me.permissions.includes(perm))
+      .map(([href, label, perm, icon]) => [href, icon === "admin" && !adminish ? "Profile" : label, perm, icon])
       .map(([href, label, , icon]) => `<a href="${href}" class="app-link ${isHere(href) ? "active" : ""}" ${isHere(href) ? 'aria-current="page"' : ""}
         style="--accent:${APP_COLOR[icon][0]}"><span class="app-icon"><svg viewBox="0 0 24 24" aria-hidden="true">${ICON[icon]}</svg><b class="badge" data-badge="${icon}" hidden></b></span><span class="app-label">${label}</span></a>`).join("");
     document.body.insertAdjacentHTML("afterbegin", `<aside class="side" id="side" aria-label="Staff pages">
@@ -126,7 +134,7 @@ export async function staffNav() {
         <nav class="side-nav">${links}</nav>
         <div class="side-foot">
           <div class="who-am-i" tabindex="0"><span class="avatar-s">${esc((me.username[0] || "?").toUpperCase())}</span>
-            <span class="app-label"><strong>${esc(me.username)}</strong><small>${esc(me.role)}</small></span></div>
+            <span class="app-label"><strong>${esc(me.username)}</strong><small>${esc(me.role_label || me.role)}${me.org ? ` · ${esc(me.org)}` : ""}</small></span></div>
           <button class="side-out" id="logout" aria-label="Log out"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 4h3a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-3M10 16l-4-4 4-4M6 12h10"/></svg><span class="app-label">Log out</span></button>
         </div>
       </aside><div class="side-scrim" id="sideScrim" hidden></div>`);
