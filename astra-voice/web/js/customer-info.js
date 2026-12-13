@@ -1,7 +1,7 @@
 // "Customer info": one panel per customer with two tabs.
 //   Customer records: every call with them (open the record, play the recording there).
 //   Customer profile: their details, read-only until Edit; then Save or Cancel.
-// Less-used actions (browser demo, inbound demo, erase) live here, so the table rows stay uncluttered.
+// Less-used actions (practise in browser, inbound demo, erase) live here, so the table rows stay uncluttered.
 import { api, esc, fmtTime, pill, LANG_LABEL } from "./common.js";
 
 const FIELDS = [
@@ -71,7 +71,7 @@ export function openCustomerInfo(customer, staff, flowParam = "", changed = () =
   $("infoSub").innerHTML = `${esc(cust.phone)} · ${pill(cust.status)}`;
   const can = (p) => me.permissions.includes(p);
   $("infoFoot").innerHTML = [
-    can("calls") ? `<a class="btn small" href="/call.html?customer=${encodeURIComponent(cust.id)}${flowParam}" title="Play this call in the browser: you answer as the customer">🖥 Browser demo</a>` : "",
+    can("calls") ? `<a class="btn small" href="/call.html?customer=${encodeURIComponent(cust.id)}${flowParam}" title="Free. Astra talks through this computer and you answer as the customer. No phone rings.">🖥 Practise in browser</a>` : "",
     can("calls") ? `<a class="btn small" href="/call.html?flow=form&customer=${encodeURIComponent(cust.id)}" title="Browser demo of this customer calling Astra">📥 Inbound demo</a>` : "",
     `<span class="spacer"></span>`,
     can("erase") ? `<button class="btn small danger" type="button" data-erase title="Delete this customer and all their call records (right to erasure)">🗑 Erase customer</button>` : "",
