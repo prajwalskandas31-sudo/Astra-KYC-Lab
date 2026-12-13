@@ -122,11 +122,21 @@ def test_kyc_questions_have_real_answers():
         assert needle in out
 
 
-def test_checkins_vary():
+def test_side_questions_replay_the_question_not_a_checkin():
     c = Convo()
     c.say("yes")
     a = c.say("why is kyc needed?")
     b = c.say("is my data safe?")
+    for out in (a, b):
+        assert "Is anyone helping you on this call" in out and "continue" not in out.lower(), out
+
+
+def test_checkins_vary():
+    c = Convo()
+    c.say("yes")
+    c.say("wait")
+    a = c.say("", silence=True)
+    b = c.say("please speak slowly")
     assert a.split(". ")[-1] != b.split(". ")[-1]
 
 

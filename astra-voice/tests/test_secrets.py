@@ -296,8 +296,32 @@ def test_trial_accounts_get_the_call_with_fewer_options(monkeypatch):
         return R(201, {"sid": "CA" + "b" * 32})
     monkeypatch.setattr(httpx, "post", post)
     ok, ref = telephony.place_call("9845011223", "trialcall1")
-    assert ok and ref == "CA" + "b" * 32 and len(sent) == 2 and "Record" in sent[0] and "Record" not in sent[1]
-    assert "Url" in sent[1] and "/api/telephony/twilio/answer" in sent[1]["Url"]
+    # full options, the same with TimeLimit 600, then without recording (accepted)
+    assert ok and ref == "CA" + "b" * 32 and len(sent) == 3 and "Record" in sent[0] and "Record" not in sent[-1]
+    assert "Url" in sent[-1] and "/api/telephony/twilio/answer" in sent[-1]["Url"]
+
+    # Production, 13 Dec 11:11: a trial account refused every variant because TimeLimit (seconds to 6 pm) was over
+    # its 10-minute cap. Capping TimeLimit at 600 places the call and keeps recording and the status callback.
+    sent.clear()
+
+    def post_cap(url, data, auth, timeout):
+        sent.append(dict(data))
+        if int(data["TimeLimit"]) > 600:
+            return R(400, {"code": 0, "message": "Invalid or disallowed parameters provided - trial accounts have "
+                                                 "limited parameter access, upgrade your account to unlock full functionality"})
+        return R(201, {"sid": "CA" + "c" * 32})
+    monkeypatch.setattr(httpx, "post", post_cap)
+    from server import hours
+    monkeypatch.setattr(hours, "seconds_left", lambda *a, **k: 24000)
+    ok, ref = telephony.place_call("9845011223", "trialcall3")
+    assert ok and ref == "CA" + "c" * 32 and len(sent) == 2
+    assert sent[1]["TimeLimit"] == "600" and "Record" in sent[1] and "StatusCallback" in sent[1]
+
+    # close to the hard stop the real limit is already under the cap: no capped retry, closing time wins
+    sent.clear()
+    monkeypatch.setattr(hours, "seconds_left", lambda *a, **k: 300)
+    ok, _ = telephony.place_call("9845011223", "trialcall4")
+    assert ok and len(sent) == 1 and sent[0]["TimeLimit"] == "300"
 
     sent.clear()
     monkeypatch.setattr(httpx, "post", lambda url, data, auth, timeout: sent.append(1) or R(400, {"code": 21211, "message": "Invalid To number"}))

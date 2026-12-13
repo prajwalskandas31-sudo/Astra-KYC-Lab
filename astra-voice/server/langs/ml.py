@@ -26,12 +26,14 @@ LINES = {
                        "'Nirthoo' ennu paranju ningalkku eppol venamenkilum nirthaam. 'Pathukke parayoo' allenkil 'pinne vilikkoo' ennum parayaam."),
     "consent_ask": ("റെക്കോർഡ് ചെയ്യുന്ന ഈ കോൾ തുടരാൻ നിങ്ങൾ സമ്മതിക്കുന്നുണ്ടോ? ദയവായി അതെ അല്ലെങ്കിൽ ഇല്ല എന്ന് പറയൂ.",
                     "Record cheyyunna ee call thudaraan ningal sammathikkunnundo? Dayavaayi athe allenkil illa ennu parayoo."),
-    "helper_ask": ("ഈ കോളിൽ കുടുംബത്തിലെ ആരെങ്കിലും നിങ്ങളെ സഹായിക്കുന്നുണ്ടോ? ദയവായി അതെ അല്ലെങ്കിൽ ഇല്ല എന്ന് പറയൂ.",
-                   "Ee callil kudumbathile aarenkilum ningale sahaayikkunnundo? Dayavaayi athe allenkil illa ennu parayoo."),
+    "helper_ask": ("ആരെങ്കിലും നിങ്ങളെ സഹായിക്കുന്നുണ്ടെങ്കിൽ, ഞങ്ങൾ അത് നിങ്ങളുടെ രേഖയിൽ കുറിക്കും. ഈ കോളിൽ കുടുംബത്തിലെ ആരെങ്കിലും നിങ്ങളെ സഹായിക്കുന്നുണ്ടോ?",
+                   "Aarenkilum ningale sahaayikkunnundenkil, njangal athu ningalude rekhayil kurikkum. Ee callil kudumbathile aarenkilum ningale sahaayikkunnundo?"),
     "helper_noted": ("നന്ദി. സഹായിക്കുന്നയാൾക്ക് കോളിൽ തുടരാം, പക്ഷേ ഉത്തരങ്ങൾ {name} തന്നെ നൽകണം. "
                      "{name}-ന്റെ രജിസ്റ്റർ ചെയ്ത ഫോണിലേക്ക് ഞങ്ങൾ ഒരു കോഡും അയയ്ക്കും.",
                      "Nandi. Sahaayikkunnayaalkku callil thudaraam, pakshe utharangal {name} thanne nalkanam. "
                      "{name}-nte register cheytha phonilekku njangal oru codum ayaykkum."),
+    "progress_start": ("ഇനി കുറച്ച് ചെറിയ പരിശോധനകൾ, ഏകദേശം രണ്ട് മിനിറ്റ് എടുക്കും.", "Ini kurachu cheriya parishodhanakal, ekadesham randu minute edukkum."),
+    "last_one": ("അവസാന ചോദ്യം.", "Avasaana chodyam."),
     "yesno_only": ("ദയവായി അതെ അല്ലെങ്കിൽ ഇല്ല എന്ന് മാത്രം പറയൂ.", "Dayavaayi athe allenkil illa ennu maathram parayoo."),
     "refused": ("കുഴപ്പമില്ല, ഞങ്ങൾ തുടരുന്നില്ല. നിങ്ങളുടെ സമയത്തിന് നന്ദി. നമസ്കാരം.",
                 "Kuzhappamilla, njangal thudarunnilla. Ningalude samayathinu nandi. Namaskaaram."),

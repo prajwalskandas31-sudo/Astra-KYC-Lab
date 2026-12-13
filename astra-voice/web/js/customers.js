@@ -6,6 +6,9 @@ const STATUSES = ["Pending", "Completed", "Needs human", "No answer", "Callback 
 let me = { role: "agent", permissions: [] };
 let tel = {};                 // phone calling for this organisation: ready, number, hours, open_now
 const picked = new Set();     // customers ticked for calling together
+// ?status=Needs%20human shows only that status (the dashboard's "Needs you" links here).
+const ONLY = STATUSES.find((s) => s === new URLSearchParams(location.search).get("status")) || null;
+let shownIds = [];            // customers in the table right now; "select all" ticks only these
 const $ = (id) => document.getElementById(id);
 
 function showMsg(html, kind = "info") {
@@ -33,7 +36,7 @@ function renderRows(customers) {
     const corr = (rec && rec.corrections ? `<span class="tag">${rec.corrections} correction${rec.corrections > 1 ? "s" : ""}</span>` : "")
       + (c.callback_due ? `<span class="tag" title="Astra will call again at this time (India time). It is kept inside calling hours, so a call that ends after closing is retried at the next opening.">🔁 Retry ${esc(fmtWhen(c.callback_due))}</span>` : "");
     const canCall = me.permissions.includes("calls");
-    const phoneTip = tel.ready ? `Ring ${esc(c.name)}'s phone now from ${esc(tel.number || "the calling number")}` : "Phone calls are not set up yet: an admin adds Twilio on the Secrets screen";
+    const phoneTip = tel.ready ? `Ring ${esc(c.name)}'s real phone now from ${esc(tel.number || "the calling number")}. This is a paid call.` : "Phone calls are not set up yet: an admin adds Twilio on the Secrets screen";
     return `<tr>
       ${canCall ? `<td class="pick"><input type="checkbox" data-pick="${esc(c.id)}" ${picked.has(c.id) ? "checked" : ""} aria-label="Select ${esc(c.name)}"></td>` : ""}
       <td class="who"><strong>${esc(c.name)}</strong><div class="num sub">${esc(c.phone)}</div></td>
@@ -41,7 +44,7 @@ function renderRows(customers) {
       <td>${pill(c.status)}${corr}${rec?.workflow ? `<div class="sub" style="font-size:12px">via ${esc(rec.workflow)}</div>` : ""}</td>
       <td class="sub last-call">${rec ? esc(fmtTime(rec.started_at)) : "—"}</td>
       <td class="act"><div class="act-row">
-        ${canCall ? `<button class="btn small primary" data-phone="${esc(c.id)}" data-name="${esc(c.name)}" title="${phoneTip}" ${tel.ready ? "" : "disabled"}>📞 Call</button>` : ""}
+        ${canCall ? `<button class="btn small primary" data-phone="${esc(c.id)}" data-name="${esc(c.name)}" title="${phoneTip}" ${tel.ready ? "" : "disabled"}>📞 Ring phone</button>` : ""}
         <button class="btn small" data-info="${esc(c.id)}" title="Call records and profile">Customer info</button>
       </div></td>
     </tr>`;
@@ -91,7 +94,16 @@ async function refresh() {
     customersById = Object.fromEntries(customers.map((c) => [c.id, c]));
     [...picked].forEach((id) => { if (!customersById[id]) picked.delete(id); });
     renderStats(customers);
-    renderRows(customers);
+    const shown = ONLY ? customers.filter((c) => c.status === ONLY) : customers;
+    shownIds = shown.map((c) => c.id);
+    $("filterNote").innerHTML = ONLY
+      ? `<div class="banner info">Showing ${shown.length} customer${shown.length === 1 ? "" : "s"} with status “${esc(ONLY)}”. <a href="/customers.html">Show all customers</a></div>`
+      : "";
+    if (ONLY && !shown.length && customers.length) {
+      $("rows").innerHTML = `<tr><td colspan="6" class="empty">No customers with status “${esc(ONLY)}” right now.</td></tr>`;
+    } else {
+      renderRows(shown);
+    }
     renderSelection();
   } catch (e) {
     $("rows").innerHTML = `<tr><td colspan="6">Could not load customers: ${esc(e.message)}</td></tr>`;
@@ -109,9 +121,12 @@ $("rows").addEventListener("click", async (e) => {
   }
 });
 
+// "Upload CSV" opens a dialog with the column list; choosing a file there uploads it.
+$("csvBtn").addEventListener("click", () => $("csvDlg").showModal());
 $("csv").addEventListener("change", async (e) => {
   const file = e.target.files[0];
   if (!file) return;
+  $("csvDlg").close();
   const fd = new FormData();
   fd.append("file", file);
   try {
@@ -152,7 +167,7 @@ function renderSelection() {
   const n = picked.size;
   $("selbar").hidden = !n;
   $("selCount").textContent = `${n} selected`;
-  const all = Object.keys(customersById);
+  const all = shownIds;
   $("pickAll").checked = n > 0 && all.every((id) => picked.has(id));
   $("pickAll").indeterminate = n > 0 && !$("pickAll").checked;
   $("callNow").disabled = $("callLater").disabled = !tel.ready;
@@ -162,7 +177,7 @@ function renderSelection() {
 }
 
 $("pickAll").addEventListener("change", (e) => {
-  Object.keys(customersById).forEach((id) => (e.target.checked ? picked.add(id) : picked.delete(id)));
+  shownIds.forEach((id) => (e.target.checked ? picked.add(id) : picked.delete(id)));
   document.querySelectorAll("input[data-pick]").forEach((b) => { b.checked = e.target.checked; });
   renderSelection();
 });
@@ -231,7 +246,7 @@ window.addEventListener("pageshow", (e) => { if (e.persisted) refresh(); });
   await loadWorkflows();
   const isAdmin = me.role === "admin";
   $("reset").hidden = !isAdmin || !cfg.demo_mode;
-  document.querySelector('label[for="csv"]').hidden = !me.permissions.includes("upload");
+  $("csvBtn").hidden = !me.permissions.includes("upload");
   $("addBtn").hidden = !me.permissions.includes("customer_add");
   $("wf").hidden = document.querySelector('label[for="wf"]').hidden = !me.permissions.includes("workflows");
   if (me.org) $("listTitle").textContent = `${me.org} customers`;

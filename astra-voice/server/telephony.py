@@ -238,6 +238,8 @@ def exotel_number(number: str) -> str:
     return "0" + d[2:] if number.startswith("+91") and len(d) == 12 else number
 
 
+TWILIO_TRIAL_MAX_SECONDS = 600   # Twilio trial accounts: calls last at most 10 minutes
+
 STREAM_RATE = int(os.getenv("EXOTEL_STREAM_RATE") or "16000")   # 16 kHz audio gives speech-to-text more to work with
 
 
@@ -290,9 +292,16 @@ def place_call(to_phone: str, call_id: str) -> tuple[bool, str]:
                     "RecordingStatusCallbackEvent": "completed"} if record_calls() else {})
             # Trial accounts refuse some optional parameters ("trial accounts have limited parameter access").
             # Then try again with fewer: without recording, then the bare call (the answer webhook still runs it).
-            tries = [base | status_cb | rec, base | {"StatusCallback": status_cb["StatusCallback"]}, base]
+            variants = [base | status_cb | rec, base | {"StatusCallback": status_cb["StatusCallback"]}, base]
             if not rec:
-                tries = tries[1:]
+                variants = variants[1:]
+            # A trial account also refuses a TimeLimit above its 10-minute cap (e.g. a morning call, hours before the
+            # hard stop). Then each variant is tried again with TimeLimit 600: still never past closing time.
+            tries = []
+            for v in variants:
+                tries.append(v)
+                if limit > TWILIO_TRIAL_MAX_SECONDS:
+                    tries.append(v | {"TimeLimit": str(TWILIO_TRIAL_MAX_SECONDS)})
             for i, data in enumerate(tries):
                 r = httpx.post(f"https://api.twilio.com/2010-04-01/Accounts/{sid}/Calls.json",
                                data=data, auth=(sid, settings.get("TWILIO_AUTH_TOKEN")), timeout=15)

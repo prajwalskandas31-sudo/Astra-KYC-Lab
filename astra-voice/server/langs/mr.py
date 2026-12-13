@@ -28,12 +28,14 @@ LINES = {
                        "Tumhi kadhihi 'band kara' mhanun call thambavu shakta. Tumhi 'halu bola' kinva 'nantar call kara' asehi mhanu shakta."),
     "consent_ask": ("रेकॉर्ड होत असलेला हा कॉल पुढे सुरू ठेवायला तुमची संमती आहे का? कृपया हो किंवा नाही सांगा.",
                     "Record hot asalela ha call pudhe suru thevayla tumchi sammati aahe ka? Krupaya ho kinva nahi sanga."),
-    "helper_ask": ("या कॉलवर कुटुंबातील कोणी तुम्हाला मदत करत आहे का? कृपया हो किंवा नाही सांगा.",
-                   "Ya callvar kutumbatil koni tumhala madat karat aahe ka? Krupaya ho kinva nahi sanga."),
+    "helper_ask": ("कोणी तुम्हाला मदत करत असेल, तर आम्ही ते तुमच्या रेकॉर्डमध्ये नोंदवतो. या कॉलवर कुटुंबातील कोणी तुम्हाला मदत करत आहे का?",
+                   "Koni tumhala madat karat asel, tar aamhi te tumchya recordmadhye nondavto. Ya callvar kutumbatil koni tumhala madat karat aahe ka?"),
     "helper_noted": ("धन्यवाद. मदत करणारी व्यक्ती कॉलवर राहू शकते, पण उत्तरे {name} यांनीच द्यायला हवीत. "
                      "आम्ही {name} यांच्या नोंदणीकृत फोनवर एक कोडही पाठवू.",
                      "Dhanyavaad. Madat karnari vyakti callvar rahu shakte, pan uttare {name} yaninch dyayla havit. "
                      "Aamhi {name} yanchya nondanikrut phonevar ek codehi pathavu."),
+    "progress_start": ("आता काही छोट्या तपासण्या, सुमारे दोन मिनिटे लागतील.", "Aata kahi chhotya tapasnya, sumare don minite lagtil."),
+    "last_one": ("शेवटचा प्रश्न.", "Shevatcha prashna."),
     "yesno_only": ("कृपया फक्त हो किंवा नाही सांगा.", "Krupaya fakt ho kinva nahi sanga."),
     "refused": ("काही हरकत नाही, आम्ही पुढे जाणार नाही. तुमच्या वेळेबद्दल धन्यवाद. नमस्कार.",
                 "Kahi harkat nahi, aamhi pudhe janar nahi. Tumchya velebaddal dhanyavaad. Namaskar."),
