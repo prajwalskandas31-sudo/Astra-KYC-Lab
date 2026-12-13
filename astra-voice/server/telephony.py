@@ -239,6 +239,10 @@ def exotel_number(number: str) -> str:
 
 
 TWILIO_TRIAL_MAX_SECONDS = 600   # Twilio trial accounts: calls last at most 10 minutes
+# Twilio, Plivo and Exotel all refuse a call time limit above 4 hours (Twilio: error 13216 "Invalid TimeLimit
+# value"). The limit is the seconds left until the calling window's hard stop, which is more than 4 hours for any
+# call placed early in the day, so it is capped. A KYC call never needs 4 hours; the hard stop still holds.
+MAX_CALL_SECONDS = 14400
 
 STREAM_RATE = int(os.getenv("EXOTEL_STREAM_RATE") or "16000")   # 16 kHz audio gives speech-to-text more to work with
 
@@ -277,6 +281,7 @@ def place_call(to_phone: str, call_id: str) -> tuple[bool, str]:
     limit = hours.seconds_left(org_id=org)
     if limit < hours.MIN_CALL_SECONDS:   # hard stop: never start a call that would run past closing time
         return False, "outside calling hours"
+    limit = min(limit, MAX_CALL_SECONDS)   # providers refuse more than 4 hours (Twilio error 13216)
     caller_id = calling_number()
     p = provider()
     try:
@@ -328,7 +333,7 @@ def place_call(to_phone: str, call_id: str) -> tuple[bool, str]:
         sid = settings.get("EXOTEL_SID")
         sub = settings.get("EXOTEL_SUBDOMAIN", "api.exotel.com").strip() or "api.exotel.com"
         data = {"From": _e164(to_phone), "CallerId": exotel_number(caller_id),
-                "TimeLimit": min(limit, 14400),   # Exotel refuses more than 4 hours
+                "TimeLimit": limit,   # already capped at MAX_CALL_SECONDS: Exotel refuses more than 4 hours
                 "CustomField": call_id, "StatusCallback": webhook_url("status", call_id, "exotel")}
         flow = settings.get("EXOTEL_FLOW_URL", "").strip()
         if flow:

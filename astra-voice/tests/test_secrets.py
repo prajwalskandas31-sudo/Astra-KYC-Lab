@@ -327,3 +327,39 @@ def test_trial_accounts_get_the_call_with_fewer_options(monkeypatch):
     monkeypatch.setattr(httpx, "post", lambda url, data, auth, timeout: sent.append(1) or R(400, {"code": 21211, "message": "Invalid To number"}))
     ok, ref = telephony.place_call("9845011223", "trialcall2")
     assert not ok and "21211" in ref and len(sent) == 1                       # other errors are not retried
+
+
+def test_call_time_limit_never_exceeds_four_hours(monkeypatch):
+    """Production, 13 Dec 12:01: "Twilio HTTP 400 (error 13216): Invalid TimeLimit value". At noon the seconds left
+    until the 6 pm hard stop (~21500) were over Twilio's 4-hour maximum, so every call before 2 pm failed."""
+    monkeypatch.setenv("TELEPHONY_PROVIDER", "twilio")
+    monkeypatch.setenv("TWILIO_ACCOUNT_SID", "AC" + secrets.token_hex(16))
+    monkeypatch.setenv("TWILIO_AUTH_TOKEN", secrets.token_hex(16))
+    monkeypatch.setenv("TELEPHONY_FROM", "+10000000006")
+    monkeypatch.setenv("PUBLIC_BASE_URL", "https://kyc.example.com")
+    import httpx
+    from server import hours
+    sent = []
+
+    class R:
+        def __init__(self, code, body):
+            self.status_code, self._body = code, body
+
+        def json(self):
+            return self._body
+
+    def twilio(url, data, auth, timeout):
+        sent.append(dict(data))
+        if int(data["TimeLimit"]) > 14400:
+            return R(400, {"code": 13216, "message": "Invalid TimeLimit value"})
+        return R(201, {"sid": "CA" + "d" * 32})
+    monkeypatch.setattr(httpx, "post", twilio)
+    monkeypatch.setattr(hours, "seconds_left", lambda *a, **k: 21540)   # 12:01 pm, hard stop at 6 pm
+    ok, ref = telephony.place_call("9845011223", "noon1")
+    assert ok and ref == "CA" + "d" * 32, ref
+    assert len(sent) == 1 and sent[0]["TimeLimit"] == "14400"
+
+    sent.clear()
+    monkeypatch.setattr(hours, "seconds_left", lambda *a, **k: 3600)   # 5 pm: the hard stop is sooner, it wins
+    ok, _ = telephony.place_call("9845011223", "late1")
+    assert ok and sent[0]["TimeLimit"] == "3600"
