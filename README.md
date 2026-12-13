@@ -90,6 +90,11 @@ Statuses: `Pending`, `Completed`, `Needs human`, `No answer`, `Callback requeste
 
 Everything is optional for the demo. See [`.env.example`](.env.example) for every setting (security keys, anchoring, SMS, telephony, CRM, costs). Before real customers: `DEMO_MODE=false`, `ASTRA_DATA_KEY`, `ADMIN_PASSWORD`, `ANCHOR_LOG_PATH` + `ANCHOR_SIGNING_KEY`, `GRIEVANCE_CONTACT`, HTTPS.
 
+### Phone provider
+
+* **Now: Twilio.** Real calls go through a paid (upgraded) Twilio account. A Twilio *trial* account cannot run Astra's calls: on a trial, a call may only use Twilio's own sample scripts, not this app's webhooks. Calls to India also need India switched on in Twilio's Voice Geo Permissions.
+* **Planned for India: Exotel**, once our firm is registered. Exotel needs business KYC before it gives an account and an ExoPhone. The Exotel code stays in place (outbound calls, live audio stream, inbound calls, SMS) and is covered by the tests, but it is **off**: calls use it only when the **Phone call provider** on the Secrets screen is `exotel`, and SMS only when `SMS_PROVIDER` is `exotel`. Switching over is a settings change: provider `exotel`, the Exotel SID, API key and token, and the ExoPhone as the **Calling number**.
+
 ### Staff, invites and organisations
 
 * **Sign in with Google, Microsoft or GitHub:** set the provider's client ID and secret (see `.env.example`). Each person logs in once with a password, then presses **Connect Google** (or Microsoft / GitHub) on their profile (Admin page). Admins land on their profile after signing in. `ADMIN_EMAIL` lets the first admin skip the password step with a verified Google or GitHub address.
