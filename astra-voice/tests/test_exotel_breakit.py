@@ -873,3 +873,41 @@ def test_time_limit_never_exceeds_exotels_four_hours(exotel_env, monkeypatch):
     monkeypatch.setattr(hours, "seconds_left", lambda now=None, org_id=None: 9 * 3600)
     telephony.place_call("9876543210", "c1")
     assert sent[0]["TimeLimit"] == 14400
+
+
+# ------------------------------------------------------------------ hang-up racing a cancelled stream
+def test_record_is_closed_even_if_the_stream_is_cancelled_while_closing():
+    """The caller hangs up and the stream is cancelled at once (a torn-down socket, a deploy). If closing the
+    record was still queued for a worker thread, asyncio used to cancel that job with the stream, leaving the call
+    "In progress" for ever. Seen on slow CI machines; forced here with a one-thread pool kept busy."""
+    import concurrent.futures
+    import threading
+
+    fake = Fake()
+    gate = threading.Event()
+
+    async def go():
+        loop = asyncio.get_running_loop()
+        pool = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+        loop.set_default_executor(pool)
+        ws = FakeWS()
+        s = xs.Session(ws, fake.hooks(), {})
+        task = asyncio.create_task(s.run())
+        ws.push(start_msg())
+        await greeted(ws)
+        busy = loop.run_in_executor(None, gate.wait, 10)    # the only worker is busy: closing will have to queue
+        ws.push({"event": "stop", "stop": {"reason": "callended"}})
+        await asyncio.sleep(0.05)                           # the stream reads the stop and queues the closing
+        task.cancel()                                       # ...and is cancelled before the job could start
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass
+        gate.set()
+        await busy
+        await until(lambda: fake.ends, timeout=5)
+        pool.shutdown(wait=True)
+
+    asyncio.run(go())
+    assert fake.ends == ["callended"]
+    assert "call-1" not in xs._ACTIVE

@@ -21,6 +21,7 @@ from __future__ import annotations
 import array
 import asyncio
 import base64
+import contextvars
 import io
 import json
 import logging
@@ -564,10 +565,27 @@ class Session:
             if self.call_id:
                 _ACTIVE.discard(self.call_id)
                 try:
-                    await asyncio.to_thread(self.hooks.end, self.call_id, reason)
-                except Exception as e:
-                    log.warning("Call %s: could not close the record (%s)", self.call_id, e)
+                    await asyncio.shield(self._close_record(reason))
+                except Exception:
+                    pass   # logged by the job itself (see _close_record)
             await self.close(1000)
+
+    def _close_record(self, reason: str) -> asyncio.Future:
+        """Close the call record in a worker thread, in a way that cancelling this stream cannot stop.
+
+        asyncio.to_thread would queue the job and wait for it; if the stream is cancelled (the caller's socket is
+        torn down, a deploy, a restart) while the job is still queued, asyncio cancels the queued job too, and the
+        call stays "In progress" for ever. Here the job is handed to the pool now and shielded: a cancellation only
+        stops the waiting, never the closing."""
+        loop = asyncio.get_running_loop()
+        job = loop.run_in_executor(None, contextvars.copy_context().run, self.hooks.end, self.call_id, reason)
+        call_id = self.call_id
+
+        def done(f: asyncio.Future) -> None:
+            if not f.cancelled() and f.exception() is not None:
+                log.warning("Call %s: could not close the record (%s)", call_id, f.exception())
+        job.add_done_callback(done)
+        return job
 
 
 def _dict(v) -> dict:
