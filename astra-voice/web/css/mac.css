@@ -235,6 +235,7 @@ html.immersive:not(.fx-still) .w-chart .bars .col { animation: grow .7s cubic-be
 .dotst[data-s="Needs human"] { background: #fbbf24; }
 .dotst[data-s="Refused"] { background: #fb7185; }
 .dotst[data-s="No answer"] { background: #60a5fa; }
+.dotst[data-s="Dial failed"] { background: #f87171; }
 .dotst[data-s="In progress"] { background: #a78bfa; animation: blink 1.4s infinite; }
 .recent .empty, .legend-list a { color: var(--muted); }
 

@@ -238,7 +238,29 @@ def exotel_number(number: str) -> str:
     return "0" + d[2:] if number.startswith("+91") and len(d) == 12 else number
 
 
-TWILIO_TRIAL_MAX_SECONDS = 600   # Twilio trial accounts: calls last at most 10 minutes
+class DialFailure(str):
+    """Why a call could not be placed (the text staff see, as before) and whether trying again later can help.
+
+    Only the provider being down or busy (HTTP 5xx, 429, no answer from its API) is worth a retry. Everything else
+    is the account's set-up (wrong key, calling number not on the account, India not allowed, a trial account) or a
+    bad customer number: it fails the same way every time until a person fixes it, so it is not retried."""
+    retry: bool
+
+    def __new__(cls, reason: str, retry: bool) -> "DialFailure":
+        s = super().__new__(cls, reason)
+        s.retry = retry
+        return s
+
+
+def can_retry(reason: str) -> bool:
+    """Whether a failed dial may be tried again later (plain strings, from older code, count as retryable)."""
+    return getattr(reason, "retry", True)
+
+
+def _transient(status_code: int) -> bool:
+    return status_code == 429 or status_code >= 500
+
+
 # Twilio, Plivo and Exotel all refuse a call time limit above 4 hours (Twilio: error 13216 "Invalid TimeLimit
 # value"). The limit is the seconds left until the calling window's hard stop, which is more than 4 hours for any
 # call placed early in the day, so it is capped. A KYC call never needs 4 hours; the hard stop still holds.
@@ -276,11 +298,11 @@ def place_call(to_phone: str, call_id: str) -> tuple[bool, str]:
     """Start a real phone call. Returns (ok, provider call id or error)."""
     st = status()
     if not st["ready"]:
-        return False, "telephony not configured"
+        return False, DialFailure("telephony not configured", retry=False)
     org = settings.current_org()
     limit = hours.seconds_left(org_id=org)
     if limit < hours.MIN_CALL_SECONDS:   # hard stop: never start a call that would run past closing time
-        return False, "outside calling hours"
+        return False, DialFailure("outside calling hours", retry=True)
     limit = min(limit, MAX_CALL_SECONDS)   # providers refuse more than 4 hours (Twilio error 13216)
     caller_id = calling_number()
     p = provider()
@@ -295,29 +317,14 @@ def place_call(to_phone: str, call_id: str) -> tuple[bool, str]:
             rec = ({"Record": "true", "RecordingChannels": "dual",
                     "RecordingStatusCallback": webhook_url("recording", call_id),
                     "RecordingStatusCallbackEvent": "completed"} if record_calls() else {})
-            # Trial accounts refuse some optional parameters ("trial accounts have limited parameter access").
-            # Then try again with fewer: without recording, then the bare call (the answer webhook still runs it).
-            variants = [base | status_cb | rec, base | {"StatusCallback": status_cb["StatusCallback"]}, base]
-            if not rec:
-                variants = variants[1:]
-            # A trial account also refuses a TimeLimit above its 10-minute cap (e.g. a morning call, hours before the
-            # hard stop). Then each variant is tried again with TimeLimit 600: still never past closing time.
-            tries = []
-            for v in variants:
-                tries.append(v)
-                if limit > TWILIO_TRIAL_MAX_SECONDS:
-                    tries.append(v | {"TimeLimit": str(TWILIO_TRIAL_MAX_SECONDS)})
-            for i, data in enumerate(tries):
-                r = httpx.post(f"https://api.twilio.com/2010-04-01/Accounts/{sid}/Calls.json",
-                               data=data, auth=(sid, settings.get("TWILIO_AUTH_TOKEN")), timeout=15)
-                if r.status_code < 300:
-                    if i:
-                        log.warning("Twilio refused some call options (trial account?); call %s placed with fewer: %s",
-                                    call_id, ", ".join(sorted(data)))
-                    return True, r.json().get("sid", "")
-                if not (r.status_code == 400 and "trial" in _twilio_error(r).lower()):
-                    break
-            return False, _twilio_error(r)
+            # One request. Retrying with fewer options (no recording, a 10-minute limit) never helped: a trial
+            # account cannot run this app's calls at all, only Twilio's sample scripts, and the retries made every
+            # error take seconds to appear. The error now says to upgrade (see _twilio_error).
+            r = httpx.post(f"https://api.twilio.com/2010-04-01/Accounts/{sid}/Calls.json",
+                           data=base | status_cb | rec, auth=(sid, settings.get("TWILIO_AUTH_TOKEN")), timeout=15)
+            if r.status_code < 300:
+                return True, r.json().get("sid", "")
+            return False, DialFailure(_twilio_error(r), retry=_transient(r.status_code))
         if p == "plivo":
             aid = settings.get("PLIVO_AUTH_ID")
             r = httpx.post(f"https://api.plivo.com/v1/Account/{aid}/Call/",
@@ -326,8 +333,9 @@ def place_call(to_phone: str, call_id: str) -> tuple[bool, str]:
                                  "hangup_url": webhook_url("status", call_id), "ring_timeout": 30,
                                  "time_limit": limit},
                            auth=(aid, settings.get("PLIVO_AUTH_TOKEN")), timeout=15)
-            ok = r.status_code < 300
-            return ok, (str(r.json().get("request_uuid", "")) if ok else f"plivo HTTP {r.status_code}")
+            if r.status_code < 300:
+                return True, str(r.json().get("request_uuid", ""))
+            return False, DialFailure(f"plivo HTTP {r.status_code}", retry=_transient(r.status_code))
         # exotel: stream the call straight to us ("Connect Voice AI"), or connect it to a flow whose Voicebot
         # applet streams to us (EXOTEL_FLOW_URL). Either way the conversation runs in exotel_stream.py.
         sid = settings.get("EXOTEL_SID")
@@ -347,10 +355,10 @@ def place_call(to_phone: str, call_id: str) -> tuple[bool, str]:
                 return True, str((r.json().get("Call") or {}).get("Sid", ""))
             except ValueError:
                 return True, ""
-        return False, _exotel_error(r)
-    except Exception as e:
+        return False, DialFailure(_exotel_error(r), retry=_transient(r.status_code))
+    except Exception as e:   # the provider's API did not answer (network, timeout): worth another try later
         log.warning("Outbound call via %s failed: %s", p, e)
-        return False, f"{p} error"
+        return False, DialFailure(f"{p} error", retry=True)
 
 
 # ------------------------------------------------------------------ XML for each turn

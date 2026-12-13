@@ -215,12 +215,16 @@ def dial_due_callbacks(start_call, limit: int | None = None) -> int:
                 n += 1
             else:
                 cb.last_error = ref
-                cb.status = "failed" if cb.attempts >= MAX_CALLBACK_ATTEMPTS else "scheduled"
+                # a set-up problem (wrong key, number not on the account, India not allowed) fails the same way every
+                # time: stop now instead of ringing Twilio again every 30 minutes; only an outage is retried
+                retry = telephony.can_retry(ref) and cb.attempts < MAX_CALLBACK_ATTEMPTS
+                cb.status = "scheduled" if retry else "failed"
                 cb.due_at = in_window(now + timedelta(minutes=30), org_id=org)
                 st = call.state
-                st.update(ended=True, status="No answer", step="ended", ended_reason=f"Dial failed: {ref}")
+                st.update(ended=True, status="Dial failed", step="ended", ended_reason=f"Dial failed: {ref}",
+                          dial_retry=retry)
                 call.state = st
-                call.status = "No answer"
+                call.status = "Dial failed"
                 call.ended_at = now
             db.commit()
     return n
