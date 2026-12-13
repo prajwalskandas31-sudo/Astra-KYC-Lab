@@ -794,7 +794,12 @@ def test_inbound_is_refused_when_exotel_is_not_the_provider_or_has_no_voice(exot
         assert db.query(Call).filter(Call.channel_ref == "exo-refused").count() == 0
 
 
-def test_a_whole_inbound_conversation_over_the_route(exotel_env):
+def test_a_whole_inbound_conversation_over_the_route(exotel_env, monkeypatch):
+    # An unknown caller with no form uploaded is handed to staff in the greeting (form_agent._no_forms), so give
+    # the organisation one form: the caller then gets the "form or KYC?" menu and a real back-and-forth.
+    form = {"id": "f1", "title": "Account opening", "serial": "1",
+            "fields": [{"n": 1, "label": "Name", "section": "", "kind": "full_name", "options": []}]}
+    monkeypatch.setattr(main, "_call_forms", lambda db, state: [form])
     sid = "exo-in-full"
     with TestClient(main.app) as c:
         ctx, ws = _route_start(c, "key=hook-secret", start_msg(call_sid=sid))
@@ -811,6 +816,59 @@ def test_a_whole_inbound_conversation_over_the_route(exotel_env):
         assert len(customer_turns) == 3 and call.state["ended"]
         seqs = [t.seq for t in call.turns] if hasattr(call.turns[0], "seq") else []
         assert seqs == sorted(seqs)
+
+
+def _read_until_closed(ws, ctx, seconds=20) -> tuple[list[dict], bool]:
+    """Every message until the server closes the socket. (messages, closed); never blocks the suite: if the server
+    keeps the line open the read is abandoned after `seconds` and closed=False."""
+    import threading
+    got, closed = [], threading.Event()
+
+    def read():
+        try:
+            while True:
+                got.append(json.loads(ws.receive_text()))
+        except WebSocketDisconnect:
+            closed.set()
+        except Exception:
+            pass
+
+    t = threading.Thread(target=read, daemon=True)
+    t.start()
+    t.join(seconds)
+    return got, closed.is_set()
+
+
+@pytest.mark.parametrize("said_after", [False, True])
+def test_unknown_caller_with_no_form_uploaded_hears_goodbye_and_the_line_is_hung_up(exotel_env, monkeypatch,
+                                                                                    said_after):
+    """No form is uploaded and the caller is not a known customer: there is nothing Astra can do on the call, so she
+    says so, promises a staff call-back and hangs up. The line must really close (never a silent open line), the call
+    must be recorded as ended for staff, and anything the caller says after the goodbye must be ignored."""
+    monkeypatch.setattr(main, "_call_forms", lambda db, state: [])
+    sid = f"exo-in-noform-{said_after}"
+    with TestClient(main.app) as c:
+        ctx, ws = _route_start(c, "key=hook-secret", start_msg(call_sid=sid, **{"from": "09000000999"}))
+        _next(ws, "mark")   # "which language?"
+        speech = [json.dumps({"event": "media", "media": {"payload": base64.b64encode(ch).decode()}})
+                  for ch in chunks(quiet(200) + tone(600) + quiet(900))]
+        for m in speech:     # the caller answers ("English"): Astra now learns there is nothing she can do
+            ws.send_text(m)
+        if said_after:       # the caller keeps talking over the goodbye
+            for m in speech:
+                ws.send_text(m)
+        got, closed = _read_until_closed(ws, ctx)
+        assert closed, "the server kept the line open after saying goodbye"
+        try:
+            ctx.__exit__(None, None, None)
+        except Exception:
+            pass
+    assert any(m.get("event") == "media" for m in got), "the caller heard no goodbye before the hang-up"
+    with SessionLocal() as db:
+        call = db.query(Call).filter(Call.channel_ref == sid).one()
+        assert call.state["ended"] and call.state["status"] == "Needs human"
+        said = [t for t in call.turns if t.speaker == "customer"]
+        assert len(said) == 1, f"turns taken after the goodbye: {len(said) - 1}"
 
 
 # ------------------------------------------------------------------ placing calls: odd inputs and Exotel replies

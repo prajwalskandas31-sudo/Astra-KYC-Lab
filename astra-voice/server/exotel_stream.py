@@ -65,6 +65,7 @@ class Reply:
     slow: bool = False
     wait: int = 6                     # seconds of silence before Astra speaks again
     detect_lang: bool = False         # the caller is choosing a language: let speech-to-text detect it
+    step: str = ""                    # the step the answer is for (backup recognition never runs at secret steps)
 
 
 # end reason when Astra's voice (text-to-speech) failed: a Twilio call then falls back to Twilio's own voice
@@ -81,6 +82,7 @@ class Hooks:
     stt: Callable[[bytes, str | None], Awaitable[str]]      # (wav bytes, language or None to detect) -> transcript
     tts: Callable[[str, str, int, float], Awaitable[bytes]]  # (text, lang, sample rate, pace) -> 16-bit PCM
     issue: Callable[[str, str, str], None] | None = None     # (call id, kind, detail): for the issue archive
+    stt_backup: Callable[[bytes, str | None, str], Awaitable[str]] | None = None   # (wav, lang, step) -> transcript
 
 
 # ------------------------------------------------------------------ audio helpers (pure Python: audioop left Python 3.13)
@@ -464,6 +466,17 @@ class Session:
                 raise
             except Exception as e:
                 log.warning("Call %s: speech-to-text (language detect) failed: %s", self.call_id, e)
+        long_enough = len(pcm) / 2 / self.rate * 1000 >= RETRY_DETECT_MS
+        if not text and long_enough and self.hooks.stt_backup:   # Sarvam heard nothing: a second recogniser listens
+            try:
+                text = str(await self.hooks.stt_backup(wav, lang, self.reply.step if self.reply else "") or "").strip()[:1000]
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:
+                log.warning("Call %s: backup speech recognition failed: %s", self.call_id, e)
+            if text:
+                failed = False
+                log.info("Call %s: backup speech recognition heard the caller", self.call_id)
         self.hear_failures = self.hear_failures + 1 if failed else 0
         if not text and self.hooks.issue and self.call_id:
             secs = len(pcm) / 2 / self.rate
