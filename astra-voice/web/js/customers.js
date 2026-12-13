@@ -109,9 +109,12 @@ $("rows").addEventListener("click", async (e) => {
   }
 });
 
+// "Upload CSV" opens a dialog with the column list; choosing a file there uploads it.
+$("csvBtn").addEventListener("click", () => $("csvDlg").showModal());
 $("csv").addEventListener("change", async (e) => {
   const file = e.target.files[0];
   if (!file) return;
+  $("csvDlg").close();
   const fd = new FormData();
   fd.append("file", file);
   try {
@@ -231,7 +234,7 @@ window.addEventListener("pageshow", (e) => { if (e.persisted) refresh(); });
   await loadWorkflows();
   const isAdmin = me.role === "admin";
   $("reset").hidden = !isAdmin || !cfg.demo_mode;
-  document.querySelector('label[for="csv"]').hidden = !me.permissions.includes("upload");
+  $("csvBtn").hidden = !me.permissions.includes("upload");
   $("addBtn").hidden = !me.permissions.includes("customer_add");
   $("wf").hidden = document.querySelector('label[for="wf"]').hidden = !me.permissions.includes("workflows");
   if (me.org) $("listTitle").textContent = `${me.org} customers`;
