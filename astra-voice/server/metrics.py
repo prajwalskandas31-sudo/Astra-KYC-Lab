@@ -2,7 +2,7 @@
 
 from collections import Counter
 
-STATUSES = ("Completed", "Needs human", "No answer", "Refused", "In progress")
+STATUSES = ("Completed", "Needs human", "No answer", "Refused", "Dial failed", "In progress")
 
 
 def summarise(calls: list[dict], cost_per_human_call: float = 0.0, cost_per_astra_call: float = 0.0) -> dict:

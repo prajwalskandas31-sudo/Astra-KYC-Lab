@@ -272,7 +272,9 @@ def test_an_api_key_sid_as_token_stops_dialling_and_a_401_is_explained(monkeypat
     assert "21219" in telephony._twilio_error(Trial()) and "unverified" in telephony._twilio_error(Trial())
 
 
-def test_trial_accounts_get_the_call_with_fewer_options(monkeypatch):
+def test_a_refused_dial_fails_at_once_and_says_whether_to_retry(monkeypatch):
+    """One request, no fallbacks: a trial account cannot run Astra's calls at all, and the old retries (fewer
+    options, a 10-minute limit) only made each error take seconds to appear."""
     monkeypatch.setenv("TELEPHONY_PROVIDER", "twilio")
     monkeypatch.setenv("TWILIO_ACCOUNT_SID", "AC" + secrets.token_hex(16))
     monkeypatch.setenv("TWILIO_AUTH_TOKEN", secrets.token_hex(16))
@@ -289,44 +291,42 @@ def test_trial_accounts_get_the_call_with_fewer_options(monkeypatch):
         def json(self):
             return self._body
 
-    def post(url, data, auth, timeout):
-        sent.append(dict(data))
-        if "Record" in data or "StatusCallbackEvent" in data:
-            return R(400, {"code": 0, "message": "Invalid or disallowed parameters provided - trial accounts have limited parameter access"})
-        return R(201, {"sid": "CA" + "b" * 32})
-    monkeypatch.setattr(httpx, "post", post)
-    ok, ref = telephony.place_call("9845011223", "trialcall1")
-    # full options, the same with TimeLimit 600, then without recording (accepted)
-    assert ok and ref == "CA" + "b" * 32 and len(sent) == 3 and "Record" in sent[0] and "Record" not in sent[-1]
-    assert "Url" in sent[-1] and "/api/telephony/twilio/answer" in sent[-1]["Url"]
+    def answer(code, body):
+        def post(url, data, auth, timeout):
+            sent.append(dict(data))
+            return R(code, body)
+        return post
 
-    # Production, 13 Dec 11:11: a trial account refused every variant because TimeLimit (seconds to 6 pm) was over
-    # its 10-minute cap. Capping TimeLimit at 600 places the call and keeps recording and the status callback.
-    sent.clear()
+    # accepted: recording and the status callback are asked for in the one request
+    monkeypatch.setattr(httpx, "post", answer(201, {"sid": "CA" + "b" * 32}))
+    ok, ref = telephony.place_call("9845011223", "c1")
+    assert ok and ref == "CA" + "b" * 32 and len(sent) == 1
+    assert sent[0]["Record"] == "true" and "StatusCallback" in sent[0] and "/api/telephony/twilio/answer" in sent[0]["Url"]
 
-    def post_cap(url, data, auth, timeout):
-        sent.append(dict(data))
-        if int(data["TimeLimit"]) > 600:
-            return R(400, {"code": 0, "message": "Invalid or disallowed parameters provided - trial accounts have "
-                                                 "limited parameter access, upgrade your account to unlock full functionality"})
-        return R(201, {"sid": "CA" + "c" * 32})
-    monkeypatch.setattr(httpx, "post", post_cap)
-    from server import hours
-    monkeypatch.setattr(hours, "seconds_left", lambda *a, **k: 24000)
-    ok, ref = telephony.place_call("9845011223", "trialcall3")
-    assert ok and ref == "CA" + "c" * 32 and len(sent) == 2
-    assert sent[1]["TimeLimit"] == "600" and "Record" in sent[1] and "StatusCallback" in sent[1]
+    # set-up problems: one request, explained, never retried
+    for code, body in [(400, {"code": 0, "message": "Invalid or disallowed parameters provided - trial accounts have "
+                                                    "limited parameter access"}),
+                       (400, {"code": 21215, "message": "Geo Permission configuration is not permitting call"}),
+                       (400, {"code": 21210, "message": "'From' phone number not verified"}),
+                       (400, {"code": 21211, "message": "Invalid 'To' Phone Number"}),
+                       (401, {"code": 20003, "message": "Authenticate"})]:
+        sent.clear()
+        monkeypatch.setattr(httpx, "post", answer(code, body))
+        ok, ref = telephony.place_call("9845011223", "c2")
+        assert not ok and len(sent) == 1, (code, body)
+        assert telephony.can_retry(ref) is False, ref
 
-    # close to the hard stop the real limit is already under the cap: no capped retry, closing time wins
-    sent.clear()
-    monkeypatch.setattr(hours, "seconds_left", lambda *a, **k: 300)
-    ok, _ = telephony.place_call("9845011223", "trialcall4")
-    assert ok and len(sent) == 1 and sent[0]["TimeLimit"] == "300"
+    # Twilio down or busy: worth another try later
+    for code in (500, 503, 429):
+        monkeypatch.setattr(httpx, "post", answer(code, {"code": 0, "message": "Service unavailable"}))
+        ok, ref = telephony.place_call("9845011223", "c4")
+        assert not ok and telephony.can_retry(ref) is True, code
 
-    sent.clear()
-    monkeypatch.setattr(httpx, "post", lambda url, data, auth, timeout: sent.append(1) or R(400, {"code": 21211, "message": "Invalid To number"}))
-    ok, ref = telephony.place_call("9845011223", "trialcall2")
-    assert not ok and "21211" in ref and len(sent) == 1                       # other errors are not retried
+    def unreachable(*a, **k):
+        raise httpx.ConnectError("no route")
+    monkeypatch.setattr(httpx, "post", unreachable)
+    ok, ref = telephony.place_call("9845011223", "c5")
+    assert not ok and telephony.can_retry(ref) is True
 
 
 def test_call_time_limit_never_exceeds_four_hours(monkeypatch):

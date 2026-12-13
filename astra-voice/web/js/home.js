@@ -2,7 +2,7 @@ import { api, esc, fmtTime, staffNav, loadConfig, providerBanner, LANG_LABEL } f
 
 const $ = (id) => document.getElementById(id);
 const STATUS = [["Completed", "#34d399"], ["Pending", "#94a3b8"], ["Needs human", "#fbbf24"], ["Callback requested", "#a78bfa"],
-  ["No answer", "#60a5fa"], ["Refused", "#fb7185"]];
+  ["No answer", "#60a5fa"], ["Refused", "#fb7185"], ["Dial failed", "#f87171"]];
 const FLOW_NAME = { kyc: "Standard KYC", form: "Form help" };
 const still = matchMedia("(prefers-reduced-motion: reduce)").matches;
 

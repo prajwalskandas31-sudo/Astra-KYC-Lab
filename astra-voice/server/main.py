@@ -1543,6 +1543,8 @@ def _on_ended(db: Session, call: Call) -> None:
             log.error("Could not anchor call %s: %s", call.id, e)
     source = STATUS_OK_FOR_CALLBACK.get(call.status)
     st = call.state
+    if call.status == dialogue.STATUS_DIAL_FAILED:   # retry only a provider outage, never a set-up problem
+        source = "dial_failed" if st.get("dial_retry") else None
     wf = st.get("wf")
     if wf:   # a workflow call: its 'When the call ends' actions decide; without one, retry like a KYC call
         workflows.ended_outside(st)
@@ -1559,6 +1561,16 @@ def _on_ended(db: Session, call: Call) -> None:
     payload = jobs.crm_payload(call, f"{telephony.base_url()}/record.html?id={call.id}")
     if os.getenv("CRM_WEBHOOK_URL"):
         threading.Thread(target=jobs.send_crm, args=(payload,), daemon=True).start()
+
+
+def _dial_failed(db: Session, call: Call, reason: str) -> None:
+    """The phone provider refused to place the call: "Dial failed" with its reason, not "No answer" (nobody was
+    rung). Retried later only when that can help (the provider was down or busy), never for a set-up problem."""
+    st = call.state
+    st.update(ended=True, status=dialogue.STATUS_DIAL_FAILED, step="ended", ended_reason=f"Dial failed: {reason}",
+              dial_retry=telephony.can_retry(reason))
+    call.state = st
+    _finish(db, call)
 
 
 def _finish(db: Session, call: Call) -> None:
@@ -1725,10 +1737,7 @@ def start_call(body: StartCall, staff: Staff = Depends(require("calls")), db: Se
         call = new_call(db, cust, tst["provider"], staff.username, body.language, body.flow)
         ok, ref = telephony.place_call(cust.phone, call.id)
         if not ok:
-            st = call.state
-            st.update(ended=True, status=dialogue.STATUS_NO_ANSWER, step="ended", ended_reason=f"Dial failed: {ref}")
-            call.state = st
-            _finish(db, call)
+            _dial_failed(db, call, ref)
             db.commit()
             raise HTTPException(502, f"Could not place the call: {ref}")
         call.channel_ref = ref
@@ -3142,10 +3151,7 @@ def start_test_call(body: TestCallIn, staff: Staff = Depends(require("test_call"
     call = new_call(db, cust, tst["provider"], staff.username, lang, "kyc")
     ok, ref = telephony.place_call(phone, call.id)
     if not ok:
-        st = call.state
-        st.update(ended=True, status=dialogue.STATUS_NO_ANSWER, step="ended", ended_reason=f"Dial failed: {ref}")
-        call.state = st
-        _finish(db, call)
+        _dial_failed(db, call, ref)
         db.commit()
         raise HTTPException(502, f"Could not place the call: {ref}")
     call.channel_ref = ref

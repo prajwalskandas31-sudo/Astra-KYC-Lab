@@ -173,7 +173,7 @@ async function users() {
 // ------------------------------------------------------------------ the rest of the admin page
 async function callbacks() {
   const list = await api("/callbacks");
-  const why = { missed_call: "Missed call from customer", customer_request: "Customer asked to call later", no_answer: "No answer", staff: "Staff" };
+  const why = { missed_call: "Missed call from customer", customer_request: "Customer asked to call later", no_answer: "No answer", dial_failed: "Dial failed (phone provider down)", staff: "Staff" };
   $("callbacks").innerHTML = list.length ? list.map((c) => `<tr>
     <td><strong>${esc(c.customer)}</strong> <span class="lang">${esc(LANG_LABEL[c.language] || c.language)}</span></td>
     <td>${esc(why[c.source] || c.source)}</td><td>${esc(fmtTime(c.due_at))}</td><td>${esc(c.status)}${c.last_error ? ` <span class="tag">${esc(c.last_error)}</span>` : ""}</td>
