@@ -61,6 +61,7 @@ STATUS_NEEDS_HUMAN = "Needs human"
 STATUS_NO_ANSWER = "No answer"
 STATUS_REFUSED = "Refused"
 STATUS_CALLBACK = "Callback requested"
+STATUS_DIAL_FAILED = "Dial failed"   # the phone provider refused to place the call; the reason is in ended_reason
 
 YES_NO_STEPS = {"consent", "helper_check", "confirm_name", "confirm_address", "confirm_correction"}
 LOW_CONFIDENCE = 0.4

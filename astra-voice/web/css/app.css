@@ -102,6 +102,7 @@ tr.clickable:hover td { background: var(--surface-2); }
 .pill.Completed { background: var(--ok-soft); color: var(--ok); }
 .pill.Needs-human { background: var(--warn-soft); color: var(--warn); }
 .pill.No-answer { background: var(--info-soft); color: var(--info); }
+.pill.Dial-failed { background: rgba(248, 113, 113, .16); color: #f87171; }
 .pill.Refused { background: var(--bad-soft); color: var(--bad); }
 .pill.In-progress { background: var(--brand-soft); color: var(--brand); }
 .tag { font-size: 12px; color: var(--warn); margin-left: 6px; }

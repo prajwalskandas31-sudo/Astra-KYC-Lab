@@ -2,7 +2,7 @@ import { api, esc, pill, loadConfig, providerBanner, LANG_LABEL, staffNav, fmtTi
 import { openCustomerForm as openForm } from "./customer-form.js";
 import { openCustomerInfo } from "./customer-info.js";
 
-const STATUSES = ["Pending", "Completed", "Needs human", "No answer", "Callback requested", "Refused"];
+const STATUSES = ["Pending", "Completed", "Needs human", "No answer", "Callback requested", "Refused", "Dial failed"];
 let me = { role: "agent", permissions: [] };
 let tel = {};                 // phone calling for this organisation: ready, number, hours, open_now
 const picked = new Set();     // customers ticked for calling together
