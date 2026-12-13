@@ -45,7 +45,22 @@ CASES = [
     ("te", "dob", "పన్నెండు జూన్ పందొమ్మిది వందల డెబ్బై ఎనిమిది", "match"), ("te", "dob", "12 జూన్ 1978", "match"),
     ("te", "pan", "నాలుగు ఎనిమిది రెండు ఒకటి", "match"), ("te", "yn", "అవును", "yes"), ("te", "yn", "కాదు", "no"),
     ("te", "yn", "avunandi", "yes"),
+    # Safety intents the rules catch before any model is asked: stop, a person, call later.
+    # "no" cases matter as much: Astra must not end a call the customer did not ask to end.
+    ("en", "stop", "stop", "yes"), ("en", "stop", "cut the call", "yes"), ("en", "stop", "dont stop", "no"),
+    ("en", "stop", "yes stop by tomorrow", "no"), ("en", "stop", "12 June 1978", "no"),
+    ("hi", "stop", "बंद करो", "yes"), ("kn", "stop", "ನಿಲ್ಲಿಸಿ", "yes"), ("kn", "stop", "ಕಾಲ್ ಕಟ್ ಮಾಡಿ", "yes"),
+    ("ta", "stop", "நிறுத்துங்கள்", "yes"), ("te", "stop", "ఆపండి", "yes"), ("kn", "stop", "ಹೌದು", "no"),
+    ("en", "human", "I want to talk to a person", "yes"), ("en", "human", "yes that is my name", "no"),
+    ("hi", "human", "किसी इंसान से बात कराओ", "yes"), ("kn", "human", "ಮನುಷ್ಯರ ಜೊತೆ ಮಾತಾಡಬೇಕು", "yes"),
+    ("hi", "human", "हाँ", "no"),
+    ("en", "callback", "call me later", "yes"), ("en", "callback", "no", "no"),
+    ("hi", "callback", "बाद में फोन करना", "yes"), ("kn", "callback", "ಆಮೇಲೆ ಕರೆ ಮಾಡಿ", "yes"),
+    ("ta", "callback", "பிறகு அழையுங்கள்", "yes"), ("te", "callback", "తర్వాత కాల్ చేయండి", "yes"),
+    ("ta", "callback", "ஆமாம்", "no"),
 ]
+
+_INTENT = {"stop": nlu.wants_stop, "human": nlu.wants_human, "callback": nlu.wants_callback}
 
 
 def predict(kind: str, text: str) -> str:
@@ -53,6 +68,8 @@ def predict(kind: str, text: str) -> str:
         return nlu.check_dob(text, DOB)[0]
     if kind == "pan":
         return nlu.check_pan_last4(text, "4821")[0]
+    if kind in _INTENT:
+        return "yes" if _INTENT[kind](text) else "no"
     return nlu.yes_no(text) or "none"
 
 
@@ -70,9 +87,21 @@ def run(cases=CASES) -> dict:
 
 
 if __name__ == "__main__":
+    import argparse
+    import json
+
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--min", type=float, default=1.0, help="lowest acceptable overall accuracy (exit 1 below it)")
+    ap.add_argument("--json", help="write the per-language results to this file")
+    args = ap.parse_args()
     r = run()
     for k in sorted(r["stats"]):
         ok, n = r["stats"][k]
-        print(f"{k:10s} {ok}/{n}  {100 * ok / n:5.1f}%")
+        print(f"{k:12s} {ok}/{n}  {100 * ok / n:5.1f}%")
     for f in r["fails"]:
         print("FAIL", f)
+    if args.json:
+        Path(args.json).parent.mkdir(parents=True, exist_ok=True)
+        Path(args.json).write_text(json.dumps(r, ensure_ascii=False, indent=2), encoding="utf-8")
+    ok, n = r["stats"]["ALL"]
+    sys.exit(0 if ok / n >= args.min else 1)

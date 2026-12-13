@@ -29,7 +29,7 @@ from sqlalchemy import case, func, or_
 from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm import Session
 
-from . import (anchors, audit, dialogue, exotel_stream, form_agent, forms, hours, jobs, llm, locality, metrics, nlu, providers, recordings, review, security, settings,
+from . import (anchors, audit, dialogue, exotel_stream, form_agent, forms, guardrails, hours, jobs, llm, locality, metrics, nlu, providers, recordings, review, security, settings,
                sms, sso, telephony, workflows)
 from .db import _id as _new_id
 from .db import (GUEST_ID, Call, Callback, Customer, Form as FormDoc, Invite, Notification, NotificationRead, NumberRequest,
@@ -1068,7 +1068,8 @@ def config(request: Request):
         "sms": sms.status(),
         "telephony": telephony.status(),
         "conversation_model": {**{k: v for k, v in llm.status().items() if k != "warnings"},
-                               "usage": (lambda b: b.usage() if hasattr(b, "usage") else None)(_brain())},
+                               "usage": (lambda b: b.usage() if hasattr(b, "usage") else None)(_brain()),
+                               "guardrail": guardrails.stats()},
         "retention_days": jobs.RETENTION_DAYS,
         "languages": [{"code": c, "name": LANG_NAMES[c], "locale": SPEECH_LOCALES[c], "review": REVIEW[c]} for c in LANGS],
     }
@@ -1916,7 +1917,8 @@ def _record(db: Session, call: Call) -> dict:
                         "kind": t.kind or "kyc",
                         "text": t.text, "english": t.text_en, "confidence": t.confidence} for t in call.turns],
         "turn_taking": {"barge_ins": s.get("barge_ins", 0), "side_conversations": s.get("side_turns_total", 0),
-                        "model_turns": s.get("model_turns", 0)},
+                        "model_turns": s.get("model_turns", 0),
+                        "model_replies_blocked": s.get("guardrail_blocks", [])},
         "moods": s.get("moods", []),
         "audit": {**chain, "anchor": anchor, "integrity": integrity},
         "disclaimer": "Form-filling help. Astra explains the boxes; the customer writes the answers on paper and they are not collected."

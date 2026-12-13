@@ -401,5 +401,6 @@ def test_api_barge_in_digression_and_record():
                           ("customer", "digression"), ("agent", "digression"),
                           ("customer", "digression"), ("agent", "kyc")]
     assert "talked over Astra at sentence" in rec["transcript"][1]["english"]
-    assert rec["turn_taking"] == {"barge_ins": 1, "side_conversations": 3, "model_turns": 0}
+    assert rec["turn_taking"] == {"barge_ins": 1, "side_conversations": 3, "model_turns": 0,
+                                  "model_replies_blocked": []}
     assert rec["consent"]["given"] and rec["audit"]["valid"] is True

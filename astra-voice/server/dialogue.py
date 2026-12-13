@@ -43,10 +43,11 @@ the server passes in to send the SMS. Tests pass a fake.
 
 import hashlib
 import hmac
+import logging
 from datetime import datetime, timedelta, timezone
 from typing import Callable
 
-from . import brain, nlu
+from . import brain, guardrails, nlu
 from . import langs as _langs
 from .prompts import LANGS, free, from_clauses, join, line
 
@@ -143,6 +144,24 @@ def _turn_taking_defaults() -> dict:
         "model_turns": 0,          # turns answered by the conversation model
         "history": [],             # last few turns, redacted, for the conversation model only
     }
+
+
+log = logging.getLogger("astra")
+MAX_GUARD_NOTES = 20
+
+
+def model_reply_allowed(state: dict, data: dict, form: bool = False) -> bool:
+    """The output guardrail on a conversation-model reply (guardrails.py). A blocked reply is never spoken: the
+    caller hears the offline answer instead, and the call record keeps which checks stopped it (never its text)."""
+    reasons = guardrails.check_reply(data, state.get("lang", "en"), form=form)
+    if not reasons:
+        return True
+    notes = state.setdefault("guardrail_blocks", [])
+    notes.append({"step": state.get("step"), "reasons": reasons})
+    del notes[:-MAX_GUARD_NOTES]
+    log.warning("Conversation model reply blocked by the guardrail (%s) at step %s; offline answer used",
+                ", ".join(reasons), state.get("step"))
+    return False
 
 
 def _cfg(business) -> dict:
@@ -520,6 +539,8 @@ class Call:
                 "history": self.s["history"], "said": text, "mood": self.s["mood"], "now": brain.now_ist(),
             })
         except Exception:   # the model is a nice-to-have; the call carries on without it
+            return None
+        if data and not model_reply_allowed(self.s, data):
             return None
         if data:
             self.s["model_turns"] += 1

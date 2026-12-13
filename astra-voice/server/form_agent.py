@@ -437,7 +437,7 @@ class FormCall(Call):
             })
         except Exception:   # the call carries on without the model
             return None
-        if not data:
+        if not data or not dialogue.model_reply_allowed(self.s, data, form=True):
             return None
         self.s["model_turns"] += 1
         self._model_used = True
