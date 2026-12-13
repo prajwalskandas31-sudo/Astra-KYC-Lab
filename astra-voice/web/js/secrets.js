@@ -7,7 +7,7 @@ const SOURCE = {
   server: ["From the server (.env)", "pill info"],
   inherited: ["Inherited (platform)", "pill info"],
 };
-const TESTS = { llm: ["llm", "Test the model"], phone: ["phone", "Check Twilio"] };
+const TESTS = { llm: ["llm", "Test the model"], phone: ["phone", "Check Twilio"], voice: ["voice", "Test Sarvam voice"] };
 let scope = null;
 let me = null;
 

@@ -27,6 +27,10 @@ export class Voice {
   constructor(provider = "demo") {
     this.provider = provider;
     this.callId = null;
+    // Where speech goes. A staff call uses the staff endpoints; a customer's call link (talk.html) points these at
+    // /api/talk/* and adds the link's proof (token + call key) to every request.
+    this.endpoints = { tts: "/api/tts", stt: "/api/stt" };
+    this.extra = {};
     this.cancelled = false;     // listening cancelled (typed answer / hang up)
     this.skipped = false;       // current prompt skipped
     this.lastFallback = null;   // lang spoken romanised for lack of a native voice
@@ -78,6 +82,17 @@ export class Voice {
     return vs.find((v) => norm(v) === "en-in") || vs.find((v) => norm(v).startsWith("en")) || null;
   }
 
+  // Phones (iOS Safari above all) only play audio started by a tap. Called from the "Start" tap: it plays a moment
+  // of silence on the one audio element every later line reuses, and wakes the browser's speech voice.
+  unlock() {
+    try {
+      this._player = this._player || new Audio();
+      this._player.src = URL.createObjectURL(pcmToWav16k([{ pcm: new Float32Array(1600), rate: 16000 }]));
+      this._player.play().catch(() => {});
+    } catch {}
+    try { if (canSpeak) window.speechSynthesis.speak(new SpeechSynthesisUtterance(" ")); } catch {}
+  }
+
   stopSpeaking() {
     this.skipped = true;
     if (canSpeak) window.speechSynthesis.cancel();
@@ -120,10 +135,10 @@ export class Voice {
   }
 
   _tts(text, lang) {
-    return fetch("/api/tts", {
+    return fetch(this.endpoints.tts, {
       method: "POST",
       headers: { "Content-Type": "application/json", "X-Astra": "1" },
-      body: JSON.stringify({ text, lang, call_id: this.callId, slow: this.slow }),
+      body: JSON.stringify({ ...this.extra, text, lang, call_id: this.callId, slow: this.slow }),
     }).then((r) => { if (!r.ok) throw new Error(`TTS ${r.status}`); return r.json(); });
   }
 
@@ -139,7 +154,9 @@ export class Voice {
       next?.catch(() => {});
       onClause?.(i);
       await new Promise((resolve, reject) => {
-        const a = new Audio(`data:${mime || "audio/wav"};base64,${audio_base64}`);
+        const src = `data:${mime || "audio/wav"};base64,${audio_base64}`;
+        const a = this._player || new Audio();
+        a.src = src;
         this._audio = a;
         a.onended = resolve;
         a.onerror = reject;
@@ -417,7 +434,8 @@ export class Voice {
     fd.append("audio", wav, "speech.wav");
     fd.append("lang", lang);
     fd.append("call_id", this.callId || "");
-    const r = await fetch("/api/stt", { method: "POST", body: fd, headers: { "X-Astra": "1" } });
+    for (const [k, v] of Object.entries(this.extra)) fd.append(k, v);
+    const r = await fetch(this.endpoints.stt, { method: "POST", body: fd, headers: { "X-Astra": "1" } });
     if (!r.ok) throw new Error(`stt-${r.status}`);
     const j = await r.json();
     return j.transcript ? { text: j.transcript, confidence: null } : { silence: true };

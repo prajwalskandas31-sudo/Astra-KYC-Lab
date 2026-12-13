@@ -104,6 +104,9 @@ def twilio_live(monkeypatch):
     monkeypatch.setattr(telephony.httpx, "post", lambda url, data=None, auth=None, timeout=None, **_: placed.append(data)
                         or httpx.Response(201, json={"sid": "CA" + "2" * 32}, request=httpx.Request("POST", url)))
     monkeypatch.setattr(telephony, "twilio_signature_ok", lambda *a, **k: True)
+    telephony._TRIAL_CACHE.clear()
+    account = {"type": "Full"}
+    monkeypatch.setattr(telephony.httpx, "get", lambda url, **_: httpx.Response(200, json=account, request=httpx.Request("GET", url)))
     c = TestClient(main.app, base_url="https://testserver")
     c.__enter__()
     assert c.post("/api/auth/login", json={"username": "admin", "password": "test-admin-password"}).status_code == 200
@@ -144,6 +147,38 @@ def test_without_live_audio_twilio_turns_are_used(twilio_live, monkeypatch, env)
     cid = c.post("/api/calls", json={"customer_id": _kannada_customer(c)["id"], "channel": "phone"}).json()["call_id"]
     root = ET.fromstring(_answer(c, cid).content)
     assert root.find("./Gather") is not None and root.find("./Connect") is None
+
+
+def test_a_trial_account_keeps_twilio_turns_because_it_blocks_streams(twilio_live, monkeypatch):
+    """A Twilio trial replaces <Stream> with "not available on trial accounts": the caller must hear Astra instead."""
+    c, *_ = twilio_live
+    telephony._TRIAL_CACHE.clear()
+    monkeypatch.setattr(telephony.httpx, "get", lambda url, **_: httpx.Response(200, json={"type": "Trial"},
+                                                                                  request=httpx.Request("GET", url)))
+    cid = c.post("/api/calls", json={"customer_id": _kannada_customer(c)["id"], "channel": "phone"}).json()["call_id"]
+    root = ET.fromstring(_answer(c, cid).content)
+    assert root.find("./Gather") is not None and root.find("./Connect") is None
+
+
+def test_the_account_type_is_asked_once_an_hour_and_never_blocks_a_call(monkeypatch):
+    monkeypatch.setenv("TWILIO_ACCOUNT_SID", "AC" + "c" * 32)
+    telephony._TRIAL_CACHE.clear()
+    asked = []
+
+    def get(url, **_):
+        asked.append(url)
+        return httpx.Response(200, json={"type": "Trial"}, request=httpx.Request("GET", url))
+
+    monkeypatch.setattr(telephony.httpx, "get", get)
+    assert telephony.twilio_trial() and telephony.twilio_trial() and len(asked) == 1
+
+    def down(url, **_):
+        raise httpx.ConnectError("no route")
+
+    telephony._TRIAL_CACHE.clear()
+    monkeypatch.setattr(telephony.httpx, "get", down)
+    assert telephony.twilio_trial() is False   # Twilio unreachable: assume a full account, the call goes on
+    telephony._TRIAL_CACHE.clear()
 
 
 def test_kannada_call_over_the_twilio_stream_end_to_end(twilio_live):

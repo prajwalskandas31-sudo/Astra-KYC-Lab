@@ -41,6 +41,7 @@ import hashlib
 import hmac
 import logging
 import os
+import time
 from urllib.parse import urlencode
 import re
 from xml.sax.saxutils import escape as _escape
@@ -265,7 +266,33 @@ def twilio_live_audio() -> bool:
     Exotel calls runs (exotel_stream.py): Astra stops within ~0.4 s when the caller talks, and Sarvam hears and speaks
     the Indian languages. Needs the Sarvam API key; on by default when it is set."""
     return (provider() == "twilio" and bool(settings.get("SARVAM_API_KEY", "").strip())
-            and settings.get("TWILIO_LIVE_AUDIO", "on").strip().lower() != "off")
+            and settings.get("TWILIO_LIVE_AUDIO", "on").strip().lower() != "off" and not twilio_trial())
+
+
+_TRIAL_CACHE: dict[str, tuple[float, bool]] = {}   # account SID -> (checked at, is a trial)
+TRIAL_RECHECK_S = 3600
+
+
+def twilio_trial() -> bool:
+    """Is the Twilio account still a free trial? A trial replaces <Stream> with "this verb is not available on trial
+    accounts" (twilio.com/docs/usage/trials/try-out-voice), so a caller would hear that instead of Astra: trial calls
+    keep <Gather>/<Say>. Asked once an hour per account; if Twilio can't be reached, assume a full account."""
+    sid = settings.get("TWILIO_ACCOUNT_SID", "").strip()
+    if not sid:
+        return False
+    now = time.monotonic()
+    hit = _TRIAL_CACHE.get(sid)
+    if hit and now - hit[0] < TRIAL_RECHECK_S:
+        return hit[1]
+    trial = False
+    try:
+        r = httpx.get(f"https://api.twilio.com/2010-04-01/Accounts/{sid}.json",
+                      auth=(sid, settings.get("TWILIO_AUTH_TOKEN", "")), timeout=4)
+        trial = r.status_code == 200 and str(r.json().get("type", "")).lower() == "trial"
+    except Exception as e:   # never block a call on this check
+        log.info("Could not ask Twilio for the account type (%s); assuming a full account", type(e).__name__)
+    _TRIAL_CACHE[sid] = (now, trial)
+    return trial
 
 
 def twilio_stream_twiml(call_id: str) -> str:

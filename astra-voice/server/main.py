@@ -2,6 +2,9 @@
 
 import asyncio
 import base64
+import binascii
+import hashlib
+import hmac
 import csv
 import io
 import json
@@ -233,7 +236,7 @@ async def bad_request_body(request: Request, exc: RequestValidationError):
 # recording or the secrets, is written to the audit log with who, what, the result, how long it took and from where.
 # Named events (auth.login, customer.edited with old and new values, ...) are written by the handlers themselves.
 # Not logged here: the phone network's webhooks and each spoken turn (the call record keeps those, hash-chained).
-_AUDIT_SKIP = re.compile(r"^/api/(telephony/|calls/[^/]+/turn$|tts$|stt$|health$)")
+_AUDIT_SKIP = re.compile(r"^/api/(telephony/|calls/[^/]+/turn$|tts$|stt$|health$|talk/(turn|tts|stt|info)$)")
 _AUDIT_READS = re.compile(r"^/api/(customers/[^/]+(/calls)?|calls/[^/]+(/recording|/download|/sms)?|secrets|admin/events(\.csv)?)$")
 
 
@@ -2197,6 +2200,12 @@ async def tts(body: TTSIn, staff: Staff = Depends(require("calls")), db: Session
     if providers.status()["active"] != "sarvam":
         raise HTTPException(503, "Sarvam key not set; the browser voice is used instead.")
     _require_call(db, body.call_id, staff)
+    return await _speak(body)
+
+
+async def _speak(body: "TTSIn") -> dict:
+    if providers.status()["active"] != "sarvam":
+        raise HTTPException(503, "Sarvam key not set; the browser voice is used instead.")
     try:
         return await providers.sarvam_tts(body.text[:600], body.lang, 0.8 if body.slow else 1.0)
     except Exception as e:  # never crash the call on provider failure
@@ -2210,6 +2219,12 @@ async def stt(audio: UploadFile = File(...), lang: str = Form(""), call_id: str 
     if providers.status()["active"] != "sarvam":
         raise HTTPException(503, "Sarvam key not set; the browser speech recognition is used instead.")
     _require_call(db, call_id, staff)
+    return await _hear(audio, lang)
+
+
+async def _hear(audio: UploadFile, lang: str) -> dict:
+    if providers.status()["active"] != "sarvam":
+        raise HTTPException(503, "Sarvam key not set; the browser speech recognition is used instead.")
     data = await audio.read(MAX_STT_BYTES + 1)
     if len(data) > MAX_STT_BYTES:
         raise HTTPException(413, "Audio too long")
@@ -2954,7 +2969,7 @@ class SecretsIn(BaseModel):
 
 class SecretsTestIn(BaseModel):
     org_id: str | None = None
-    what: str = "llm"   # llm | phone
+    what: str = "llm"   # llm | phone | voice
 
 
 def _secret_scope(staff: Staff, org_id: str | None, db: Session) -> str | None:
@@ -3069,7 +3084,8 @@ def test_secrets(body: SecretsTestIn, staff: Staff = Depends(require("secrets"))
     settings.set_org(scope)
     out = _run_secrets_test(body.what)
     if scope is not None:
-        key = "TWILIO_ACCOUNT_SID" if body.what == "phone" else _LLM_BUNDLE_KEY.get(llm.status().get("provider"), "ASTRA_LLM")
+        key = ("TWILIO_ACCOUNT_SID" if body.what == "phone" else "SARVAM_API_KEY" if body.what == "voice"
+               else _LLM_BUNDLE_KEY.get(llm.status().get("provider"), "ASTRA_LLM"))
         if not settings.bundle_owner(key, scope):
             # an organisation using the platform's setup learns only whether it works, not the platform's details
             return {"ok": out["ok"], "detail": "Works, using the platform's setup." if out["ok"] else
@@ -3077,8 +3093,45 @@ def test_secrets(body: SecretsTestIn, staff: Staff = Depends(require("secrets"))
     return out
 
 
+VOICE_TEST_LINE = "ನಮಸ್ಕಾರ, ನಾನು ಆಸ್ಟ್ರಾ. ದಯವಿಟ್ಟು ನಿಮ್ಮ ಹುಟ್ಟಿದ ದಿನಾಂಕ ಹೇಳಿ."
+
+
+def _voice_test() -> dict:
+    """Sarvam end to end: speak a Kannada line (text-to-speech), then hear that audio back (speech-to-text).
+    Proves the key, both models and the round-trip time a caller will feel, without placing a call."""
+    st = providers.status()
+    if not st["sarvam_key_set"]:
+        return {"ok": False, "detail": "SARVAM_API_KEY is not set, so Astra uses the browser's voice and Twilio calls "
+                                       "use Twilio's own voice (no live interrupting). Add the key here."}
+
+    async def run():
+        t0 = time.monotonic()
+        spoken = await providers.sarvam_tts(VOICE_TEST_LINE, "kn", 1.0, sample_rate=16000)
+        t1 = time.monotonic()
+        heard = await providers.sarvam_stt(base64.b64decode(spoken["audio_base64"]), "test.wav", "audio/wav", "kn")
+        return round((t1 - t0) * 1000), round((time.monotonic() - t1) * 1000), heard.get("transcript") or ""
+
+    try:
+        tts_ms, stt_ms, said = asyncio.run(run())
+    except Exception as e:   # the provider's own reason (bad key, quota, model name) is what staff need to see
+        return {"ok": False, "detail": f"Sarvam refused the test: {str(e)[:240]}"}
+    if not said.strip():
+        return {"ok": False, "detail": f"Sarvam spoke the line ({tts_ms} ms) but heard nothing back. Check SARVAM_STT_MODEL."}
+    notes = []
+    if st["active"] != "sarvam":
+        notes.append("Browser calls still use the browser's voice because VOICE_PROVIDER is not 'sarvam': set it to sarvam.")
+    if telephony.provider() == "twilio":
+        notes.append("Twilio calls use live two-way audio (callers can interrupt)." if telephony.twilio_live_audio()
+                     else "Twilio live audio is off (TWILIO_LIVE_AUDIO), so phone callers cannot interrupt.")
+    return {"ok": True, "detail": f"Sarvam works: Kannada speech made in {tts_ms} ms ({providers.SARVAM_TTS_MODEL}, "
+                                  f"{providers.SARVAM_TTS_SPEAKER}) and heard back in {stt_ms} ms ({providers.SARVAM_STT_MODEL}) "
+                                  f"as “{said[:120]}”. " + " ".join(notes)}
+
+
 def _run_secrets_test(what: str) -> dict:
     body = SecretsTestIn(what=what)
+    if body.what == "voice":
+        return _voice_test()
     if body.what == "phone":
         st = telephony.status()
         if not st["ready"]:
@@ -3110,6 +3163,226 @@ def _run_secrets_test(what: str) -> dict:
     if not reply:
         return {"ok": False, "detail": f"{st['provider']} ({st['model']}) gave no usable answer in {ms} ms. Check the key, URL and model."}
     return {"ok": True, "detail": f"{st['provider']} ({st['model']}) answered in {ms} ms: \u201c{reply.get('reply_en') or reply.get('reply')}\u201d"}
+
+
+# ------------------------------------------------------------------ call links (Astra talks to the customer in their browser)
+# When a phone call cannot reach the customer (a Twilio trial account, an international caller ID that Indian
+# carriers flag or block, no Indian number yet), staff send the customer a private link instead. The customer taps
+# it on their own phone and Astra talks with them live: the same conversation, interrupting, Sarvam voice and form
+# help as a phone call, with no telephone network in between.
+#
+# The link is signed, names one customer and one kind of call, and expires (CALL_LINK_HOURS). It can start at most
+# CALL_LINK_MAX_CALLS calls. Each call it starts gets its own key, so a request for one call cannot touch another.
+# Nothing in the link reveals the customer: it is an opaque, signed token.
+CALL_LINK_HOURS = int(os.getenv("CALL_LINK_HOURS") or "48")
+CALL_LINK_MAX_CALLS = int(os.getenv("CALL_LINK_MAX_CALLS") or "5")
+_LINK_KEY = security._derive(b"customer-call-links")
+_LINK_RATE = _Recent()   # per address: starting calls and opening links (guessing is pointless, but keep it cheap)
+_LINK_SPEECH = _Recent()  # per link call: voice requests (the Sarvam key must not become an open relay)
+
+
+def _b64u(raw: bytes) -> str:
+    return base64.urlsafe_b64encode(raw).decode().rstrip("=")
+
+
+def _link_token(payload: dict) -> str:
+    body = _b64u(json.dumps(payload, separators=(",", ":")).encode())
+    sig = hmac.new(_LINK_KEY, body.encode(), hashlib.sha256).digest()[:18]
+    return f"{body}.{_b64u(sig)}"
+
+
+def _link_payload(token: str, allow_expired: bool = False) -> dict:
+    try:
+        body, sig = (token or "").split(".", 1)
+        want = _b64u(hmac.new(_LINK_KEY, body.encode(), hashlib.sha256).digest()[:18])
+        if not hmac.compare_digest(want, sig):
+            raise ValueError
+        p = json.loads(base64.urlsafe_b64decode(body + "=" * (-len(body) % 4)))
+        if not isinstance(p, dict) or not all(k in p for k in ("c", "f", "e", "n")):
+            raise ValueError
+    except (ValueError, TypeError, binascii.Error, UnicodeDecodeError, json.JSONDecodeError):
+        raise HTTPException(404, "This call link is not valid. Ask us for a new one.")
+    if not allow_expired and time.time() > p["e"]:
+        raise HTTPException(410, "This call link has expired. Ask us for a new one.")
+    return p
+
+
+def _link_customer(db: Session, p: dict) -> Customer:
+    cust = db.get(Customer, p["c"])
+    if not cust or cust.id == GUEST_ID:
+        raise HTTPException(404, "This call link is not valid. Ask us for a new one.")
+    org = db.get(Organization, cust.org_id) if cust.org_id else None
+    if org is not None and not org.active:
+        raise HTTPException(410, "This call link is no longer active.")
+    return cust
+
+
+def _link_calls(db: Session, p: dict) -> int:
+    return db.query(Call).filter(Call.started_by == f"link:{p['n']}").count()
+
+
+def _link_call_key(call_id: str) -> str:
+    return _b64u(hmac.new(_LINK_KEY, b"call:" + call_id.encode(), hashlib.sha256).digest()[:18])
+
+
+def _link_call(db: Session, token: str, call_id: str, key: str) -> Call:
+    """A call this link started, proven by its key. Works after the link expires, so a call in progress can finish."""
+    p = _link_payload(token, allow_expired=True)
+    call = db.get(Call, call_id) if call_id else None
+    if (not call or call.started_by != f"link:{p['n']}" or not key
+            or not hmac.compare_digest(_link_call_key(call.id), key)):
+        raise HTTPException(403, "Unknown call")
+    return call
+
+
+def _link_guard(request: Request, limit: int = 30) -> None:
+    if request.headers.get("x-astra") != "1":
+        raise HTTPException(403, "Missing X-Astra header")
+    if not _LINK_RATE.reserve({("link", _client_ip(request)): limit}):
+        raise HTTPException(429, "Too many attempts. Please wait a few minutes and try again.")
+
+
+class CallLinkIn(BaseModel):
+    flow: str = "kyc"
+    language: str | None = Field(None, max_length=10)
+
+
+@app.post("/api/customers/{customer_id}/call-link")
+def make_call_link(customer_id: str, body: CallLinkIn, request: Request, staff: Staff = Depends(require("calls")),
+                   db: Session = Depends(get_db)):
+    if body.flow not in ("kyc", "form") and not body.flow.startswith(workflows.FLOW_PREFIX):
+        raise HTTPException(400, "flow must be kyc, form or flow:<workflow id>")
+    if customer_id == GUEST_ID:
+        raise HTTPException(400, "Choose a customer for the link")
+    cust = _get_customer(db, staff, customer_id)
+    if body.flow.startswith(workflows.FLOW_PREFIX):
+        wf = db.get(Workflow, body.flow[len(workflows.FLOW_PREFIX):])
+        if not wf or not _mine(staff, wf.org_id):
+            raise HTTPException(404, "Workflow not found")
+    lang = body.language if (body.language in LANGS or body.language == AUTO) else None
+    expires = int(time.time()) + CALL_LINK_HOURS * 3600
+    token = _link_token({"c": cust.id, "f": body.flow, "l": lang, "e": expires, "n": secrets.token_urlsafe(9)})
+    settings.set_org(_cust_org(cust))
+    base = (settings.get("PUBLIC_BASE_URL") or str(request.base_url)).rstrip("/")
+    url = f"{base}/talk.html#{token}"
+    biz = _biz()["name"]
+    log_event(db, staff.username, "call.link_created", cust.id, f"{body.flow}, {CALL_LINK_HOURS} h")
+    db.commit()
+    return {"url": url, "expires_at": _iso(datetime.fromtimestamp(expires, timezone.utc).replace(tzinfo=None)),
+            "max_calls": CALL_LINK_MAX_CALLS,
+            "message": f"{biz}: please tap this link to talk with Astra, our voice assistant, about your KYC. "
+                       f"It works in your language on your phone's browser. {url}"}
+
+
+# The token travels in the request body, never in a URL path or query: paths end up in access logs and the audit
+# trail, and anyone reading those could reuse the customer's link. The page itself keeps it after the '#'.
+class TalkIn(BaseModel):
+    token: str = Field(max_length=600)
+
+
+@app.post("/api/talk/info")
+def talk_info(body: TalkIn, request: Request, db: Session = Depends(get_db)):
+    _link_guard(request, 60)
+    p = _link_payload(body.token)
+    cust = _link_customer(db, p)
+    settings.set_org(_cust_org(cust))
+    used = _link_calls(db, p)
+    first = (cust.name or "").split()[0] if cust.name else ""
+    return {"business": _biz()["name"], "first_name": first, "language": p.get("l") or cust.language or "en",
+            "flow": "form" if p["f"] == "form" else "kyc", "voice": providers.status()["active"],
+            "calls_left": max(0, CALL_LINK_MAX_CALLS - used),
+            "expires_at": _iso(datetime.fromtimestamp(p["e"], timezone.utc).replace(tzinfo=None))}
+
+
+class TalkStartIn(TalkIn):
+    language: str | None = Field(None, max_length=10)
+
+
+@app.post("/api/talk/start")
+def talk_start(body: TalkStartIn, request: Request, db: Session = Depends(get_db)):
+    _link_guard(request, 20)
+    p = _link_payload(body.token)
+    cust = _link_customer(db, p)
+    if _link_calls(db, p) >= CALL_LINK_MAX_CALLS:
+        raise HTTPException(429, "This link has been used for its calls. Ask us for a new one.")
+    # one conversation at a time per link: an earlier one left open (a closed tab) ends here
+    for old in db.query(Call).filter(Call.started_by == f"link:{p['n']}").all():
+        if not old.state.get("ended"):
+            with _call_lock(old.id):
+                _hangup(db, old, "Customer started the call again from their link")
+    lang = body.language if (body.language in LANGS or body.language == AUTO) else p.get("l")
+    call, first = _start(db, cust, "link", f"link:{p['n']}", lang, p["f"])
+    log_event(db, "customer-link", "call.link_started", call.id)
+    db.commit()
+    return {**_reply(call, first), "key": _link_call_key(call.id)}
+
+
+class TalkTurnIn(TurnIn):
+    token: str = Field(max_length=600)
+    call_id: str = Field(max_length=64)
+    key: str = Field(max_length=64)
+
+
+@app.post("/api/talk/turn")
+def talk_turn(body: TalkTurnIn, request: Request, db: Session = Depends(get_db)):
+    if request.headers.get("x-astra") != "1":
+        raise HTTPException(403, "Missing X-Astra header")
+    with _call_lock(body.call_id):
+        call = _link_call(db, body.token, body.call_id, body.key)
+        utt, note = _process_turn(db, call, body.text, body.confidence, body.silence, body.interrupted_at)
+        db.commit()
+        out = _reply(call, utt, None)   # the internal note (what the engine decided) is for staff, not the customer
+        out["private"] = bool(note and note.startswith("Private number"))
+        return out
+
+
+class TalkEndIn(TalkIn):
+    call_id: str = Field(max_length=64)
+    key: str = Field(max_length=64)
+
+
+@app.post("/api/talk/hangup")
+def talk_hangup(body: TalkEndIn, request: Request, db: Session = Depends(get_db)):
+    if request.headers.get("x-astra") != "1":
+        raise HTTPException(403, "Missing X-Astra header")
+    with _call_lock(body.call_id):
+        call = _link_call(db, body.token, body.call_id, body.key)
+        _hangup(db, call, "Customer ended the call from their link")
+        db.commit()
+        return {"status": call.status}
+
+
+def _link_speech_ok(call: Call) -> None:
+    if call.state.get("ended"):
+        raise HTTPException(409, "Call has already ended")
+    if not _LINK_SPEECH.reserve({("speech", call.id): 400}):
+        raise HTTPException(429, "Too many voice requests for this call")
+
+
+class TalkTTSIn(TTSIn):
+    token: str = Field(max_length=600)
+    key: str = Field(max_length=64)
+
+
+@app.post("/api/talk/tts")
+async def talk_tts(body: TalkTTSIn, request: Request, db: Session = Depends(get_db)):
+    if request.headers.get("x-astra") != "1":
+        raise HTTPException(403, "Missing X-Astra header")
+    call = _link_call(db, body.token, body.call_id, body.key)
+    _link_speech_ok(call)
+    settings.set_org(_cust_org(call.customer))
+    return await _speak(body)
+
+
+@app.post("/api/talk/stt")
+async def talk_stt(request: Request, audio: UploadFile = File(...), lang: str = Form(""), token: str = Form(""),
+                   call_id: str = Form(""), key: str = Form(""), db: Session = Depends(get_db)):
+    if request.headers.get("x-astra") != "1":
+        raise HTTPException(403, "Missing X-Astra header")
+    call = _link_call(db, token, call_id, key)
+    _link_speech_ok(call)
+    settings.set_org(_cust_org(call.customer))
+    return await _hear(audio, lang)
 
 
 # ------------------------------------------------------------------ test calls (a staff member calls their own phone)

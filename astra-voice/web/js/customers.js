@@ -45,6 +45,7 @@ function renderRows(customers) {
       <td class="sub last-call">${rec ? esc(fmtTime(rec.started_at)) : "—"}</td>
       <td class="act"><div class="act-row">
         ${canCall ? `<button class="btn small primary" data-phone="${esc(c.id)}" data-name="${esc(c.name)}" title="${phoneTip}" ${tel.ready ? "" : "disabled"}>📞 Ring phone</button>` : ""}
+        ${canCall ? `<button class="btn small" data-link="${esc(c.id)}" data-name="${esc(c.name)}" title="A private link for ${esc(c.name)}: they tap it on their phone and Astra talks with them live in their language. No phone line needed (works while Twilio is a trial account or the number is international).">🔗 Call link</button>` : ""}
         <button class="btn small" data-info="${esc(c.id)}" title="Call records and profile">Customer info</button>
       </div></td>
     </tr>`;
@@ -115,6 +116,8 @@ $("rows").addEventListener("click", async (e) => {
   if (pk) { pk.checked ? picked.add(pk.dataset.pick) : picked.delete(pk.dataset.pick); return renderSelection(); }
   const ph = e.target.closest("button[data-phone]");
   if (ph) return phoneCall(ph);
+  const lk = e.target.closest("button[data-link]");
+  if (lk) return callLink(lk);
   const inf = e.target.closest("button[data-info]");
   if (inf && customersById[inf.dataset.info]) {
     openCustomerInfo(customersById[inf.dataset.info], me, flowParam(), (note) => { if (note) showMsg(note); refresh(); });
@@ -157,10 +160,32 @@ async function phoneCall(btn) {
     const r = await api("/calls", { method: "POST", body: { customer_id: btn.dataset.phone, channel: "phone", flow: flowValue() } });
     showMsg(`Calling ${esc(btn.dataset.name)} from ${esc(tel.number || "your calling number")}. The conversation runs on their phone; <a href="/record.html?id=${encodeURIComponent(r.call_id)}">open the live record</a>.`);
   } catch (err) {
-    showMsg(`Could not call ${esc(btn.dataset.name)}: ${esc(err.message)}`, "bad");
+    // A phone line that can't reach them (Twilio trial, international number): the call link still can.
+    const why = /trial|geo|permission|international|not.*verified|unverified/i.test(err.message)
+      ? ` You can still reach them now: use <strong>🔗 Call link</strong> and send it to them.` : "";
+    showMsg(`Could not call ${esc(btn.dataset.name)}: ${esc(err.message)}${why}`, "bad");
   }
   btn.disabled = !tel.ready;
   refresh();
+}
+
+// ------------------------------------------------------------------ call links: Astra talks with the customer in their phone's browser
+async function callLink(btn) {
+  btn.disabled = true;
+  try {
+    const r = await api(`/customers/${encodeURIComponent(btn.dataset.link)}/call-link`, { method: "POST", body: { flow: flowValue() } });
+    let copied = false;
+    try { await navigator.clipboard.writeText(r.message); copied = true; } catch {}
+    const wa = `https://wa.me/?text=${encodeURIComponent(r.message)}`;
+    const smsHref = `sms:?&body=${encodeURIComponent(r.message)}`;
+    showMsg(`Call link for ${esc(btn.dataset.name)}${copied ? " (message copied)" : ""}. Send it to them: when they tap it, Astra talks with them live in their language. `
+      + `Valid until ${esc(fmtTime(r.expires_at))}, up to ${r.max_calls} calls.<br><code style="word-break:break-all">${esc(r.url)}</code><br>`
+      + `<a class="btn small" href="${esc(wa)}" target="_blank" rel="noopener noreferrer">Share on WhatsApp</a> `
+      + `<a class="btn small" href="${esc(smsHref)}">Send by SMS</a>`);
+  } catch (err) {
+    showMsg(`Could not make a call link for ${esc(btn.dataset.name)}: ${esc(err.message)}`, "bad");
+  }
+  btn.disabled = false;
 }
 
 function renderSelection() {

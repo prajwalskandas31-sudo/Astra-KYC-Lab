@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="robots" content="noindex, nofollow">
+  <meta name="referrer" content="no-referrer">
+  <title>Talk to Astra</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='8' fill='%234f46e5'/><path d='M10 22V12m6 13V7m6 15V12' stroke='white' stroke-width='3' stroke-linecap='round'/></svg>">
+  <style>
+    :root { color-scheme: dark; --bg: #0f1226; --card: #181c38; --line: #2a2f5a; --text: #eef0ff; --sub: #aab0d6;
+            --accent: #6366f1; --good: #34d399; --bad: #f87171; }
+    * { box-sizing: border-box; }
+    html, body { margin: 0; background: var(--bg); color: var(--text);
+                 font: 16px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, "Noto Sans", sans-serif; }
+    main { max-width: 520px; margin: 0 auto; padding: 20px 16px calc(24px + env(safe-area-inset-bottom)); min-height: 100vh;
+           display: flex; flex-direction: column; gap: 14px; }
+    .brand { display: flex; align-items: center; gap: 10px; font-weight: 600; }
+    .brand .mark { width: 30px; height: 30px; border-radius: 8px; background: var(--accent); display: grid; place-items: center; }
+    .card { background: var(--card); border: 1px solid var(--line); border-radius: 16px; padding: 18px; }
+    h1 { font-size: 22px; margin: 0 0 6px; }
+    p { margin: 6px 0; }
+    .sub { color: var(--sub); font-size: 14px; }
+    label { display: block; color: var(--sub); font-size: 14px; margin: 14px 0 6px; }
+    select, input[type=text] { width: 100%; font: inherit; color: var(--text); background: #0c0f22; border: 1px solid var(--line);
+                               border-radius: 12px; padding: 12px; }
+    button { font: inherit; border: 0; border-radius: 999px; padding: 14px 20px; cursor: pointer; color: white; background: var(--line); }
+    button:disabled { opacity: .5; cursor: default; }
+    .big { width: 100%; font-size: 18px; font-weight: 600; background: var(--good); color: #062018; margin-top: 18px; }
+    .end { background: var(--bad); }
+    .orb { width: 120px; height: 120px; border-radius: 50%; margin: 8px auto; background: radial-gradient(circle at 35% 35%, #818cf8, #3730a3);
+           box-shadow: 0 0 0 0 rgba(99,102,241,.5); transition: transform .2s; }
+    .orb.speaking { animation: pulse 1.4s infinite; }
+    .orb.listening { background: radial-gradient(circle at 35% 35%, #6ee7b7, #047857); animation: pulse 1s infinite; }
+    .orb.thinking { background: radial-gradient(circle at 35% 35%, #fcd34d, #b45309); }
+    @keyframes pulse { 0% { box-shadow: 0 0 0 0 rgba(255,255,255,.25); } 70% { box-shadow: 0 0 0 22px rgba(255,255,255,0); } 100% { box-shadow: 0 0 0 0 rgba(255,255,255,0); } }
+    .state { text-align: center; font-weight: 600; min-height: 1.4em; }
+    .interim { text-align: center; color: var(--sub); font-size: 14px; min-height: 1.4em; }
+    .chat { display: flex; flex-direction: column; gap: 10px; max-height: 42vh; overflow-y: auto; }
+    .bubble { padding: 10px 12px; border-radius: 14px; max-width: 92%; }
+    .bubble.agent { background: #22275a; align-self: flex-start; }
+    .bubble.me { background: #134e4a; align-self: flex-end; }
+    .bubble .en { color: var(--sub); font-size: 13px; margin-top: 4px; }
+    .unsaid { opacity: .45; }
+    .row { display: flex; gap: 8px; }
+    .row input { flex: 1; }
+    .banner { border-radius: 12px; padding: 10px 12px; font-size: 14px; background: #3b2f0b; border: 1px solid #a16207; }
+    .banner.bad { background: #3f1515; border-color: #b91c1c; }
+    .hints { color: var(--sub); font-size: 13px; }
+    [hidden] { display: none !important; }
+  </style>
+  <script type="module" src="/js/talk.js"></script>
+</head>
+<body>
+  <main>
+    <div class="brand"><span class="mark" aria-hidden="true">
+      <svg width="18" height="18" viewBox="0 0 32 32"><path d="M7 19v-6M12.5 24V8M18 21V11M23.5 17.5v-3" stroke="white" stroke-width="2.6" stroke-linecap="round" fill="none"/></svg>
+    </span><span id="biz">Astra</span></div>
+
+    <div id="banners"></div>
+
+    <section class="card" id="intro">
+      <h1 id="hello">Talk to Astra</h1>
+      <p class="sub" id="what">Loading…</p>
+      <label for="lang">Language / ಭಾಷೆ / भाषा</label>
+      <select id="lang"></select>
+      <button class="big" id="start" disabled>📞 Start the call</button>
+      <p class="sub" style="margin-top:12px">Allow the microphone when your phone asks. You can talk over Astra at any time: she stops and listens.
+        Say “stop” to end, “slowly” to slow down, or “call me later”. We never ask for your bank OTP, PIN or password.</p>
+    </section>
+
+    <section class="card" id="during" hidden>
+      <div class="orb" id="orb" aria-hidden="true"></div>
+      <div class="state" id="state" role="status" aria-live="polite"></div>
+      <div class="interim" id="interim"></div>
+      <div class="chat" id="chat" aria-live="polite"></div>
+      <form class="row" id="typebox" style="margin-top:12px">
+        <input type="text" id="typed" autocomplete="off" placeholder="Or type your answer here" aria-label="Type your answer">
+        <button type="submit">Send</button>
+      </form>
+      <button class="big end" id="hangup">End call</button>
+    </section>
+
+    <section class="card" id="after" hidden>
+      <h1 id="bye">Thank you</h1>
+      <p class="sub" id="byeText">The call has ended. You can close this page.</p>
+    </section>
+  </main>
+</body>
+</html>
