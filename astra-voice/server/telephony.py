@@ -224,6 +224,11 @@ def _twilio_error(r) -> str:
     except ValueError:
         body = {}
     msg = str(body.get("message") or "")[:300]
+    if "trial accounts have limited parameter access" in msg.lower():
+        # https://www.twilio.com/docs/usage/trials/try-out-voice: API calls from a trial may only use Twilio's sample
+        # scripts, never this app's own webhook, so no Astra call can be placed until the account is upgraded.
+        return ("Twilio trial accounts cannot place Astra's calls: a trial may only dial Twilio's own sample scripts, "
+                "not this app. Upgrade the Twilio account (add a payment method / credit) and try again")
     return f"Twilio HTTP {r.status_code}" + (f" (error {body.get('code')}): {msg}" if msg else "")
 
 
