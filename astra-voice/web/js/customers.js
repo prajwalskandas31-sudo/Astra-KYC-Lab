@@ -33,7 +33,7 @@ function renderRows(customers) {
     const corr = (rec && rec.corrections ? `<span class="tag">${rec.corrections} correction${rec.corrections > 1 ? "s" : ""}</span>` : "")
       + (c.callback_due ? `<span class="tag" title="Astra will call again at this time (India time). It is kept inside calling hours, so a call that ends after closing is retried at the next opening.">🔁 Retry ${esc(fmtWhen(c.callback_due))}</span>` : "");
     const canCall = me.permissions.includes("calls");
-    const phoneTip = tel.ready ? `Ring ${esc(c.name)}'s phone now from ${esc(tel.number || "the calling number")}` : "Phone calls are not set up yet: an admin adds Twilio on the Secrets screen";
+    const phoneTip = tel.ready ? `Ring ${esc(c.name)}'s real phone now from ${esc(tel.number || "the calling number")}. This is a paid call.` : "Phone calls are not set up yet: an admin adds Twilio on the Secrets screen";
     return `<tr>
       ${canCall ? `<td class="pick"><input type="checkbox" data-pick="${esc(c.id)}" ${picked.has(c.id) ? "checked" : ""} aria-label="Select ${esc(c.name)}"></td>` : ""}
       <td class="who"><strong>${esc(c.name)}</strong><div class="num sub">${esc(c.phone)}</div></td>
@@ -41,7 +41,7 @@ function renderRows(customers) {
       <td>${pill(c.status)}${corr}${rec?.workflow ? `<div class="sub" style="font-size:12px">via ${esc(rec.workflow)}</div>` : ""}</td>
       <td class="sub last-call">${rec ? esc(fmtTime(rec.started_at)) : "—"}</td>
       <td class="act"><div class="act-row">
-        ${canCall ? `<button class="btn small primary" data-phone="${esc(c.id)}" data-name="${esc(c.name)}" title="${phoneTip}" ${tel.ready ? "" : "disabled"}>📞 Call</button>` : ""}
+        ${canCall ? `<button class="btn small primary" data-phone="${esc(c.id)}" data-name="${esc(c.name)}" title="${phoneTip}" ${tel.ready ? "" : "disabled"}>📞 Ring phone</button>` : ""}
         <button class="btn small" data-info="${esc(c.id)}" title="Call records and profile">Customer info</button>
       </div></td>
     </tr>`;
