@@ -61,6 +61,11 @@ class Reply:
     detect_lang: bool = False         # the caller is choosing a language: let speech-to-text detect it
 
 
+# end reason when Astra's voice (text-to-speech) failed: a Twilio call then falls back to Twilio's own voice
+# (the <Redirect> after <Connect>) instead of being hung up
+VOICE_FAILED = "astra-voice-failed"
+
+
 @dataclass
 class Hooks:
     """Supplied by main.py. The sync ones run in a worker thread (they use the database and the language model)."""
@@ -259,6 +264,9 @@ class Listener:
         self.loud_run_ms = 0
 
 
+_UNSET = object()
+
+
 # ------------------------------------------------------------------ one call
 class Session:
     def __init__(self, ws, hooks: Hooks, params: dict, dialect: str = "exotel"):
@@ -285,6 +293,7 @@ class Session:
         self.send_lock = asyncio.Lock()
         self.closed = False
         self.speak_failures = 0
+        self.end_reason: str | None = None
         self.opened = time.monotonic()
 
     # ---- sending
@@ -359,9 +368,13 @@ class Session:
                 log.warning("Call %s: could not send audio (%s)", self.call_id, e)
                 break
         self.speak_failures = 0 if spoke else self.speak_failures + 1
-        if self.speak_failures >= 2:   # Astra cannot speak at all: end the call (staff retry it) rather than sit silent
-            log.error("Call %s: text-to-speech keeps failing; ending the call", self.call_id)
+        # Astra cannot speak: never sit silent. Twilio has a fallback (its own voice, via the <Redirect> after the
+        # stream), so hand over at once; an Exotel call gets one more try, then ends (staff retry it).
+        if self.speak_failures >= (1 if self.dialect == "twilio" else 2):
+            log.error("Call %s: text-to-speech failed; %s", self.call_id,
+                      "falling back to Twilio's voice" if self.dialect == "twilio" else "ending the call")
             self.mode = "closing"
+            self.end_reason = VOICE_FAILED
             await self.close(1011)
             return
         if reply.ended:
@@ -423,8 +436,9 @@ class Session:
         info = {"call_sid": _str(start.get("call_sid")) or _str(start.get("callSid")), "from": _str(start.get("from"), 20),
                 "to": _str(start.get("to"), 20), "custom": custom, "params": self.params, "dialect": self.dialect}
         self.mode = "begin"
+        ctx = contextvars.copy_context()
         try:
-            got = await asyncio.to_thread(self.hooks.begin, info)
+            got = await asyncio.to_thread(ctx.run, self.hooks.begin, info)
         except Exception as e:
             log.exception("Exotel stream: could not start the call (%s)", e)
             got = None
@@ -435,6 +449,11 @@ class Session:
             await self.close(1008)
             return False
         self.call_id, first = got
+        # What begin set in its worker thread (the call's organisation, so its own Sarvam key is used) must hold for
+        # the rest of this stream too: a thread's context changes never reach the task that started it.
+        for var, value in ctx.items():
+            if var.get(_UNSET) is not value:
+                var.set(value)
         _ACTIVE.add(self.call_id)
         log.info("%s stream %s started for call %s (%s Hz, %s)", self.dialect.title(), self.stream_sid, self.call_id, self.rate,
                  "mu-law" if self.ulaw else "PCM16")
@@ -581,7 +600,7 @@ class Session:
             if self.call_id:
                 _ACTIVE.discard(self.call_id)
                 try:
-                    await asyncio.shield(self._close_record(reason))
+                    await asyncio.shield(self._close_record(self.end_reason or reason))
                 except Exception:
                     pass   # logged by the job itself (see _close_record)
             await self.close(1000)

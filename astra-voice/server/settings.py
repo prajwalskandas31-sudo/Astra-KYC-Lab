@@ -63,13 +63,21 @@ FIELDS: dict[str, tuple[str, str, bool, str, tuple[str, ...]]] = {
     "EXOTEL_API_TOKEN": ("Exotel API token", "phone", True, "", ()),
     "EXOTEL_SUBDOMAIN": ("Exotel API host", "phone", False, "e.g. api.exotel.com", ()),
     "EXOTEL_FLOW_URL": ("Exotel flow URL", "phone", False, "", ()),
+    # identity checks
+    "ASTRA_ID_CHECK": ("Branch-issued Astra ID", "checks", False,
+                       "A 4-digit number the branch gives each customer in person (slip or passbook stamp), never by SMS. "
+                       "off: never asked. mismatch: asked when the date of birth does not match (instead of the PAN). "
+                       "always: asked on every KYC call, after the date of birth. Customers without an Astra ID on "
+                       "record are not asked. Workflows use their own 'Check Astra ID' step.",
+                       ("off", "mismatch", "always")),
     # SMS
     "SMS_PROVIDER": ("SMS provider", "sms", False, "demo = shown on screen only.", ("demo", "twilio", "exotel", "plivo")),
     "SMS_FROM": ("SMS sender", "sms", False, "Number or DLT sender ID.", ()),
     "DLT_ENTITY_ID": ("DLT entity ID", "sms", False, "India DLT registration (Exotel/Plivo).", ()),
     "DLT_TEMPLATE_ID": ("DLT template ID", "sms", False, "", ()),
 }
-GROUPS = {"llm": "Conversation model (LLM)", "voice": "Voice", "phone": "Phone calls", "sms": "SMS"}
+GROUPS = {"llm": "Conversation model (LLM)", "voice": "Voice", "phone": "Phone calls", "checks": "Identity checks",
+          "sms": "SMS"}
 
 # Credentials that only make sense together. They are resolved as one unit: if an organisation sets any of
 # them, all of them come from that organisation, never mixed with the platform's. Otherwise an organisation

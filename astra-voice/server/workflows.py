@@ -85,6 +85,10 @@ BLOCKS: dict[str, dict] = {
                         "help": "Compares the spoken date of birth with the record.", "ports": ["match", "mismatch"], "config": []},
     "call.verify_pan": {"group": "call", "label": "Check PAN last 4", "icon": "🪪", "interactive": True,
                         "help": "Compares the last four PAN digits with the record.", "ports": ["match", "mismatch"], "config": []},
+    "call.verify_astra_id": {"group": "call", "label": "Check Astra ID", "icon": "🏦", "interactive": True,
+                             "help": "Asks for the 4-digit Astra ID the branch gave the customer in person (never by SMS) "
+                                     "and compares it with the record. No ID on record: takes the mismatch path at once.",
+                             "ports": ["match", "mismatch"], "config": []},
     "call.send_code": {"group": "call", "label": "SMS call code", "icon": "🔐", "interactive": True,
                        "help": "Sends a 4-digit code by SMS and asks the customer to read it back.",
                        "ports": ["verified", "failed"], "config": []},
@@ -127,6 +131,7 @@ BLOCKS: dict[str, dict] = {
 TRIGGERS = [k for k, v in BLOCKS.items() if v["group"] == "trigger"]
 HANDOVER = {"call.kyc_standard": "kyc", "call.form_help": "form"}
 STEP_OF = {"call.consent": "consent", "call.verify_dob": "dob", "call.verify_pan": "pan", "call.send_code": "otp",
+           "call.verify_astra_id": "astra_id",
            "call.ask_yes_no": "ask_yes_no", "call.ask_text": "ask_text"}
 YES_NO = {"call.consent", "call.ask_yes_no", "call.confirm_field"}
 
@@ -390,7 +395,13 @@ class Run:
                 self.s["otp"] = {"status": "unavailable", "tries": 0}
                 parts.append(self.L("otp_unavailable"))
                 node_id = self.next_of(node_id, "failed")
+            elif t == "call.verify_astra_id" and len(nlu.digit_string(self.c.get("astra_id") or "")) != 4:
+                # never ask for an ID the bank has not issued to this customer
+                self.s["astra_id_check"] = {"why": "workflow", "tries": 0, "status": "not on record"}
+                node_id = self.next_of(node_id, "mismatch")
             elif BLOCKS[t].get("interactive"):
+                if t == "call.verify_astra_id":
+                    self.s["astra_id_check"] = {"why": "workflow", "tries": 0, "status": "asked"}
                 if t == "call.send_code":
                     self.s["otp"] = {"status": "sent", "tries": 0}
                 self.w.update(node=node_id, awaiting=None, fails=0)
@@ -417,6 +428,9 @@ class Run:
             return self.L("dob_ask")
         if t == "call.verify_pan":
             return self.L("pan_ask")
+        if t == "call.verify_astra_id":
+            return self.L("astra_id_ask") if self.s.get("astra_id_check", {}).get("tries", 0) == 0 \
+                else self.L("astra_id_rephrase")
         if t == "call.send_code":
             return self.L("otp_ask") if self.s["otp"].get("tries", 0) == 0 else self.L("otp_rephrase")
         if t == "call.confirm_field":
@@ -546,6 +560,28 @@ class Run:
             return self.go(n, "match", [said, self.L("match")], f"PAN heard {heard}: match")
         self.s["verification"] = "Failed (PAN mismatch)"
         return self.go(n, "mismatch", [said, self.L("no_match")], f"PAN heard {heard}: mismatch")
+
+    def on_verify_astra_id(self, n, text):
+        """Branch-issued Astra ID: compared in constant time, never stored, never read back."""
+        check = self.s.setdefault("astra_id_check", {"why": "workflow", "tries": 0, "status": "asked"})
+        digits = nlu.digit_string(text)
+        if len(digits) != 4:
+            if not digits and (nlu.yes_no(text) == "no" or dialogue._NO_ASTRA_ID.search(text)):
+                check["status"] = "not given"
+                return self.go(n, "mismatch", [self.L("astra_id_none")], "Customer has no Astra ID at hand")
+            return None
+        record = nlu.digit_string(self.c.get("astra_id") or "")
+        if hmac.compare_digest(digits.encode(), record.encode()):
+            check["status"] = "matched"
+            v = str(self.s.get("verification") or "")
+            self.s["verification"] = f"{v} + Astra ID" if v.startswith("Passed") else "Passed (Astra ID)"
+            return self.go(n, "match", [self.L("astra_id_ok")], "Astra ID matched")
+        check["tries"] = check.get("tries", 0) + 1
+        if check["tries"] >= dialogue.ASTRA_ID_MAX_TRIES:
+            check["status"] = "failed"
+            self.s["verification"] = "Failed (Astra ID mismatch)"
+            return self.go(n, "mismatch", [self.L("no_match")], "Astra ID mismatch (final)")
+        return join(self.L("astra_id_wrong")), "Astra ID mismatch"
 
     def on_send_code(self, n, text):
         digits = nlu.digit_string(text)

@@ -78,6 +78,7 @@ def crm_payload(call: Call, record_url: str) -> dict:
         "consent_at": s.get("consent_at"),
         "verification": s.get("verification"),
         "sms_code": (s.get("otp") or {}).get("status"),
+        "astra_id": (s.get("astra_id_check") or {}).get("status"),
         "assisted": bool(s.get("assisted")),
         "corrections": [{"field": c["field"], "status": c["status"]} for c in s.get("corrections", [])],
         "callback_requested": bool(s.get("callback")),

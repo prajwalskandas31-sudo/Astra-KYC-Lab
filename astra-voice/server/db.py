@@ -62,6 +62,9 @@ class Customer(Base):
     date_of_birth = Column(Encrypted, nullable=False)  # YYYY-MM-DD
     pan_last4 = Column(Encrypted, nullable=False)
     address = Column(Encrypted, nullable=False)
+    # Branch-issued Astra ID: 4 digits handed over in person, never sent by any message. Only ever compared on a call;
+    # never shown back in the app or sent to the conversation model, webhooks or exports.
+    astra_id = Column(Encrypted, nullable=True)
     purpose = Column(String, nullable=False, default="KYC confirmation")
     status = Column(String, nullable=False, default="Pending")
     created_at = Column(DateTime(timezone=True), default=_now)
@@ -76,7 +79,7 @@ class Customer(Base):
 
     def as_engine_dict(self) -> dict:
         return {"name": self.name, "language": self.language, "date_of_birth": self.date_of_birth,
-                "pan_last4": self.pan_last4, "address": self.address}
+                "pan_last4": self.pan_last4, "address": self.address, "astra_id": self.astra_id or ""}
 
 
 class Call(Base):
@@ -445,7 +448,7 @@ def _migrate() -> None:
         if insp.has_table("staff_events") else False
     add = {
         "turns": [("at_iso", "VARCHAR"), ("prev_hash", "VARCHAR"), ("hash", "VARCHAR"), ("kind", "VARCHAR")],
-        "customers": [("phone_hash", "VARCHAR"), ("org_id", "VARCHAR")],
+        "customers": [("phone_hash", "VARCHAR"), ("org_id", "VARCHAR"), ("astra_id", "VARCHAR")],
         "users": [("org_id", "VARCHAR"), ("profile_json", "VARCHAR")],
         "workflows": [("org_id", "VARCHAR")],
         "workflow_cards": [("org_id", "VARCHAR")],

@@ -10,6 +10,7 @@ const FIELDS = [
   ["language", "Call language", "select"],
   ["date_of_birth", "Date of birth", "date"],
   ["pan_last4", "PAN (last 4 digits)", "text", 4],
+  ["astra_id", "Astra ID (branch slip)", "text", 4],
   ["address", "Address", "textarea", 500],
   ["purpose", "Purpose", "text", 200],
 ];
@@ -115,6 +116,7 @@ function value(k) {
   if (k === "language") return LANG_LABEL[cust.language] || cust.language;
   if (k === "date_of_birth" && cust[k] && cust[k] !== "hidden") return new Date(cust[k] + "T00:00").toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" });
   if (k === "pan_last4" && cust[k] && cust[k] !== "hidden") return `•••• ${cust[k]}`;
+  if (k === "astra_id") return cust.astra_id_set ? "On record (never shown)" : "Not set";
   return cust[k];
 }
 
@@ -131,7 +133,8 @@ function renderProfile() {
   $("paneProfile").innerHTML = `<form class="stack" id="infoForm" novalidate>
       ${FIELDS.map(([k, label, type, max]) => {
         const v = HIDDEN.includes(k) && hidden ? "" : (cust[k] ?? "");
-        const ph = HIDDEN.includes(k) && hidden ? "Hidden: leave blank to keep" : "";
+        const ph = k === "astra_id" ? (cust.astra_id_set ? "On record: leave blank to keep" : "4 digits from the branch slip")
+          : HIDDEN.includes(k) && hidden ? "Hidden: leave blank to keep" : "";
         if (type === "select") return `<label>${esc(label)} <select class="input" name="${k}">${Object.entries(LANG_LABEL).map(([c, l]) => `<option value="${c}" ${c === cust.language ? "selected" : ""}>${esc(l)}</option>`).join("")}</select></label>`;
         if (type === "textarea") return `<label>${esc(label)} <textarea class="input" name="${k}" rows="2" maxlength="${max}">${esc(v)}</textarea></label>`;
         return `<label>${esc(label)} <input class="input" name="${k}" type="${type}" value="${esc(v)}" ${max ? `maxlength="${max}"` : ""} placeholder="${esc(ph)}" autocomplete="off"></label>`;
