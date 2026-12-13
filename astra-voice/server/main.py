@@ -1640,7 +1640,10 @@ def _start(db: Session, cust: Customer, channel: str, by: str, language: str | N
     elif flow == "form":
         if cust.id == GUEST_ID:
             info["name"] = ""
-        state, utt = form_agent.start(info, biz, _call_forms(db, {}), ask_lang=by == "inbound")
+        # staff rang this customer (phone, queue or call link) *for* form help: Astra opens with "which form?";
+        # a customer who rang us, and the browser simulator of that, still get the "form or KYC?" menu
+        state, utt = form_agent.start(info, biz, _call_forms(db, {}), ask_lang=by == "inbound",
+                                      pick_form=channel != "browser" and by != "inbound" and cust.id != GUEST_ID)
     else:
         state, utt = dialogue.start(info, biz)
     if channel != "browser":
@@ -3156,7 +3159,14 @@ def _run_secrets_test(what: str) -> dict:
         if r.status_code != 200:
             return {"ok": False, "detail": f"Twilio refused these credentials (HTTP {r.status_code})"}
         acct = r.json()
+        if str(acct.get("type", "")).lower() == "trial":
+            # a trial can only run Twilio's sample scripts: every Astra call is refused (twilio.com/docs/usage/trials)
+            return {"ok": False, "detail": f"Twilio account '{acct.get('friendly_name')}' (SID ending {sid[-5:]}) is still a "
+                                           "Trial, so Twilio refuses Astra's calls. Upgrade this same account in the Twilio "
+                                           "Console, or enter the SID and token of the upgraded account here. Until then, "
+                                           "use Call link on the Customers page."}
         return {"ok": True, "detail": f"Twilio account '{acct.get('friendly_name')}' ({acct.get('type')}, {acct.get('status')}). "
+                                      f"Live two-way audio: {'on' if telephony.twilio_live_audio() else 'off (needs SARVAM_API_KEY)'}. "
                                       f"Recording: {'on' if telephony.record_calls() else 'off'}."}
     st = llm.status()
     if not st["active"]:
@@ -3562,8 +3572,8 @@ class UnqueueIn(BaseModel):
 def queue_calls(body: QueueCallsIn, staff: Staff = Depends(require("calls")), db: Session = Depends(get_db)):
     """Queue phone calls to one or many customers, now or at a set time. The background worker dials them a few
     at a time (MAX_DIALS_PER_ROUND), from the organisation's calling number, only inside its calling hours."""
-    if body.flow != "kyc" and not body.flow.startswith(workflows.FLOW_PREFIX):
-        raise HTTPException(400, "flow must be kyc or flow:<workflow id>")
+    if body.flow not in ("kyc", "form") and not body.flow.startswith(workflows.FLOW_PREFIX):
+        raise HTTPException(400, "flow must be kyc, form or flow:<workflow id>")
     if body.flow.startswith(workflows.FLOW_PREFIX):
         wf = db.get(Workflow, body.flow[len(workflows.FLOW_PREFIX):])
         if not wf or not _mine(staff, wf.org_id):

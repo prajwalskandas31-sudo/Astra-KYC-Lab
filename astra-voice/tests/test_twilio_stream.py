@@ -171,6 +171,12 @@ def test_the_account_type_is_asked_once_an_hour_and_never_blocks_a_call(monkeypa
 
     monkeypatch.setattr(telephony.httpx, "get", get)
     assert telephony.twilio_trial() and telephony.twilio_trial() and len(asked) == 1
+    # upgraded a few minutes later: noticed without restarting the server
+    sid = "AC" + "c" * 32
+    telephony._TRIAL_CACHE[sid] = (telephony._TRIAL_CACHE[sid][0] - telephony.TRIAL_RECHECK_TRIAL_S - 1, True)
+    monkeypatch.setattr(telephony.httpx, "get", lambda url, **_: httpx.Response(200, json={"type": "Full"},
+                                                                                  request=httpx.Request("GET", url)))
+    assert telephony.twilio_trial() is False
 
     def down(url, **_):
         raise httpx.ConnectError("no route")
@@ -273,3 +279,29 @@ def test_fixed_lines_are_voiced_once_but_lines_with_numbers_are_never_kept(monke
     assert calls.count("ನಮಸ್ಕಾರ, ನಾನು ಆಸ್ಟ್ರಾ.") == 1
     assert calls.count("Your date of birth is 12 March 1990?") == 2
     main._TTS_CACHE.clear()
+
+
+@pytest.mark.parametrize("live", [True, False])
+def test_ring_phone_can_start_form_help_in_the_customers_language(twilio_live, monkeypatch, live):
+    """Customers > 'Calls follow: Form filling help' > Ring phone: Astra rings them and helps with the form."""
+    c, *_ = twilio_live
+    if not live:
+        monkeypatch.setenv("TWILIO_LIVE_AUDIO", "off")
+    cust = _kannada_customer(c)
+    r = c.post("/api/calls", json={"customer_id": cust["id"], "channel": "phone", "flow": "form"})
+    assert r.status_code == 200, r.text
+    cid = r.json()["call_id"]
+    rec = c.get(f"/api/calls/{cid}").json()
+    assert rec["flow"] == "form" and rec["transcript"][0]["lang"] == "kn"
+    root = ET.fromstring(_answer(c, cid).content)
+    if live:
+        assert root.find("./Connect/Stream") is not None
+    else:
+        said = " ".join(x.text or "" for x in root.iter("Say"))
+        assert "Astra" in said and root.find("./Gather") is not None
+
+
+def test_form_help_calls_can_be_queued(twilio_live):
+    c, *_ = twilio_live
+    r = c.post("/api/calls/queue", json={"customer_ids": [_kannada_customer(c)["id"]], "flow": "form"})
+    assert r.status_code == 200, r.text

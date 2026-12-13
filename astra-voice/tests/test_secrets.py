@@ -190,12 +190,38 @@ def test_secret_tests_do_not_reveal_the_platforms_setup_to_orgs(monkeypatch):
         status_code = 200
 
         def json(self):
-            return {"friendly_name": "Platform Secret Name", "type": "Trial", "status": "active"}
+            return {"friendly_name": "Platform Secret Name", "type": "Full", "status": "active"}
     monkeypatch.setattr(httpx, "get", lambda *a, **k: Ok())
     boss, _, _ = invite_and_join(admin(), "org_admin", new_org())
     r = boss.post("/api/secrets/test", json={"what": "phone"}).json()
     assert r["ok"] and "Platform Secret Name" not in r["detail"] and "platform's setup" in r["detail"]
     assert "Platform Secret Name" in admin().post("/api/secrets/test", json={"what": "phone"}).json()["detail"]
+
+
+def test_check_twilio_says_plainly_when_the_account_is_still_a_trial(monkeypatch):
+    """A trial account refuses every Astra call; 'Check Twilio' must not report it as working."""
+    monkeypatch.setenv("TELEPHONY_PROVIDER", "twilio")
+    monkeypatch.setenv("TWILIO_ACCOUNT_SID", "AC" + "f" * 27 + "fd364")
+    monkeypatch.setenv("TWILIO_AUTH_TOKEN", "fake-token")
+    monkeypatch.setenv("TELEPHONY_FROM", "+10000000002")
+    monkeypatch.setenv("PUBLIC_BASE_URL", "http://testserver")
+    import httpx
+
+    class Resp:
+        status_code = 200
+
+        def __init__(self, kind):
+            self.kind = kind
+
+        def json(self):
+            return {"friendly_name": "My First Twilio Account", "type": self.kind, "status": "active"}
+
+    monkeypatch.setattr(httpx, "get", lambda *a, **k: Resp("Trial"))
+    r = admin().post("/api/secrets/test", json={"what": "phone"}).json()
+    assert not r["ok"] and "Trial" in r["detail"] and "fd364" in r["detail"] and "Call link" in r["detail"]
+    monkeypatch.setattr(httpx, "get", lambda *a, **k: Resp("Full"))
+    r = admin().post("/api/secrets/test", json={"what": "phone"}).json()
+    assert r["ok"] and "Full" in r["detail"]
 
 
 # ------------------------------------------------------------------ Twilio set up on the Secrets screen

@@ -150,7 +150,12 @@ def form_name(form: dict) -> str:
 _POSITION = {"first": 1, "second": 2, "third": 3, "fourth": 4, "last": -1, "1st": 1, "2nd": 2, "3rd": 3, "4th": 4,
              **{k: v for k, v in _ORDINALS.items()}, "दूसरे": 2, "दूसरी": 2, "तीसरी": 3, "आखिरी": -1, "आख़िरी": -1,
              "ಎರಡನೇ": 2, "ಎರಡನೆಯ": 2, "ಮೂರನೇ": 3, "ಕೊನೆಯ": -1, "இரண்டாவது": 2, "மூன்றாவது": 3, "கடைசி": -1,
-             "రెండవ": 2, "రెండో": 2, "మూడవ": 3, "చివరి": -1}
+             "రెండవ": 2, "రెండో": 2, "మూడవ": 3, "చివరి": -1,
+             # "the second one" said as one word, and "the first"
+             "ಮೊದಲ": 1, "ಮೊದಲನೇ": 1, "ಮೊದಲನೆಯ": 1, "ಮೊದಲನೇದು": 1, "ಮೊದಲನೆಯದು": 1, "ಎರಡನೇದು": 2, "ಎರಡನೆಯದು": 2,
+             "ಮೂರನೇದು": 3, "ಮೂರನೆಯದು": 3, "ಕೊನೆಯದು": -1, "पहली": 1, "पहले": 1, "दूसरा": 2, "तीसरा": 3,
+             "முதல்": 1, "முதலாவது": 1, "முதலாவதை": 1, "இரண்டாவதை": 2, "మొదటి": 1, "మొదటిది": 1, "రెండోది": 2,
+             "రెండవది": 2, "మూడోది": 3}
 LIST_ALL_UP_TO = 4   # more forms than this: ask for the number instead of reading every name
 # Words in a form's name that say nothing about which form it is.
 _TITLE_FILLER = {"form", "the", "of", "for", "and", "or", "a", "an", "to", "in", "application", "request", "slip", "no", "number"}
@@ -161,13 +166,45 @@ def _title_words(form: dict) -> set[str]:
     return words or set(nlu.tokens(form["title"]))
 
 
+_SOUND = (("aa", "a"), ("ee", "i"), ("oo", "u"), ("ph", "f"), ("kh", "k"), ("gh", "k"), ("ch", "s"), ("sh", "s"),
+          ("th", "t"), ("dh", "t"), ("bh", "p"), ("ck", "k"), ("x", "ks"), ("c", "k"), ("q", "k"), ("d", "t"),
+          ("g", "k"), ("b", "p"), ("j", "s"), ("z", "s"), ("w", "v"), ("y", ""), ("h", ""))
+
+
+def _sound(word: str) -> str:
+    """A rough sound key, so an English word and the same word written in an Indian script meet:
+    'deposit' and 'ಡೆಪಾಸಿಟ್' (depaasit) and 'டெபாசிட்' (tepaachit) all become 'teposit'/'tepasit'."""
+    w = word.lower()
+    for a, b in _SOUND:
+        w = w.replace(a, b)
+    out = []
+    for ch in w:
+        if not out or out[-1] != ch:
+            out.append(ch)
+    return "".join(out)
+
+
+def _consonants(word: str) -> str:
+    return "".join(ch for ch in _sound(word) if ch not in "aeiou")
+
+
 def _close(word: str, said: set[str]) -> bool:
-    """'acount' ~ 'account', 'withdrawl' ~ 'withdrawal': speech recognisers and callers misspell names."""
+    """'acount' ~ 'account', 'withdrawl' ~ 'withdrawal': speech recognisers and callers misspell names.
+    English loanwords transcribed in an Indian script (ಡೆಪಾಸಿಟ್, डिपॉज़िट) arrive romanised and match by sound."""
     if word in said:
         return True
     if len(word) < 4:
         return False
-    return any(len(s) >= 3 and SequenceMatcher(None, word, s).ratio() >= 0.8 for s in said)
+    if any(len(s) >= 3 and SequenceMatcher(None, word, s).ratio() >= 0.8 for s in said):
+        return True
+    key, bones = _sound(word), _consonants(word)
+    return any(len(s) >= 3 and ((len(bones) >= 3 and _consonants(s) == bones) or
+                                (len(key) >= 3 and SequenceMatcher(None, key, _sound(s)).ratio() >= 0.8)) for s in said)
+
+
+def _loanwords(said: set[str]) -> set[str]:
+    """Indian-script words, romanised: Sarvam writes 'cash deposit' said in Kannada as ಕ್ಯಾಶ್ ಡೆಪಾಸಿಟ್."""
+    return {fp.romanise(t) for t in said if not t.isascii()}
 
 
 def match_forms(forms: list[dict], text: str, need_word: bool = False, whole_name: bool = False) -> list[dict]:
@@ -208,7 +245,7 @@ def match_forms(forms: list[dict], text: str, need_word: bool = False, whole_nam
             coded = [f for f in coded if f["code"] != "A"]
         if len(coded) == 1:
             return coded
-    words = said | {eng for eng, native in _FORM_TOPIC.items() if said & native}
+    words = said | {eng for eng, native in _FORM_TOPIC.items() if said & native} | _loanwords(said)
     scored = []
     for f in forms:
         title = _title_words(f)
@@ -512,6 +549,9 @@ class FormCall(Call):
             return self.end(STATUS_NEEDS_HUMAN, self.L("handoff"), "Customer asked for a person"), "Asked for a human"
         if nlu.wants_stop(text):
             return self._stop()
+        if s.get("consent_on_reply") and not s.get("consent_at"):
+            # a call staff started for form help: answering after "this call is recorded" is the consent to go on
+            s.update(consent_at=_now(), consent_on_reply=False)
         go_next = self._says_next(text, ts)
         if nlu.wants_callback(text) and not go_next:
             return self._callback()
@@ -598,6 +638,8 @@ class FormCall(Call):
     def _on_select(self, text: str) -> tuple[dict, str]:
         s = self.s
         choices = [f for f in self.forms if f["id"] in (s.get("form_choices") or [])]
+        if not choices and 1 < len(self.forms) <= LIST_ALL_UP_TO:
+            choices = list(self.forms)   # Astra read out every form: "the second one" means the second she said
         if choices:   # Astra asked "Form 2, Cash Deposit, or Form 5, Cash Withdrawal?"
             pos = next((_POSITION[t] for t in nlu.tokens(text) if t in _POSITION), None)   # "the second one"
             picked = [choices[pos if pos < 0 else pos - 1]] if pos and abs(pos) <= len(choices) else match_forms(choices, text)
@@ -688,8 +730,11 @@ class FormCall(Call):
         return self._unclear(self.F("which_number")), "Unclear"
 
 
-def start(customer: dict, business, forms: list[dict], ask_lang: bool = False) -> tuple[dict, dict]:
-    """`ask_lang`: open with "which language?" (incoming phone calls, where nobody chose a language beforehand)."""
+def start(customer: dict, business, forms: list[dict], ask_lang: bool = False,
+          pick_form: bool = False) -> tuple[dict, dict]:
+    """`ask_lang`: open with "which language?" (incoming phone calls, where nobody chose a language beforehand).
+    `pick_form`: staff called this customer *for* form help, so skip the "form or KYC?" menu and go straight to
+    "which form do you have?" (or, with a single form, straight into it)."""
     state = new_state(fp.form_lang(customer.get("language")))
     state.update(flow="form", step="lang_pick" if ask_lang else "menu", own_lang=customer.get("language"), form_id=None,
                  cur=None, explained=[], skipped=[], awaiting=None, form_kind=None, turn_kind="form")
@@ -698,6 +743,15 @@ def start(customer: dict, business, forms: list[dict], ask_lang: bool = False) -
     call = FormCall(state, customer, business, forms)
     if ask_lang:
         utt = fp.lang_pick(call.business)
+    elif pick_form and forms:
+        state["consent_on_reply"] = True
+        if len(forms) == 1:
+            first, _ = call._select(forms[0])
+        else:
+            call.goto("form_select")
+            first = call.ask()
+        utt = join(call.F("greeting" if customer.get("name") else "greeting_guest"), call.F("recorded"),
+                   call.F("call_for_form"), first)
     else:
         utt = join(call.F("greeting" if customer.get("name") else "greeting_guest"), call.F("recorded"), call.F("how_help"))
     call.remember(utt)

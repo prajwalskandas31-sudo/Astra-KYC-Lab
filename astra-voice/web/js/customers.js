@@ -81,6 +81,7 @@ function flowParam() {
 
 async function loadWorkflows() {
   try {
+    if (!me.permissions.includes("workflows")) throw new Error("no workflows");
     const list = (await api("/workflows")).filter((w) => !w.problems.length);
     $("wf").insertAdjacentHTML("beforeend", list.map((w) => `<option value="flow:${esc(w.id)}">${esc(w.name)}${w.active ? " (on)" : ""}</option>`).join(""));
     const saved = localStorage.getItem("astra.wf");
@@ -158,7 +159,8 @@ async function phoneCall(btn) {
   btn.disabled = true;
   try {
     const r = await api("/calls", { method: "POST", body: { customer_id: btn.dataset.phone, channel: "phone", flow: flowValue() } });
-    showMsg(`Calling ${esc(btn.dataset.name)} from ${esc(tel.number || "your calling number")}. The conversation runs on their phone; <a href="/record.html?id=${encodeURIComponent(r.call_id)}">open the live record</a>.`);
+    const what = flowValue() === "form" ? " Astra will help them fill in their form, box by box, in their language." : "";
+    showMsg(`Calling ${esc(btn.dataset.name)} from ${esc(tel.number || "your calling number")}.${what} The conversation runs on their phone; <a href="/record.html?id=${encodeURIComponent(r.call_id)}">open the live record</a>.`);
   } catch (err) {
     // A phone line that can't reach them (Twilio trial, international number): the call link still can.
     const why = /trial|geo|permission|international|not.*verified|unverified/i.test(err.message)
@@ -273,7 +275,8 @@ window.addEventListener("pageshow", (e) => { if (e.persisted) refresh(); });
   $("reset").hidden = !isAdmin || !cfg.demo_mode;
   $("csvBtn").hidden = !me.permissions.includes("upload");
   $("addBtn").hidden = !me.permissions.includes("customer_add");
-  $("wf").hidden = document.querySelector('label[for="wf"]').hidden = !me.permissions.includes("workflows");
+  // anyone who places calls chooses what they are for (KYC or form help); workflows are listed for those who build them
+  $("wf").hidden = document.querySelector('label[for="wf"]').hidden = !(me.permissions.includes("calls") || me.permissions.includes("workflows"));
   if (me.org) $("listTitle").textContent = `${me.org} customers`;
   refresh();
 })();

@@ -292,7 +292,8 @@ def twilio_live_audio() -> bool:
 
 
 _TRIAL_CACHE: dict[str, tuple[float, bool]] = {}   # account SID -> (checked at, is a trial)
-TRIAL_RECHECK_S = 3600
+TRIAL_RECHECK_S = 3600   # a full account stays full: ask again hourly
+TRIAL_RECHECK_TRIAL_S = 300   # a trial may be upgraded any minute: notice it within five
 
 
 def twilio_trial() -> bool:
@@ -304,7 +305,7 @@ def twilio_trial() -> bool:
         return False
     now = time.monotonic()
     hit = _TRIAL_CACHE.get(sid)
-    if hit and now - hit[0] < TRIAL_RECHECK_S:
+    if hit and now - hit[0] < (TRIAL_RECHECK_TRIAL_S if hit[1] else TRIAL_RECHECK_S):
         return hit[1]
     trial = False
     try:

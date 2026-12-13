@@ -102,7 +102,7 @@ async function loadRecords() {
     $("paneRecords").innerHTML = calls.length ? `<ul class="info-calls">${calls.map((c) => `
       <li><a href="/record.html?id=${encodeURIComponent(c.id)}">
         <span class="info-when">${esc(fmtTime(c.started_at))}</span>
-        <span class="info-what">${c.channel === "browser" ? "🖥 Browser demo" : "📞 Phone call"}${c.workflow ? ` · ${esc(c.workflow)}` : c.flow === "form" ? " · Form help" : ""}
+        <span class="info-what">${c.channel === "browser" ? "🖥 Browser demo" : c.channel === "link" ? "🔗 Call link (customer's browser)" : "📞 Phone call"}${c.workflow ? ` · ${esc(c.workflow)}` : c.flow === "form" ? " · Form help" : ""}
           ${c.recording ? `<span class="tag" title="Audio recording kept">🎧 Audio</span>` : ""}${c.corrections ? `<span class="tag">${c.corrections} correction${c.corrections > 1 ? "s" : ""}</span>` : ""}</span>
         ${pill(c.status)}<span class="info-go" aria-hidden="true">›</span></a></li>`).join("")}</ul>`
       : `<p class="sub">No calls with ${esc(cust.name)} yet.</p>`;
