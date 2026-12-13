@@ -6,7 +6,40 @@ on:
   pull_request:
 
 jobs:
+  # Tests run once. A pull request runs them; merging it does not run them again when the merged code is exactly
+  # what was tested (its PR run passed after main last changed). A direct push to main, or a PR tested before main
+  # moved on, is tested here before it deploys.
+  already-tested:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
+    outputs:
+      tested: ${{ steps.check.outputs.tested }}
+    steps:
+      - id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+        run: |
+          tested=no
+          head=$(gh api "repos/$REPO/commits/$SHA/pulls" --jq '[.[] | select(.merged_at != null)][0].head.sha // empty' || true)
+          parent=$(gh api "repos/$REPO/commits/$SHA" --jq '.parents[0].sha' || true)
+          since=$(gh api "repos/$REPO/commits/$parent" --jq '.commit.committer.date' || true)
+          if [ -n "$head" ] && [ -n "$since" ]; then
+            ok=$(gh api "repos/$REPO/actions/runs?head_sha=$head&event=pull_request&status=success" \
+                   --jq "[.workflow_runs[] | select(.name == \"CI\" and .created_at > \"$since\")] | length" || echo 0)
+            [ "${ok:-0}" -gt 0 ] && tested=yes
+          fi
+          echo "PR head ${head:-none}; main before the merge changed at ${since:-?}; already tested: $tested"
+          echo "tested=$tested" >> "$GITHUB_OUTPUT"
+
   tests:
+    needs: [already-tested]
+    if: ${{ !cancelled() && needs.already-tested.outputs.tested != 'yes' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20   # the suite takes ~4 min; a hung test must fail the run, not hold it for GitHub's 6 hours
     steps:
@@ -20,6 +53,8 @@ jobs:
 
   docker-compose-smoke:
     # Mirrors the judging setup: fresh checkout, no .env, no keys, `docker compose up`.
+    needs: [already-tested]
+    if: ${{ !cancelled() && needs.already-tested.outputs.tested != 'yes' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
@@ -67,8 +102,13 @@ jobs:
 
   deploy:
     # Only after both checks pass, and only for pushes/merges to main (never for pull requests).
-    needs: [tests, docker-compose-smoke]
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    # Skipped checks count only when the PR run of this exact code passed (already-tested).
+    needs: [already-tested, tests, docker-compose-smoke]
+    if: >-
+      ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main'
+          && needs.already-tested.result == 'success'
+          && (needs.already-tested.outputs.tested == 'yes'
+              || (needs.tests.result == 'success' && needs.docker-compose-smoke.result == 'success')) }}
     runs-on: ubuntu-latest
     concurrency:
       group: deploy-voice-server
