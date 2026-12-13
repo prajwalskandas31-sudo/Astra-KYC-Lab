@@ -640,6 +640,23 @@ def is_backchannel(text: str) -> bool:
     return 0 < len(toks) <= 4 and all(t in words for t in toks)
 
 
+# Listener feedback that is NOT an explicit yes ("okay", "accha", "theek hai", "ಸರಿ"). Said straight after Astra
+# answers a side question, it acknowledges the answer: it never answers the KYC question that was just replayed.
+ACKNOWLEDGE = {
+    "hmm", "hm", "hmmm", "mm", "mmm", "mhm", "mmhmm", "uh", "uhh", "um", "umm", "ah", "aha", "oh",
+    "ok", "okay", "okk", "right", "alright", "fine", "i", "see", "got", "it",
+    "achha", "accha", "acha", "theek", "thik", "hai", "अच्छा", "हम्म", "हूँ", "हूं", "ठीक", "है",
+    "ಹೂಂ", "ಹುಂ", "ಹೂ", "ಸರಿ", "ಓಕೆ", "hoon", "hu", "sari",
+    "ம்ம்", "ம்", "ம்ம", "சரி", "ஓகே", "ఊ", "ఊం", "సరే", "ఓకే", "sare", "oo",
+}
+
+
+def is_acknowledgement(text: str) -> bool:
+    """'okay / accha / theek hai / ಸರಿ': heard you, but not a yes (unlike 'yes / haan / ಹೌದು')."""
+    toks = tokens(text)
+    return 0 < len(toks) <= 4 and all(t in ACKNOWLEDGE for t in toks)
+
+
 _CONTINUE = {
     "continue", "proceed", "resume", "carry",
     "जारी", "आगे", "चलिए", "बढ़िए", "बढ़ें", "बोलिए", "कहिए", "jaari", "aage", "chaliye", "badhiye", "boliye", "kahiye",
