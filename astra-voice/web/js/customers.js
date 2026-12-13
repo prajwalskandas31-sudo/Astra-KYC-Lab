@@ -6,6 +6,9 @@ const STATUSES = ["Pending", "Completed", "Needs human", "No answer", "Callback 
 let me = { role: "agent", permissions: [] };
 let tel = {};                 // phone calling for this organisation: ready, number, hours, open_now
 const picked = new Set();     // customers ticked for calling together
+// ?status=Needs%20human shows only that status (the dashboard's "Needs you" links here).
+const ONLY = STATUSES.find((s) => s === new URLSearchParams(location.search).get("status")) || null;
+let shownIds = [];            // customers in the table right now; "select all" ticks only these
 const $ = (id) => document.getElementById(id);
 
 function showMsg(html, kind = "info") {
@@ -91,7 +94,16 @@ async function refresh() {
     customersById = Object.fromEntries(customers.map((c) => [c.id, c]));
     [...picked].forEach((id) => { if (!customersById[id]) picked.delete(id); });
     renderStats(customers);
-    renderRows(customers);
+    const shown = ONLY ? customers.filter((c) => c.status === ONLY) : customers;
+    shownIds = shown.map((c) => c.id);
+    $("filterNote").innerHTML = ONLY
+      ? `<div class="banner info">Showing ${shown.length} customer${shown.length === 1 ? "" : "s"} with status “${esc(ONLY)}”. <a href="/customers.html">Show all customers</a></div>`
+      : "";
+    if (ONLY && !shown.length && customers.length) {
+      $("rows").innerHTML = `<tr><td colspan="6" class="empty">No customers with status “${esc(ONLY)}” right now.</td></tr>`;
+    } else {
+      renderRows(shown);
+    }
     renderSelection();
   } catch (e) {
     $("rows").innerHTML = `<tr><td colspan="6">Could not load customers: ${esc(e.message)}</td></tr>`;
@@ -155,7 +167,7 @@ function renderSelection() {
   const n = picked.size;
   $("selbar").hidden = !n;
   $("selCount").textContent = `${n} selected`;
-  const all = Object.keys(customersById);
+  const all = shownIds;
   $("pickAll").checked = n > 0 && all.every((id) => picked.has(id));
   $("pickAll").indeterminate = n > 0 && !$("pickAll").checked;
   $("callNow").disabled = $("callLater").disabled = !tel.ready;
@@ -165,7 +177,7 @@ function renderSelection() {
 }
 
 $("pickAll").addEventListener("change", (e) => {
-  Object.keys(customersById).forEach((id) => (e.target.checked ? picked.add(id) : picked.delete(id)));
+  shownIds.forEach((id) => (e.target.checked ? picked.add(id) : picked.delete(id)));
   document.querySelectorAll("input[data-pick]").forEach((b) => { b.checked = e.target.checked; });
   renderSelection();
 });
