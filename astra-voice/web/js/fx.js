@@ -10,6 +10,28 @@ try { localStorage.removeItem("astra.fx"); } catch { /* storage blocked: nothing
 
 const PAGE = location.pathname.replace(/^\/|\.html$/g, "") || "index";
 
+// ---------------------------------------------------------------- clean page changes
+// Close pop-ups, the bell panel and Dock stacks before the page is put away, so neither the page-change
+// animation nor the browser's Back/Forward cache ever shows them half-drawn over another page.
+function tidyAway() {
+  document.querySelectorAll("dialog[open]").forEach((d) => d.close());
+  document.querySelectorAll(".bell-panel:not([hidden]), .dock-stack:not([hidden])").forEach((el) => { el.hidden = true; });
+  document.querySelectorAll(".side-group.open").forEach((g) => g.classList.remove("open"));
+  document.querySelectorAll("[aria-expanded='true']").forEach((b) => b.setAttribute("aria-expanded", "false"));
+}
+const traversing = (nav) => ["traverse", "reload"].includes(nav?.navigationType);
+// leaving: tidy first (the outgoing snapshot is taken after this); Back/Forward/Reload swap instantly
+window.addEventListener("pageswap", (e) => {
+  tidyAway();
+  if (e.viewTransition && traversing(e.activation)) e.viewTransition.skipTransition();
+});
+window.addEventListener("pagehide", tidyAway);
+// arriving by Back/Forward/Reload: no cross-fade, so two pages never show at once
+window.addEventListener("pagereveal", (e) => {
+  if (e.viewTransition && traversing(window.navigation?.activation)) e.viewTransition.skipTransition();
+});
+window.addEventListener("pageshow", (e) => { if (e.persisted) tidyAway(); });
+
 function ready(fn) {
   document.readyState === "loading" ? document.addEventListener("DOMContentLoaded", fn) : fn();
 }
