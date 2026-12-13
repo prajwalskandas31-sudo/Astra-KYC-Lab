@@ -2671,7 +2671,6 @@ def _warm_opening(call: Call) -> None:
     except Exception as e:   # never stop a call from being placed
         log.warning("Call %s: could not prepare the opening speech early (%s)", call.id, e)
         return
-    ctx = contextvars.copy_context()   # the call's organisation: its own Sarvam key
     now = time.monotonic()
     with _WARM_LOCK:
         for k in [k for k, (t0, _) in _WARM.items() if now - t0 > _WARM_TTL]:
@@ -2680,7 +2679,8 @@ def _warm_opening(call: Call) -> None:
             key = (text, lang, _WARM_RATE, pace)
             if key in _TTS_CACHE or key in _WARM:
                 continue
-            _WARM[key] = (now, _WARM_POOL.submit(ctx.run, _warm_one, text, lang, pace))
+            ctx = contextvars.copy_context()   # the call's organisation (its own Sarvam key); one copy per piece:
+            _WARM[key] = (now, _WARM_POOL.submit(ctx.run, _warm_one, text, lang, pace))   # a context runs in one thread at a time
 
 
 async def _exotel_tts(text: str, lang: str, rate: int, pace: float) -> bytes:
