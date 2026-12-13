@@ -81,6 +81,20 @@ BLOCKS: dict[str, dict] = {
     "call.ask_text": {"group": "call", "label": "Ask a question", "icon": "✎", "interactive": True,
                       "help": "Your question; the answer is saved on the call record (Aadhaar and card numbers are masked).",
                       "ports": ["next"], "config": [_MSG, _SAVE]},
+    "call.ask_detail": {"group": "call", "label": "Ask and check a detail", "icon": "🔢", "interactive": True,
+                        "help": "Asks for a detail (account number, last 4 of Aadhaar, IFSC...), checks it against a "
+                                "rule, and can read it back for the customer to confirm or correct. Saved masked: only "
+                                "the last 4 characters are kept.",
+                        "ports": ["next"], "config": [
+                            _MSG, _SAVE,
+                            {"key": "rule", "label": "Check", "kind": "select", "default": "digits",
+                             "options": ["digits", "aadhaar_last4", "format", "text"]},
+                            {"key": "length", "label": "Exact number of digits (0 = any)", "kind": "number", "default": 0,
+                             "min": 0, "max": 30, "unit": " digits"},
+                            {"key": "format", "label": "Format (A = letter, 9 = digit, * = either), e.g. AAAA0999999",
+                             "kind": "format", "placeholder": "AAAA0******"},
+                            {"key": "readback", "label": "Read it back to confirm", "kind": "select", "default": "yes",
+                             "options": ["yes", "no"]}]},
     "call.verify_dob": {"group": "call", "label": "Check date of birth", "icon": "🎂", "interactive": True,
                         "help": "Compares the spoken date of birth with the record.", "ports": ["match", "mismatch"], "config": []},
     "call.verify_pan": {"group": "call", "label": "Check PAN last 4", "icon": "🪪", "interactive": True,
@@ -132,8 +146,10 @@ TRIGGERS = [k for k, v in BLOCKS.items() if v["group"] == "trigger"]
 HANDOVER = {"call.kyc_standard": "kyc", "call.form_help": "form"}
 STEP_OF = {"call.consent": "consent", "call.verify_dob": "dob", "call.verify_pan": "pan", "call.send_code": "otp",
            "call.verify_astra_id": "astra_id",
+           "call.ask_detail": "ask_detail",
            "call.ask_yes_no": "ask_yes_no", "call.ask_text": "ask_text"}
 YES_NO = {"call.consent", "call.ask_yes_no", "call.confirm_field"}
+DETAIL_FORMAT = re.compile(r"[A-Za-z0-9*/ -]{1,30}")
 
 
 class WorkflowError(ValueError):
@@ -284,6 +300,10 @@ def validate(graph: dict) -> list[str]:
                     ok = False
                 if not ok:
                     errs.append(f"'{label}': {f['label'].lower()} must be {f['min']}-{f['max']}.")
+            elif f["kind"] == "format" and (n.get("config") or {}).get("rule") == "format" and (
+                    not v or not DETAIL_FORMAT.fullmatch(str(v))):
+                errs.append(f"'{label}': the format may use A (letter), 9 (digit), * (either), and - / or spaces, "
+                            "up to 30 characters.")
             elif f["kind"] == "time" and v is not None and not re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", str(v)):
                 errs.append(f"'{label}': time must look like 10:30.")
             elif f["kind"] == "days" and v is not None and (not isinstance(v, list) or not v or set(v) - set(DAYS)):
@@ -428,6 +448,10 @@ class Run:
             return self.L("dob_ask")
         if t == "call.verify_pan":
             return self.L("pan_ask")
+        if t == "call.ask_detail" and self.w.get("awaiting") == "confirm":
+            return self.L("correction_repeat", value=self._spoken(n, self.w.get("pending", "")))
+        if t == "call.ask_detail":
+            return self.custom(cfg(n, "text")) or self.L("thanks")
         if t == "call.verify_astra_id":
             return self.L("astra_id_ask") if self.s.get("astra_id_check", {}).get("tries", 0) == 0 \
                 else self.L("astra_id_rephrase")
@@ -450,6 +474,7 @@ class Run:
     def end(self, status: str, parts: list[dict], reason: str) -> dict:
         self.s.update(ended=True, status=status, step="ended", ended_reason=reason)
         self.w["node"] = None
+        self.w.pop("pending", None)   # a detail awaiting read-back is never kept once the call is over
         return join(*parts)
 
     def act(self, n: dict) -> None:
@@ -489,13 +514,31 @@ class Run:
             return join(self.L("lang_switched"), self.ask(n)), f"Language switched to {lang}"
         if nlu.wants_repeat(text):
             return self.ask(n), "Asked to repeat"
-        if confidence is not None and confidence < dialogue.LOW_CONFIDENCE:
+        if confidence is not None and 0 < confidence < dialogue.LOW_CONFIDENCE and (
+                n["type"] == "call.consent" or not self._plain_answer(n, text)):
             return self.unclear(n), "Low recognition confidence"
         handler = getattr(self, "on_" + n["type"].split(".")[1])
         result = handler(n, text)
         if result is None:
             return self.unclear(n), "Unclear"
         return result
+
+    def _plain_answer(self, n: dict, text: str) -> bool:
+        """Does a low-confidence transcript still clearly answer this block (see dialogue's rule)?"""
+        t = n["type"]
+        if t in YES_NO and self.w.get("awaiting") != "capture":
+            return nlu.yes_no(text) is not None
+        if t == "call.verify_dob":
+            return nlu.check_dob(text, self.c.get("date_of_birth", ""))[0] != "unclear"
+        if t == "call.verify_pan":
+            return nlu.check_pan_last4(text, self.c.get("pan_last4", ""))[0] != "unclear"
+        if t in ("call.send_code", "call.verify_astra_id"):
+            return len(nlu.digit_string(text)) == 4
+        if t == "call.ask_detail":
+            if self.w.get("awaiting") == "confirm":
+                return nlu.yes_no(text) is not None
+            return cfg(n, "rule") != "text" and self._detail(n, text) is not None
+        return False
 
     def unclear(self, n: dict) -> dict:
         self.w["fails"] = self.w.get("fails", 0) + 1
@@ -582,6 +625,70 @@ class Run:
             self.s["verification"] = "Failed (Astra ID mismatch)"
             return self.go(n, "mismatch", [self.L("no_match")], "Astra ID mismatch (final)")
         return join(self.L("astra_id_wrong")), "Astra ID mismatch"
+
+    # ------------------------------------------------------------------ ask and check a detail
+    def _detail(self, n: dict, text: str) -> str | None:
+        """The value the rule accepts from what was said, or None (asked again)."""
+        rule = cfg(n, "rule")
+        if rule == "text":
+            clean = nlu.redact(text)[0].strip()
+            return clean[:200] or None
+        if rule == "format":
+            mask = str(cfg(n, "format") or "")
+            rx = "".join("[A-Z]" if c in "Aa" else r"\d" if c == "9" else "[A-Z0-9]" if c == "*" else re.escape(c.upper())
+                         for c in mask.replace(" ", ""))
+            said = re.sub(r"[\s.]", "", text).upper()
+            m = re.search(rx, said) if rx else None
+            return m.group(0) if m else None
+        digits = nlu.digit_string(text)
+        if rule == "aadhaar_last4":
+            return digits if len(digits) == 4 else None   # never the whole Aadhaar number
+        want = int(cfg(n, "length") or 0)
+        return digits if digits and (not want or len(digits) == want) else None
+
+    def _spoken(self, n: dict, value: str) -> str:
+        return value if cfg(n, "rule") == "text" else " ".join(value)
+
+    def _keep(self, n: dict, value: str) -> str:
+        """What is saved: numbers and codes masked to their last 4 characters (the read-back already confirmed them)."""
+        if cfg(n, "rule") in ("text", "aadhaar_last4") or len(value) <= 4:
+            return value[:200]
+        return "•" * (len(value) - 4) + value[-4:]
+
+    def on_ask_detail(self, n, text):
+        w = self.w
+        if w.get("awaiting") == "confirm":
+            yn = nlu.yes_no(text)
+            fresh = self._detail(n, text) if yn != "yes" else None
+            if yn == "yes":
+                value = w.pop("pending", "")
+                key = cfg(n, "save_as")
+                if key:
+                    w["vars"][key] = self._keep(n, value)
+                return self.go(n, "next", [self.L("thanks")], "Detail confirmed after read-back")
+            if fresh:   # "no, it is 4 4 5 ..." : the correction itself, read back again
+                w["pending"] = fresh
+                w["corrections"] = w.get("corrections", 0) + 1
+                return self.L("correction_repeat", value=self._spoken(n, fresh)), "Customer corrected the detail; read back again"
+            if yn == "no":
+                w.update(awaiting=None, fails=0)
+                w.pop("pending", None)
+                w["corrections"] = w.get("corrections", 0) + 1
+                return self.custom(cfg(n, "text")) or self.L("thanks"), "Read-back was wrong; asked again"
+            return None
+        value = self._detail(n, text)
+        if value is None:
+            if cfg(n, "rule") == "aadhaar_last4" and len(nlu.digit_string(text)) > 4:
+                return join(self.L("unclear"), self.custom(cfg(n, "text")) or self.L("thanks")), \
+                    "More than the last 4 Aadhaar digits were said; not kept, asked again"
+            return None
+        if cfg(n, "readback") == "yes":
+            w.update(awaiting="confirm", pending=value)
+            return self.L("correction_repeat", value=self._spoken(n, value)), "Detail heard; read back to confirm"
+        key = cfg(n, "save_as")
+        if key:
+            w["vars"][key] = self._keep(n, value)
+        return self.go(n, "next", [self.L("thanks")], "Detail saved")
 
     def on_send_code(self, n, text):
         digits = nlu.digit_string(text)
@@ -683,6 +790,7 @@ def handle(state: dict, customer: dict, business, text: str, confidence: float |
 def ended_outside(state: dict) -> None:
     """The call ended without the engine (hang-up, dial failure): still run the after-call actions."""
     if state.get("wf"):
+        state["wf"].pop("pending", None)   # hung up during a read-back: the number is not kept
         Run(state, {}, "").after_call()
 
 
@@ -872,6 +980,39 @@ TEMPLATES.update({
         ("text", _t("What is one thing we could do better?", "हम क्या बेहतर कर सकते हैं?", "ನಾವು ಯಾವುದನ್ನು ಇನ್ನೂ ಚೆನ್ನಾಗಿ ಮಾಡಬಹುದು?"), "improve"),
     ], verify=None, retry_minutes=None),
 })
+# The finale demo: a farmer completes a loan application on one call, in Kannada. Account number read back (and
+# corrected if wrong), only the last 4 of Aadhaar, an open question the model explains, the record in the admin app.
+_loan = _script("banking", "Loan application check", "Confirms a loan application by phone: account number read "
+                "back for correction, last 4 of Aadhaar only, and the loan purpose.", [
+    ("say", _t("I will check your loan application now. It takes about two minutes.",
+               "अब मैं आपका लोन आवेदन जाँच लेती हूँ। इसमें लगभग दो मिनट लगेंगे।",
+               "ಈಗ ನಿಮ್ಮ ಸಾಲದ ಅರ್ಜಿಯನ್ನು ಪರಿಶೀಲಿಸುತ್ತೇನೆ. ಸುಮಾರು ಎರಡು ನಿಮಿಷ ಆಗುತ್ತದೆ.")),
+    ("text", _t("What will you use the loan for?", "आप लोन किस काम के लिए लेंगे?", "ಸಾಲವನ್ನು ಯಾವುದಕ್ಕೆ ಬಳಸುತ್ತೀರಿ?"), "purpose"),
+], triggers=("trigger.manual", "trigger.csv_upload"))
+_g = _loan["graph"]
+_steps = [n for n in _g["nodes"] if n["id"] in ("s0", "s1")]
+_acct = _n("acct", "call.ask_detail", 0, 120, save_as="account", rule="digits", length=0, readback="yes",
+           text=_t("Please tell me your bank account number, slowly, one digit at a time.",
+                   "कृपया अपना बैंक खाता नंबर धीरे-धीरे, एक-एक अंक बोलिए।",
+                   "ದಯವಿಟ್ಟು ನಿಮ್ಮ ಬ್ಯಾಂಕ್ ಖಾತೆ ಸಂಖ್ಯೆಯನ್ನು ನಿಧಾನವಾಗಿ, ಒಂದೊಂದೇ ಅಂಕಿಯಾಗಿ ಹೇಳಿ."))
+_aad = _n("aad", "call.ask_detail", 0, 120, save_as="aadhaar_last4", rule="aadhaar_last4", readback="yes",
+          text=_t("Now only the last 4 digits of your Aadhaar number, please. Never the full number.",
+                  "अब कृपया अपने आधार नंबर के सिर्फ़ आख़िरी 4 अंक बताइए। पूरा नंबर कभी नहीं।",
+                  "ಈಗ ನಿಮ್ಮ ಆಧಾರ್ ಸಂಖ್ಯೆಯ ಕೊನೆಯ 4 ಅಂಕಿಗಳನ್ನು ಮಾತ್ರ ಹೇಳಿ. ಪೂರ್ತಿ ಸಂಖ್ಯೆ ಎಂದಿಗೂ ಬೇಡ."))
+# insert: s0 (say) -> acct -> aad -> s1 (purpose)
+for _e_ in _g["edges"]:
+    if _e_["from"] == "s0" and _e_["to"] == "s1":
+        _e_["to"] = "acct"
+_g["nodes"] += [_acct, _aad]
+_g["edges"] += [_e("acct", "next", "aad"), _e("aad", "next", "s1")]
+# Kept apart from TEMPLATES (which the scenario suites run one by one and fuzz over), so adding the demo flow leaves
+# those suites exactly as they were. The builder offers both (all_templates()).
+DEMO_TEMPLATES = {"loan_application": _loan}
+
+
+def all_templates() -> dict:
+    return {**TEMPLATES, **DEMO_TEMPLATES}
+
 for _k in ("emi", "kyc", "rekyc"):
     TEMPLATES[_k].setdefault("sector", "banking")
 
@@ -929,7 +1070,7 @@ def layout(graph: dict) -> dict:
     return graph
 
 
-for _tpl in TEMPLATES.values():
+for _tpl in all_templates().values():
     layout(_tpl["graph"])
 
 

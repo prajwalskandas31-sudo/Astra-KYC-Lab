@@ -25,8 +25,9 @@ _ORG: contextvars.ContextVar[str | None] = contextvars.ContextVar("astra_org", d
 # key: (label, group, secret?, help, choices)
 FIELDS: dict[str, tuple[str, str, bool, str, tuple[str, ...]]] = {
     # conversation model
-    "ASTRA_LLM": ("Conversation model", "llm", False, "Which model answers off-script talk. off = offline answers only.",
-                  ("off", "local", "gemini", "claude", "openai", "groq")),
+    "ASTRA_LLM": ("Conversation model", "llm", False, "Which model answers off-script talk. auto (or blank) = the first "
+                  "model whose key is saved (Groq, Gemini, OpenAI, Claude); off = offline answers only.",
+                  ("auto", "off", "local", "gemini", "claude", "openai", "groq")),
     "LOCAL_LLM_URL": ("Own model URL", "llm", False,
                       "OpenAI-compatible base URL of your own model gateway, e.g. https://llm.astraconsultants.in/v1", ()),
     "LOCAL_LLM_KEY": ("Own model API key", "llm", True, "The account key from the LLM monitor (Accounts).", ()),

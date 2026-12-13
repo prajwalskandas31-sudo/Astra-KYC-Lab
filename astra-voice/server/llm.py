@@ -584,8 +584,20 @@ def _setting(name: str, default: str = "") -> str:
     return settings.get(name, default).strip()
 
 
+# "auto" (or ASTRA_LLM left blank): the first model whose key is saved. A Groq key on the server with ASTRA_LLM
+# still at the example's "off" used to mean the model was never called, with nothing on screen saying why.
+_AUTO_ORDER = (("GROQ_API_KEY", "groq"), ("GEMINI_API_KEY", "gemini"), ("OPENAI_API_KEY", "openai"),
+               ("ANTHROPIC_API_KEY", "claude"))
+
+
+def _requested() -> str:
+    return _setting("ASTRA_LLM", "auto").lower() or "auto"
+
+
 def _provider() -> str:
-    requested = _setting("ASTRA_LLM", "off").lower()
+    requested = _requested()
+    if requested == "auto":
+        return next((p for key, p in _AUTO_ORDER if _setting(key)), "off")
     if requested in ("claude", "anthropic", "on"):
         return "claude"
     if requested in ("gemini", "google"):
@@ -601,9 +613,15 @@ def _provider() -> str:
 
 def status() -> dict:
     """The conversation model for the current organisation (settings.use_org), from the Secrets screen or .env."""
-    requested = _setting("ASTRA_LLM", "off").lower()
+    requested = _requested()
     provider = _provider()
     warnings = []
+    if provider == "off":
+        saved = [p for key, p in _AUTO_ORDER if _setting(key)]
+        if requested == "off" and saved:
+            warnings.append(f"ASTRA_LLM=off, so the {saved[0]} key that is saved is never used. "
+                            f"Set ASTRA_LLM to {saved[0]} (or auto) to let the model answer off-script talk.")
+        return {"requested": requested, "provider": "off", "active": False, "model": None, "warnings": warnings}
     if provider == "gemini":
         ok = bool(_setting("GEMINI_API_KEY"))
         if not ok:

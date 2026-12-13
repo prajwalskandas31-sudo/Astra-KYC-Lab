@@ -19,6 +19,7 @@ os.environ["CALL_WINDOW"] = "00:00-23:59"   # suites run at any hour; calling-ho
 os.environ["WEBHOOK_SECRET"] = "hook-secret"
 os.environ.pop("SARVAM_API_KEY", None)
 os.environ["VOICE_PROVIDER"] = "sarvam"  # requested but no key -> must fall back, not crash
+os.environ["ASTRA_LLM"] = "off"   # "auto" would pick up a developer's own model key from .env: tests never call a model
 for k in ("TELEPHONY_PROVIDER", "SMS_PROVIDER", "CRM_WEBHOOK_URL", "TWILIO_AUTH_TOKEN"):
     os.environ.pop(k, None)
 

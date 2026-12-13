@@ -367,6 +367,22 @@ class SmsLog(Base):
     at = Column(DateTime(timezone=True), default=_now)
 
 
+class CallIssue(Base):
+    """The issue archive (issues.py): moments a call went wrong, kept apart from the call log and the audit trail.
+    The snippet is masked before it is stored, and encrypted at rest."""
+    __tablename__ = "call_issues"
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    at = Column(DateTime(timezone=True), default=_now, index=True)
+    call_id = Column(String, nullable=False, index=True)
+    org_id = Column(String, nullable=True, index=True)
+    flow = Column(String, nullable=True)
+    lang = Column(String, nullable=True)
+    step = Column(String, nullable=True)
+    kind = Column(String, nullable=False)
+    detail = Column(String, nullable=True)
+    snippet = Column(Encrypted, nullable=True)
+
+
 class StaffEvent(Base):
     """The audit log: who did what and when, for root-cause analysis. Every sign-in, sign-out and change made through
     the API is written here (main.audit_trail), next to the named events (customer.edited, secrets.changed, ...).

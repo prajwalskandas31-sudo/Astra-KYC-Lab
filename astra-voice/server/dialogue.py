@@ -637,8 +637,9 @@ class Call:
                 "history": self.s["history"], "said": text, "mood": self.s["mood"], "now": brain.now_ist(),
             })
         except Exception:   # the model is a nice-to-have; the call carries on without it
-            return None
-        if data and not model_reply_allowed(self.s, data):
+            data = None
+        if not data or not model_reply_allowed(self.s, data):
+            self.s["model_fallbacks"] = self.s.get("model_fallbacks", 0) + 1   # for the issue archive
             return None
         if data:
             self.s["model_turns"] += 1
@@ -942,7 +943,11 @@ class Call:
             utt, note = self._digress(side, cut)
             return out(utt, note)
 
-        if confidence is not None and 0 < confidence < LOW_CONFIDENCE:
+        # A phone recogniser often scores short Indian-language answers ("ಹೌದು", a date) low even when it heard them
+        # right. An answer that checks out against the question (a date, the record's digits, a plain yes / no) is
+        # used; only consent always needs a confident yes, and anything else unclear is asked again.
+        if confidence is not None and 0 < confidence < LOW_CONFIDENCE and (
+                s["step"] == "consent" or not self._is_answer(text, None)):
             return out(self.unclear(), f"Low recognition confidence ({confidence:.2f})")
         step = s["step"]
         if step == "consent":

@@ -42,6 +42,12 @@ MAX_UTTERANCE_MS = int(os.getenv("EXOTEL_MAX_UTTERANCE_MS") or "20000")  # Sarva
 BARGE_IN_MS = int(os.getenv("EXOTEL_BARGE_IN_MS") or "400")             # caller talking this long stops Astra's audio
 MIN_LEVEL = int(os.getenv("EXOTEL_MIN_LEVEL") or "500")                 # RMS of 16-bit audio that can count as speech
 NOISE_FACTOR = float(os.getenv("EXOTEL_NOISE_FACTOR") or "3.0")         # speech must be this many times the line noise
+# Twilio's mu-law phone audio is quieter than Exotel's PCM: a lower floor so soft-spoken callers are heard
+TWILIO_MIN_LEVEL = int(os.getenv("TWILIO_MIN_LEVEL") or "300")
+STT_RATE = 16000                                                        # audio is sent to speech-to-text at this rate
+STT_PEAK = 0.7 * 32767                                                  # quiet callers are raised to about this peak
+STT_MAX_GAIN = 8.0                                                      # but never amplified more than this
+RETRY_DETECT_MS = 600                                                   # empty transcript of this much speech: try again
 PREROLL_MS = 300                                                        # audio kept from just before speech started
 RATES = (8000, 16000, 24000)                                            # the sample rates Exotel streams
 MAX_PAYLOAD = 100 * 1024                                                # Exotel's largest media chunk
@@ -74,6 +80,7 @@ class Hooks:
     end: Callable[[str, str], None]                         # (call id, reason): the caller hung up / stream stopped
     stt: Callable[[bytes, str | None], Awaitable[str]]      # (wav bytes, language or None to detect) -> transcript
     tts: Callable[[str, str, int, float], Awaitable[bytes]]  # (text, lang, sample rate, pace) -> 16-bit PCM
+    issue: Callable[[str, str, str], None] | None = None     # (call id, kind, detail): for the issue archive
 
 
 # ------------------------------------------------------------------ audio helpers (pure Python: audioop left Python 3.13)
@@ -150,6 +157,23 @@ def resample(pcm: bytes, src: int, dst: int) -> bytes:
     return out.tobytes()
 
 
+def for_stt(pcm: bytes, rate: int) -> tuple[bytes, int]:
+    """What speech-to-text hears: a quiet caller's voice raised to a clear level (capped, so line noise is not
+    blown up), at 16 kHz, the rate the recogniser works best at. Phone audio arrives at 8 kHz and often very soft."""
+    a = _samples(pcm)
+    if a:
+        peak = max(abs(min(a)), abs(max(a)), 1)
+        gain = min(STT_MAX_GAIN, STT_PEAK / peak)
+        if gain > 1.05:
+            a = array.array("h", (max(-32768, min(32767, int(x * gain))) for x in a))
+            if sys.byteorder == "big":
+                a.byteswap()
+            pcm = a.tobytes()
+    if rate < STT_RATE:
+        return resample(pcm, rate, STT_RATE), STT_RATE
+    return pcm, rate
+
+
 def to_wav(pcm: bytes, rate: int) -> bytes:
     buf = io.BytesIO()
     with wave.open(buf, "wb") as w:
@@ -183,9 +207,10 @@ def chunk_bytes(rate: int) -> int:
 class Listener:
     """Energy-based voice activity detection on 16-bit PCM, with an adaptive noise floor."""
 
-    def __init__(self, rate: int):
+    def __init__(self, rate: int, min_level: int | None = None):
         self.rate = rate
-        self.noise = float(MIN_LEVEL) / NOISE_FACTOR
+        self.min_level = min_level or MIN_LEVEL
+        self.noise = float(self.min_level) / NOISE_FACTOR
         self.reset()
 
     def reset(self) -> None:
@@ -200,14 +225,17 @@ class Listener:
         return len(pcm) / 2 / self.rate * 1000
 
     def threshold(self) -> float:
-        return max(MIN_LEVEL, self.noise * NOISE_FACTOR)
+        return max(self.min_level, self.noise * NOISE_FACTOR)
 
     def loud(self, pcm: bytes, factor: float = 1.0) -> bool:
         level = rms(pcm)
         is_loud = level > self.threshold() * factor
         # follow the line noise: quickly while quiet, very slowly while loud, so a constantly noisy line
-        # (traffic, a fan) raises the threshold instead of counting as endless speech
-        w = 0.05 if not is_loud else 0.003
+        # (traffic, a fan) raises the threshold instead of counting as endless speech. The rates are per 100 ms of
+        # audio, not per chunk: Twilio sends 20 ms chunks (Exotel 100 ms), and per-chunk rates made the floor climb
+        # five times faster on Twilio, so a soft-spoken caller's words soon stopped counting as speech.
+        base = 0.003 if is_loud or (self.started and level > self.noise) else 0.05   # soft syllables mid-sentence
+        w = 1 - (1 - base) ** (self._ms(pcm) / 100)                                  # are speech, not line noise
         self.noise = min(20000.0, (1 - w) * self.noise + w * level)
         return is_loud
 
@@ -293,6 +321,7 @@ class Session:
         self.send_lock = asyncio.Lock()
         self.closed = False
         self.speak_failures = 0
+        self.hear_failures = 0
         self.end_reason: str | None = None
         self.opened = time.monotonic()
 
@@ -396,12 +425,9 @@ class Session:
         self.mode = "thinking"
         text, silence = digits, False
         if pcm is not None:
-            try:
-                lang = None if (self.reply and self.reply.detect_lang) else (self.reply.lang if self.reply else None)
-                text = str(await self.hooks.stt(to_wav(pcm, self.rate), lang) or "").strip()[:1000]
-            except Exception as e:
-                log.warning("Call %s: speech-to-text failed (%s)", self.call_id, e)
-                text = ""
+            text = await self._hear(pcm)
+            if self.closed:
+                return
         if not text:
             silence = True
         try:
@@ -412,6 +438,47 @@ class Session:
             return
         # speaking is its own task so the caller can interrupt it (barge-in cancels play_task)
         self.play_task = asyncio.create_task(self._speak(reply))
+
+    async def _hear(self, pcm: bytes) -> str:
+        """Speech-to-text for one utterance: clearer audio, one retry on an error, and if the call's language heard
+        nothing in a real stretch of speech, once more letting the recogniser pick the language (a caller who
+        answers "yes" in English on a Kannada call). Twilio calls whose recogniser keeps failing go on with
+        Twilio's own speech recognition (the <Redirect> after the stream) instead of mishearing every answer."""
+        lang = None if (self.reply and self.reply.detect_lang) else (self.reply.lang if self.reply else None)
+        audio, rate = await asyncio.to_thread(for_stt, pcm, self.rate)
+        wav = to_wav(audio, rate)
+        text, failed = "", True
+        for attempt in range(2):
+            try:
+                text = str(await self.hooks.stt(wav, lang) or "").strip()[:1000]
+                failed = False
+                break
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:
+                log.warning("Call %s: speech-to-text failed (try %s): %s", self.call_id, attempt + 1, e)
+        if not failed and not text and lang and len(pcm) / 2 / self.rate * 1000 >= RETRY_DETECT_MS:
+            try:
+                text = str(await self.hooks.stt(wav, None) or "").strip()[:1000]
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:
+                log.warning("Call %s: speech-to-text (language detect) failed: %s", self.call_id, e)
+        self.hear_failures = self.hear_failures + 1 if failed else 0
+        if not text and self.hooks.issue and self.call_id:
+            secs = len(pcm) / 2 / self.rate
+            detail = (f"speech-to-text failed on {secs:.1f} s of speech" if failed
+                      else f"{secs:.1f} s of speech, no words recognised")
+            try:
+                await asyncio.to_thread(contextvars.copy_context().run, self.hooks.issue, self.call_id, "not_heard", detail)
+            except Exception as e:   # the archive must never take a call down
+                log.warning("Call %s: could not log an issue (%s)", self.call_id, e)
+        if failed and self.dialect == "twilio" and self.hear_failures >= 2:
+            log.error("Call %s: speech-to-text keeps failing; falling back to Twilio's recogniser", self.call_id)
+            self.mode = "closing"
+            self.end_reason = VOICE_FAILED
+            await self.close(1011)
+        return text
 
     def _start_turn(self, pcm: bytes | None, digits: str = "") -> None:
         if self.turn_task and not self.turn_task.done():
@@ -431,7 +498,7 @@ class Session:
         self.rate = rate if rate in RATES else 8000   # only rates Exotel offers: an odd one cannot stretch the caps
         enc = _str(fmt.get("encoding")).lower()
         self.ulaw = "law" in enc
-        self.listener = Listener(self.rate)
+        self.listener = Listener(self.rate, TWILIO_MIN_LEVEL if self.dialect == "twilio" else None)
         custom = {str(k)[:32]: _str(v, 256) for k, v in list(_dict(start.get("custom_parameters") or start.get("customParameters")).items())[:5]}
         info = {"call_sid": _str(start.get("call_sid")) or _str(start.get("callSid")), "from": _str(start.get("from"), 20),
                 "to": _str(start.get("to"), 20), "custom": custom, "params": self.params, "dialect": self.dialect}

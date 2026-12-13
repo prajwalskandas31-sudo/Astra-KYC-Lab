@@ -9,6 +9,7 @@ const picked = new Set();     // customers ticked for calling together
 // ?status=Needs%20human shows only that status (the dashboard's "Needs you" links here).
 const ONLY = STATUSES.find((s) => s === new URLSearchParams(location.search).get("status")) || null;
 let shownIds = [];            // customers in the table right now; "select all" ticks only these
+const STAGE = { queued: "Queued to dial", in_progress: "On a call now", callback_booked: "Callback booked", handed_off: "Handed off to staff", stopped: "Stopped" };
 const $ = (id) => document.getElementById(id);
 
 function showMsg(html, kind = "info") {
@@ -41,7 +42,7 @@ function renderRows(customers) {
       ${canCall ? `<td class="pick"><input type="checkbox" data-pick="${esc(c.id)}" ${picked.has(c.id) ? "checked" : ""} aria-label="Select ${esc(c.name)}"></td>` : ""}
       <td class="who"><strong>${esc(c.name)}</strong><div class="num sub">${esc(c.phone)}</div></td>
       <td>${langCell(c)}</td>
-      <td>${pill(c.status)}${corr}${rec?.workflow ? `<div class="sub" style="font-size:12px">via ${esc(rec.workflow)}</div>` : ""}</td>
+      <td>${pill(c.status)}${corr}${["queued", "in_progress", "callback_booked"].includes(c.stage) ? `<div class="sub" style="font-size:12px">${esc(STAGE[c.stage] || c.stage)}</div>` : ""}${rec?.workflow ? `<div class="sub" style="font-size:12px">via ${esc(rec.workflow)}</div>` : ""}</td>
       <td class="sub last-call">${rec ? esc(fmtTime(rec.started_at)) : "—"}</td>
       <td class="act"><div class="act-row">
         ${canCall ? `<button class="btn small primary" data-phone="${esc(c.id)}" data-name="${esc(c.name)}" title="${phoneTip}" ${tel.ready ? "" : "disabled"}>📞 Ring phone</button>` : ""}

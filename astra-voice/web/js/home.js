@@ -49,6 +49,11 @@ function render(d, me) {
   $("legend").innerHTML = d.customers ? parts.map(([s, c]) => `<li><i style="background:${c}"></i>${esc(s)}<b>${d.customer_status[s]}</b></li>`).join("")
     : `<li>No customers yet. <a href="/customers.html">Upload a list</a> to start calling.</li>`;
 
+  // Astra works through the list by itself (calling hours, retries, callbacks): staff watch where each one stands
+  $("stages").innerHTML = d.customers ? ["queued", "in_progress", "callback_booked", "completed", "handed_off", "stopped"]
+    .map((k) => `<span class="tag" title="${esc(d.stage_labels[k])}">${esc(d.stage_labels[k])} <b>${d.stages[k] || 0}</b></span>`).join(" ")
+    : "";
+
   const todo = [];
   const handoffs = d.customer_status["Needs human"] || 0;
   const asked = d.customer_status["Callback requested"] || 0;

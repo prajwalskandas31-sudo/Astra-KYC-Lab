@@ -157,6 +157,7 @@ const GROUPS = [
     ["/forms.html", "Forms", "forms", "forms", "Forms Astra helps fill"]] },
   { id: "insights", label: "Insights", icon: "metrics", items: [
     ["/review.html", "Review queue", "review", "review", "Corrections to approve"],
+    ["/issues.html", "Issue archive", "review", "metrics", "Where calls go wrong, by step"],
     ["/metrics.html", "Metrics", "metrics", "metrics", "Completion, time, outcomes"],
     ["/admin.html#audit", "Audit log", "audit", "audit", "Every action, for RCA"]] },
   { id: "settings", label: "Settings", icon: "admin", items: [
