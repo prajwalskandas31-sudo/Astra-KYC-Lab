@@ -16,6 +16,8 @@ const HTML = `
         <label>Date of birth <input class="input" name="date_of_birth" type="date" required></label>
         <label>PAN (last 4 digits) <input class="input" name="pan_last4" required inputmode="numeric" maxlength="4" autocomplete="off"></label>
       </div>
+      <label>Astra ID <span class="sub">(optional: the 4 digits on the branch slip or passbook stamp)</span>
+        <input class="input" name="astra_id" inputmode="numeric" maxlength="4" pattern="[0-9]{4}" autocomplete="off"></label>
       <label>Address <textarea class="input" name="address" required maxlength="500" rows="2" placeholder="House, street, city, PIN code"></textarea></label>
       <label>Purpose <span class="sub">(optional)</span> <input class="input" name="purpose" maxlength="200" placeholder="KYC confirmation"></label>
       <p class="sub" style="margin:0">Never enter Aadhaar or the full PAN: only the last 4 digits of PAN are kept.</p>
@@ -50,6 +52,8 @@ export function openCustomerForm(customer = null, saved = () => {}) {
   $("custErr").innerHTML = "";
   const hidden = !!customer && customer.date_of_birth === "hidden";
   for (const k of SECRET_FIELDS) f[k].placeholder = hidden ? "Hidden: leave blank to keep" : PLACEHOLDER[k];
+  // The Astra ID is never sent back to the screen: only whether one is on record.
+  f.astra_id.placeholder = customer?.astra_id_set ? "On record: leave blank to keep" : "Not set";
   if (customer) {
     const before = { name: customer.name, language: customer.language, address: customer.address, purpose: customer.purpose,
       ...(hidden ? {} : { phone: customer.phone, date_of_birth: customer.date_of_birth, pan_last4: customer.pan_last4 }) };
@@ -73,6 +77,11 @@ async function submit(e) {
   const required = ["name", "phone", "date_of_birth", "pan_last4", "address"]
     .filter((k) => !(editing && editing.hidden && SECRET_FIELDS.includes(k)));
   const missing = required.filter((k) => !String(body[k] || "").trim());
+  body.astra_id = String(body.astra_id || "").replace(/[\s-]/g, "");
+  if (body.astra_id && !/^\d{4}$/.test(body.astra_id)) {
+    $("custErr").innerHTML = `<div class="banner bad">The Astra ID is exactly 4 digits, as on the branch slip.</div>`;
+    return f.astra_id.focus();
+  }
   if (missing.length) {
     $("custErr").innerHTML = `<div class="banner bad">Please fill in: ${missing.map((k) => esc(f[k].closest("label").firstChild.textContent.trim())).join(", ")}.</div>`;
     return f[missing[0]].focus();

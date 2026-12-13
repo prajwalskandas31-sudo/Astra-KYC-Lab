@@ -45,6 +45,7 @@ STEP_DESCRIPTIONS = {
     "dob": "asking for the customer's date of birth to confirm identity",
     "pan": "asking for the last four digits of the customer's PAN card",
     "otp": "asking the customer to read out the 4-digit code from the SMS just sent",
+    "astra_id": "asking for the 4-digit Astra ID the bank branch gave the customer in person",
     "confirm_name": "reading back the name on record and asking if it is correct",
     "confirm_address": "reading back the address on record and asking if it is correct",
     "capture_name": "asking for the correct name",

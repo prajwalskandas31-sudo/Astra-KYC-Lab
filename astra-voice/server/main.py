@@ -70,7 +70,8 @@ def _biz_name(org_id: str | None) -> str:
 def _biz() -> dict:
     """BUSINESS for the organisation of the call being handled (settings.use_org is set where calls start)."""
     name = _biz_name(settings.current_org())
-    return BUSINESS if name == BUSINESS_NAME else {**BUSINESS, "name": name}
+    astra_id = (settings.get("ASTRA_ID_CHECK", "off") or "off").strip().lower()
+    return {**BUSINESS, "name": name, "astra_id": astra_id if astra_id in ("mismatch", "always") else "off"}
 
 
 def _cust_org(cust: Customer) -> str | None:
@@ -1117,6 +1118,8 @@ def _customer_out(c: Customer) -> dict:
         "language": c.language, "auto_language": _auto_language(c),
         "date_of_birth": c.date_of_birth if sensitive else "hidden",
         "pan_last4": c.pan_last4 if sensitive else "hidden",
+        # the branch-issued Astra ID is never shown back, not even in demo mode: only whether one is on record
+        "astra_id_set": bool(c.astra_id),
         "address": c.address, "purpose": c.purpose, "status": c.status,
         "last_call": {"id": last.id, "status": last.status, "started_at": _iso(last.started_at),
                       "corrections": corrections, "workflow": (last.state.get("wf") or {}).get("name")} if last else None,
@@ -1152,6 +1155,7 @@ class CustomerPatch(BaseModel):
     pan_last4: str | None = Field(None, max_length=40)
     address: str | None = Field(None, max_length=5000)
     purpose: str | None = Field(None, max_length=1000)
+    astra_id: str | None = Field(None, max_length=40)   # "" removes it
 
 
 _DETAILS = ("name", "phone", "date_of_birth", "pan_last4", "address", "purpose")
@@ -1181,6 +1185,19 @@ def update_customer(customer_id: str, body: CustomerPatch, staff: Staff = Depend
     sent = body.model_dump(exclude_none=True)
     if not sent:
         raise HTTPException(400, "Nothing to change")
+    if "astra_id" in sent:
+        if "upload" not in staff.perms:
+            raise HTTPException(403, f"Your role ({staff.role}) cannot edit customer details")
+        new_id = _astra_id(sent.pop("astra_id"))
+        if new_id is False:
+            raise HTTPException(400, ASTRA_ID_PROBLEM[:1].upper() + ASTRA_ID_PROBLEM[1:])
+        if (new_id or None) != (cust.astra_id or None):
+            cust.astra_id = new_id or None
+            # never the value, not even in the encrypted change log
+            log_event(db, staff.username, "customer.astra_id", customer_id, "set" if new_id else "removed")
+        if not sent:
+            db.commit()
+            return {**_customer_out(cust), "warning": None}
     if "language" in sent and not _LANG_ALIASES.get(sent["language"].strip().lower()):
         raise HTTPException(400, f"language must be auto or one of {', '.join(LANGS)}")
     changed = [k for k in _DETAILS if k in sent]
@@ -1260,6 +1277,17 @@ def _parse_dob(value: str) -> str | None:
     return None
 
 
+ASTRA_ID_PROBLEM = "Astra ID must be exactly 4 digits from the branch slip (or left empty)"
+
+
+def _astra_id(value) -> str | None | bool:
+    """A branch-issued Astra ID as typed by staff: '' / None = none, '1234' / '12 34' = 4 digits, anything else False."""
+    v = re.sub(r"[\s-]", "", str(value or ""))
+    if not v:
+        return ""
+    return v if re.fullmatch(r"\d{4}", v) else False
+
+
 def _new_customer(row: dict, known: set, org_id) -> tuple[Customer | None, str | None, str | None]:
     """One customer from a CSV row or the "Add customer" form, checked the same way for both.
     Returns (customer, problem, warning): no customer when there is a problem; a warning (Aadhaar masked) still adds.
@@ -1282,10 +1310,13 @@ def _new_customer(row: dict, known: set, org_id) -> tuple[Customer | None, str |
     if too_long:
         return None, (f"{', '.join(too_long)} too long (name up to {CSV_CELL_CAPS['name']} characters, "
                       f"address up to {CSV_CELL_CAPS['address']})"), None
+    astra_id = _astra_id(get("astra_id"))
+    if astra_id is False:
+        return None, ASTRA_ID_PROBLEM, None
     known.add(security.phone_index(phone))
     address, red = nlu.redact(get("address"))
     c = Customer(name=get("name"), language=lang, date_of_birth=dob, pan_last4=pan, address=address,
-                 purpose=get("purpose") or "KYC confirmation", org_id=org_id)
+                 purpose=get("purpose") or "KYC confirmation", org_id=org_id, astra_id=astra_id or None)
     c.set_phone(phone)
     return c, None, "an Aadhaar/PAN number in the address was masked" if red else None
 
@@ -1298,6 +1329,7 @@ class CustomerIn(BaseModel):
     pan_last4: str = Field("", max_length=40)
     address: str = Field("", max_length=5000)
     purpose: str = Field("", max_length=1000)
+    astra_id: str = Field("", max_length=40)
 
 
 @app.post("/api/customers")
@@ -1790,6 +1822,10 @@ def _process_turn(db: Session, call: Call, text: str, confidence: float | None, 
         heard = "(silence)"
     elif step_before == "otp":
         heard = "[call code spoken: 4 digits, not stored]" if len(nlu.digit_string(raw)) == 4 else "[call code attempt, not stored]"
+    elif step_before == "astra_id":
+        # the branch-issued Astra ID is a secret: never in the transcript, the record or an export
+        heard = ("[Astra ID spoken: 4 digits, not stored]" if len(nlu.digit_string(raw)) == 4
+                 else "[Astra ID attempt, not stored]")
     else:
         heard, red = nlu.redact(raw)
         if red:
@@ -1922,7 +1958,8 @@ def _record(db: Session, call: Call) -> dict:
         "consent": {"given": bool(s.get("consent_at")), "at": s.get("consent_at"),
                     "notice": "purpose, retention, grievance contact and right to stop were read out"},
         "verification": {"result": s.get("verification"), "dob_heard": s.get("dob_heard"),
-                         "pan_heard": s.get("pan_heard"), "sms_code": (s.get("otp") or {}).get("status")},
+                         "pan_heard": s.get("pan_heard"), "sms_code": (s.get("otp") or {}).get("status"),
+                         "astra_id": (s.get("astra_id_check") or {}).get("status")},
         "assisted": s.get("assisted"),
         "accessibility": {"slow_speech": bool(s.get("slow")), "callback_requested": bool(s.get("callback"))},
         "redactions": s.get("redactions", []),
@@ -2281,15 +2318,36 @@ def _customer_by_phone(db: Session, caller: str, dialled: str = "") -> Customer 
 
 
 @app.post("/api/telephony/{kind}/answer")
-async def tel_answer(kind: str, request: Request, call_id: str, t: str = "", db: Session = Depends(get_db)):
+async def tel_answer(kind: str, request: Request, call_id: str, t: str = "", fallback: str = "",
+                     db: Session = Depends(get_db)):
     form = await _form(request)
     _check_webhook(kind, call_id, t, request, form, db)
     call = _get_call(db, call_id)
+    if kind == "twilio" and fallback:
+        return Response(_twilio_fallback(db, call), media_type="application/xml")
     if kind == "twilio" and telephony.twilio_live_audio():   # live two-way audio: talk over Astra, Sarvam voices
         return Response(telephony.twilio_stream_twiml(call.id), media_type="application/xml")
     first = call.turns[0]
     return Response(telephony.response_xml(kind, first.text, call.state["lang"], call.id, False),
                     media_type="application/xml")
+
+
+def _twilio_fallback(db: Session, call: Call) -> str:
+    """The live audio stream closed (the <Redirect> after <Connect>). If the call is over, hang up; otherwise the
+    stream failed (could not connect, or Astra's voice failed): carry on with Twilio's own voice and <Gather>, from
+    the question Astra was on, instead of leaving the caller in silence."""
+    st = call.state
+    if st.get("ended") or call.ended_at:
+        return telephony.response_xml("twilio", "", st.get("lang", "en"), call.id, True)
+    st["live_audio_failed"] = True
+    call.state = st
+    log.warning("Call %s: live audio stream closed early; continuing with Twilio's voice", call.id)
+    log_event(db, "telephony", "call.live_audio_fallback", call.id)
+    db.commit()
+    last = next((x for x in reversed(call.turns) if x.speaker == "agent"), None)
+    parts = st.get("opening_parts") if sum(x.speaker == "agent" for x in call.turns) <= 1 else None
+    return telephony.response_xml("twilio", last.text if last else "", st.get("lang", "en"), call.id, False,
+                                  bool(st.get("slow")), parts=parts, hints=_lang_hints(st))
 
 
 @app.post("/api/telephony/{kind}/inbound")
@@ -2447,6 +2505,8 @@ def _exotel_turn(call_id: str, text: str, silence: bool) -> "exotel_stream.Reply
 def _exotel_end(call_id: str, reason: str) -> None:
     with SessionLocal() as db, _call_lock(call_id):
         call = db.get(Call, call_id)
+        if call is not None and call.channel == "twilio" and reason == exotel_stream.VOICE_FAILED:
+            return   # the line is still up: Twilio's <Redirect> carries the call on (_twilio_fallback)
         if call is not None:
             settings.set_org(_tel_org(call))
             _hangup(db, call, f"Phone call ended by network/customer ({reason[:40]}); retry later")

@@ -48,6 +48,7 @@ the server passes in to send the SMS. Tests pass a fake.
 import hashlib
 import hmac
 import logging
+import re
 from datetime import datetime, timedelta, timezone
 from typing import Callable
 
@@ -70,6 +71,7 @@ MAX_REPEATS = 3          # "say that again?" requests before they count as uncle
 MAX_TEXT = 500           # ignore anything beyond this many characters of one answer
 OTP_TTL_SECONDS = 300
 OTP_MAX_TRIES = 2
+ASTRA_ID_MAX_TRIES = 2
 MAX_SIDE_TURNS = 6       # side-conversation turns before Astra gently offers choices (the call stays open)
 MAX_SILENCES = 3         # a dead line: "couldn't hear you", "are you still there?", then end
 FALSE_BARGE_LIMIT = 3    # noise-only interruptions in a row before barge-in is switched off
@@ -169,13 +171,25 @@ def model_reply_allowed(state: dict, data: dict, form: bool = False) -> bool:
     return False
 
 
+# Branch-issued Astra ID: a 4-digit number the bank gives the customer in person (slip / passbook stamp), never by
+# SMS. "mismatch": asked only when the birth date does not match; "always": asked after every identity match too.
+ASTRA_ID_MODES = ("off", "mismatch", "always")
+# Steps where the customer speaks a secret code: no model, no mood reading, no side-conversation shortcuts.
+CODE_STEPS = ("otp", "astra_id")
+_NO_ASTRA_ID = re.compile(r"\b(don'?t|do not|dont|didn'?t|never)\s+(have|got|get|know|remember)|\b(lost|forgot|forgotten|"
+                          r"not with me|no slip|no id)\b|नहीं (है|मिली|मिला|पता)|ಗೊತ್ತಿಲ್ಲ|ಇಲ್ಲ|தெரியாது|இல்லை|తెలియదు|లేదు",
+                          re.IGNORECASE)
+
+
 def _cfg(business) -> dict:
     """`business` may be a plain name (tests, old callers) or a config dict."""
     if isinstance(business, dict):
         return {"name": business.get("name", "Astra Finance"), "retention": business.get("retention_days", 180),
                 "grievance": business.get("grievance", "the number in our SMS"),
-                "otp": business.get("otp", True), "helper_check": business.get("helper_check", True)}
-    return {"name": business, "retention": 180, "grievance": "the number in our SMS", "otp": True, "helper_check": True}
+                "otp": business.get("otp", True), "helper_check": business.get("helper_check", True),
+                "astra_id": business.get("astra_id", "off") if business.get("astra_id") in ASTRA_ID_MODES else "off"}
+    return {"name": business, "retention": 180, "grievance": "the number in our SMS", "otp": True, "helper_check": True,
+            "astra_id": "off"}
 
 
 class Call:
@@ -206,7 +220,7 @@ class Call:
     def ask(self) -> dict:
         step = self.s["step"]
         simple = {"consent": "consent_ask", "helper_check": "helper_ask", "dob": "dob_ask", "pan": "pan_ask",
-                  "otp": "otp_rephrase", "capture_name": "ask_correct_name", "capture_address": "ask_correct_address"}
+                  "otp": "otp_rephrase", "astra_id": "astra_id_ask", "capture_name": "ask_correct_name", "capture_address": "ask_correct_address"}
         if step in simple:
             return self.L(simple[step])
         if step == "confirm_name":
@@ -233,7 +247,8 @@ class Call:
             self.s["fails"] = 0
             return self._digress("options", None)[0]
         if fails == 1:
-            simpler = {"consent": "consent_ask", "dob": "dob_rephrase", "pan": "pan_rephrase", "otp": "otp_rephrase"}
+            simpler = {"consent": "consent_ask", "dob": "dob_rephrase", "pan": "pan_rephrase", "otp": "otp_rephrase",
+                       "astra_id": "astra_id_rephrase"}
             if step in simpler:
                 return join(self.L("unclear"), self.L(simpler[step]))
             if step in YES_NO_STEPS:
@@ -245,8 +260,8 @@ class Call:
             return join(self.ask(), self.L("yesno_only"))
         if step == "dob":
             return self.L("dob_options")
-        if step in ("pan", "otp"):
-            return self.L("pan_options") if step == "pan" else self.L("otp_rephrase")
+        if step in ("pan", "otp", "astra_id"):
+            return {"pan": self.L("pan_options"), "otp": self.L("otp_rephrase")}.get(step) or self.L("astra_id_rephrase")
         return join(self.L("unclear"), self.ask())
 
     # ------------------------------------------------------------ steps
@@ -276,8 +291,20 @@ class Call:
             return join(self.L("helper_noted"), self.L("dob_ask")), f"Assisted call (helper: {relation or 'unspecified'})"
         return self.unclear(), "Unclear"
 
-    def _identity_passed(self, said: dict, how: str) -> tuple[dict, str]:
-        """DOB or PAN matched. Next: SMS call code if enabled, else name read-back."""
+    def _has_astra_id(self) -> bool:
+        return self.cfg["astra_id"] != "off" and len(nlu.digit_string(self.c.get("astra_id") or "")) == 4
+
+    def _identity_passed(self, said: dict, how: str, lead: dict | None = None) -> tuple[dict, str]:
+        """DOB or PAN matched. Next: Astra ID if the bank asks for it on every call, then the SMS call code if
+        enabled, else name read-back. `lead` replaces the plain "that matches" line."""
+        lead = lead or self.L("match")
+        check = self.s.get("astra_id_check") or {}
+        if self.cfg["astra_id"] == "always" and check.get("status") != "matched":
+            if self._has_astra_id():
+                self.s["astra_id_check"] = {"why": "assurance", "tries": 0, "status": "asked", "how": how}
+                self.goto("astra_id")
+                return join(said, lead, self.L("astra_id_ask_extra")), "Astra ID asked (extra assurance)"
+            how += "; no Astra ID on record"
         self.s["verification"] = f"Passed ({how})"
         if self.cfg["otp"]:
             sent = False
@@ -289,7 +316,7 @@ class Call:
             if sent:
                 self.s["otp"].update(status="sent", tries=0)
                 self.goto("otp")
-                return join(said, self.L("match"), self.L("otp_ask")), "SMS call code sent"
+                return join(said, lead, self.L("otp_ask")), "SMS call code sent"
             if self.s.pop("otp_limited", False):
                 # too many codes for this person lately: fail closed, never complete the call without the code
                 self.s["otp"]["status"] = "not sent (limit reached)"
@@ -300,10 +327,10 @@ class Call:
             self.s["verification"] += "; SMS code not sent, staff to double-check"
             self.goto("confirm_name")
             self.s["fields"]["name"] = "pending"
-            return join(said, self.L("match"), self.L("otp_unavailable"), self.ask()), "SMS code could not be sent"
+            return join(said, lead, self.L("otp_unavailable"), self.ask()), "SMS code could not be sent"
         self.goto("confirm_name")
         self.s["fields"]["name"] = "pending"
-        return join(said, self.L("match"), self.ask()), "Identity passed"
+        return join(said, lead, self.ask()), "Identity passed"
 
     def on_dob(self, text: str) -> tuple[dict, str]:
         result, heard = nlu.check_dob(text, self.c["date_of_birth"])
@@ -314,8 +341,43 @@ class Call:
         if result == "match":
             utt, note = self._identity_passed(said, "date of birth")
             return utt, f"DOB heard {self.s['dob_heard']}: match. {note}"
+        if self._has_astra_id():
+            # a second, offline proof from the branch slip, instead of the PAN digits
+            self.s["astra_id_check"] = {"why": "mismatch", "tries": 0, "status": "asked"}
+            self.goto("astra_id")
+            return (join(said, self.L("no_match"), self.L("astra_id_ask")),
+                    f"DOB heard {self.s['dob_heard']}: mismatch; Astra ID asked")
         self.goto("pan")
         return join(said, self.L("no_match"), self.L("pan_ask")), f"DOB heard {self.s['dob_heard']}: mismatch"
+
+    def on_astra_id(self, text: str) -> tuple[dict, str]:
+        """The branch-issued Astra ID. The digits are compared in constant time and never stored or read back."""
+        check = self.s.setdefault("astra_id_check", {"why": "mismatch", "tries": 0, "status": "asked"})
+        digits = nlu.digit_string(text)
+        if len(digits) != 4:
+            if not digits and (nlu.yes_no(text) == "no" or _NO_ASTRA_ID.search(text)):
+                check["status"] = "not given"
+                if check["why"] == "mismatch":
+                    self.goto("pan")
+                    return join(self.L("astra_id_none"), self.L("pan_ask")), "Customer has no Astra ID at hand; PAN asked"
+                self.s["verification"] = f"Needs staff ({check.get('how', 'identity')} matched; Astra ID not given)"
+                return self.end(STATUS_NEEDS_HUMAN, join(self.L("astra_id_none"), self.L("verify_failed")),
+                                "Astra ID not given"), "Customer has no Astra ID at hand: handed to staff"
+            return self.unclear(), "Astra ID unclear"
+        record = nlu.digit_string(self.c.get("astra_id") or "")
+        if len(record) == 4 and hmac.compare_digest(digits.encode(), record.encode()):
+            check["status"] = "matched"
+            how = ("Astra ID, after DOB mismatch" if check["why"] == "mismatch"
+                   else f"{check.get('how', 'identity')} + Astra ID")
+            utt, note = self._identity_passed({}, how, lead=self.L("astra_id_ok"))
+            return utt, f"Astra ID matched. {note}"
+        check["tries"] += 1
+        if check["tries"] >= ASTRA_ID_MAX_TRIES:
+            check["status"] = "failed"
+            self.s["verification"] = "Failed (Astra ID mismatch)"
+            return self.end(STATUS_NEEDS_HUMAN, self.L("verify_failed"),
+                            "Astra ID wrong twice"), "Astra ID mismatch (final)"
+        return self.L("astra_id_wrong"), "Astra ID mismatch"
 
     def on_pan(self, text: str) -> tuple[dict, str]:
         result, heard = nlu.check_pan_last4(text, self.c["pan_last4"])
@@ -484,7 +546,7 @@ class Call:
             return nlu.check_dob(text, self.c["date_of_birth"])[0] != "unclear"
         if step == "pan":
             return nlu.check_pan_last4(text, self.c["pan_last4"])[0] != "unclear"
-        if step == "otp":
+        if step in CODE_STEPS:
             return len(nlu.digit_string(text)) == 4
         return step.startswith("capture_")
 
@@ -530,7 +592,7 @@ class Call:
         if not frame or frame["step"] != self.s["step"]:
             return False
         step = frame["step"]
-        if step in ("dob", "pan", "otp"):
+        if step in ("dob", "pan") + CODE_STEPS:
             # a date / 4 digits can only be the answer, whatever Astra asked last (even a callback offer)
             return side in (None, "question") and self._is_answer(text, None)
         if step in YES_NO_STEPS:
@@ -565,7 +627,7 @@ class Call:
     # ------------------------------------------------------------ conversation model (optional)
     def _ask_model(self, text: str, mode: str) -> dict | None:
         """Let the conversation model handle an off-script turn. Never during the SMS code step."""
-        if not self.model or self.s["step"] == "otp":
+        if not self.model or self.s["step"] in CODE_STEPS:
             return None
         ls = self.s.get("last_say") or {}
         pending = " ".join(c.get("en", "") for c in (ls.get("clauses") or [])[ls.get("q_from", 0):])
@@ -791,7 +853,7 @@ class Call:
 
         dictating = s["step"].startswith("capture_") or s["step"] == "confirm_correction"
         side = nlu.side_intent(text)
-        if not dictating and s["step"] != "otp":
+        if not dictating and s["step"] not in CODE_STEPS:
             self._note_mood(brain.mood(text))
             t = brain.topic(text)
             if t and side in (None, "question", "purpose"):   # the specific answer beats "why are you calling"
@@ -813,10 +875,10 @@ class Call:
         # honour that (and "speak slowly") as long as no digits were spoken, so a code is never misread.
         # at the code step only a plain "call me later" / "slower please" is acted on here; a question about a future
         # call ("will you call me tomorrow too?") is a side conversation, answered below, and the code step resumes
-        code_step_request = s["step"] == "otp" and side != "future_call" and not nlu.digit_string(text) and (
+        code_step_request = s["step"] in CODE_STEPS and side != "future_call" and not nlu.digit_string(text) and (
             nlu.wants_callback(text) or nlu.wants_slower(text))
-        if (not dictating and s["step"] != "otp") or code_step_request:
-            if side == "future_call" and not self._is_answer(text, side) and s["step"] != "otp":
+        if (not dictating and s["step"] not in CODE_STEPS) or code_step_request:
+            if side == "future_call" and not self._is_answer(text, side) and s["step"] not in CODE_STEPS:
                 return self._digress(side, cut)
             if nlu.wants_callback(text):
                 s["callback"] = True
@@ -869,7 +931,7 @@ class Call:
             return out(utt, note)
 
         # Off-script and not an answer: a person would respond to what was said, not repeat the script.
-        if (not dictating and s["step"] != "otp" and not self._is_answer(text, None)
+        if (not dictating and s["step"] not in CODE_STEPS and not self._is_answer(text, None)
                 and not nlu.is_backchannel(text) and len(nlu.tokens(text)) >= 2):
             data = self._ask_model(text, "kyc")
             if data:
@@ -893,6 +955,8 @@ class Call:
             utt, note = self.on_pan(text)
         elif step == "otp":
             utt, note = self.on_otp(text)
+        elif step == "astra_id":
+            utt, note = self.on_astra_id(text)
         elif step in ("confirm_name", "confirm_address"):
             utt, note = self.on_confirm_field(step.split("_")[1], text)
         elif step in ("capture_name", "capture_address"):
@@ -909,7 +973,10 @@ def start(customer: dict, business) -> tuple[dict, dict]:
     call = Call(state, customer, business)
     # Language picked automatically (by location): tell the customer they can switch.
     offer = [call.L("lang_offer")] if customer.get("lang_auto") else []
-    utt = join(call.L("greeting"), *offer, call.L("safety_notice"), call.L("privacy_notice"), call.L("consent_ask"))
+    # Say up front that a branch-issued Astra ID may be asked for, so it is never a surprise (and never an OTP).
+    astra = [call.L("astra_id_notice")] if call._has_astra_id() else []
+    utt = join(call.L("greeting"), *offer, call.L("safety_notice"), *astra, call.L("privacy_notice"),
+               call.L("consent_ask"))
     if customer.get("lang_source"):
         state["lang_source"] = customer["lang_source"]
     call.remember(utt)

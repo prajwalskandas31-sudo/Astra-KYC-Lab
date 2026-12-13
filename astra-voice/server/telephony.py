@@ -327,7 +327,12 @@ def twilio_stream_twiml(call_id: str) -> str:
             f'<Stream url="{escape(ws)}/api/telephony/twilio/stream">'
             f'<Parameter name="call_id" value="{escape(call_id)}"/>'
             f'<Parameter name="t" value="{escape(call_token(call_id))}"/>'
-            '</Stream></Connect></Response>')
+            '</Stream></Connect>'
+            # When the stream closes Twilio goes on to the next verb. Without one it hangs up, so a stream that never
+            # connected (or a voice that failed) left the caller in silence and then cut the call. This brings them
+            # back to Astra, which carries on with Twilio's own voice, or says goodbye if the call has ended.
+            f'<Redirect method="POST">{escape(webhook_url("answer", call_id, "twilio") + "&fallback=1")}</Redirect>'
+            '</Response>')
 
 
 def _exotel_error(r) -> str:

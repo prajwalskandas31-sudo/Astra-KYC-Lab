@@ -305,3 +305,84 @@ def test_form_help_calls_can_be_queued(twilio_live):
     c, *_ = twilio_live
     r = c.post("/api/calls/queue", json={"customer_ids": [_kannada_customer(c)["id"]], "flow": "form"})
     assert r.status_code == 200, r.text
+
+
+# ------------------------------------------------------------------ "picks up, Astra says nothing, cut after ~5 s"
+def test_the_calls_organisation_reaches_the_voice_so_its_own_sarvam_key_is_used():
+    """begin runs in a worker thread and sets the call's organisation there. That used to stay in the thread: the
+    voice then looked for a platform Sarvam key, found none (the key was saved on the organisation), said nothing,
+    and the call was cut after the second silent try."""
+    from server import settings
+    fake = Fake(first="Hello.")
+    seen = []
+
+    def begin(info):
+        settings.set_org("org-with-its-own-sarvam-key")
+        return ("call-1", fake.first)
+
+    async def tts(text, lang, rate, pace):
+        seen.append(settings.current_org())
+        return quiet(100, rate)
+
+    async def go():
+        ws = FakeWS()
+        hooks = fake.hooks()
+        hooks.begin, hooks.tts = begin, tts
+        s = xs.Session(ws, hooks, {}, dialect="twilio")
+        task = asyncio.create_task(s.run())
+        ws.push(twilio_start("call-1", "t"))
+        await greeted(ws)
+        ws.push({"event": "stop", "streamSid": "MZ1", "stop": {}})
+        await asyncio.wait_for(task, 5)
+
+    asyncio.run(go())
+    assert seen and set(seen) == {"org-with-its-own-sarvam-key"}
+
+
+def test_when_the_voice_fails_a_twilio_stream_hands_over_at_once_instead_of_sitting_silent():
+    fake = Fake(first="Hello.")
+    fake.tts_error = RuntimeError("Sarvam 401")
+
+    async def go():
+        ws = FakeWS()
+        s = xs.Session(ws, fake.hooks(), {}, dialect="twilio")
+        task = asyncio.create_task(s.run())
+        t0 = time.monotonic()
+        ws.push(twilio_start("call-1", "t"))
+        await asyncio.wait_for(task, 5)
+        return time.monotonic() - t0
+
+    took = asyncio.run(go())
+    assert took < 2                                     # no silent wait for a second failure
+    assert fake.ends == [xs.VOICE_FAILED]
+
+
+def test_the_stream_twiml_redirects_back_to_astra_when_the_stream_closes(twilio_live):
+    c, *_ = twilio_live
+    cid = c.post("/api/calls", json={"customer_id": _kannada_customer(c)["id"], "channel": "phone"}).json()["call_id"]
+    root = ET.fromstring(_answer(c, cid).content)
+    red = root.find("./Redirect")
+    assert red is not None and list(root).index(red) == len(root) - 1          # after <Connect>
+    assert "/api/telephony/twilio/answer?" in red.text and "fallback=1" in red.text
+    assert f"t={telephony.call_token(cid)}" in red.text
+
+
+def test_a_failed_stream_carries_on_with_twilios_voice_from_the_same_question(twilio_live):
+    c, *_ = twilio_live
+    cid = c.post("/api/calls", json={"customer_id": _kannada_customer(c)["id"], "channel": "phone"}).json()["call_id"]
+    main._exotel_end(cid, xs.VOICE_FAILED)              # the voice failed: the call must not be closed
+    assert c.get(f"/api/calls/{cid}").json()["status"] == "In progress"
+    r = c.post(f"/api/telephony/twilio/answer?call_id={cid}&t={telephony.call_token(cid)}&fallback=1", data={})
+    root = ET.fromstring(r.content)
+    assert root.find("./Gather") is not None and root.find("./Connect") is None   # never back into a failing stream
+    rec = c.get(f"/api/calls/{cid}").json()
+    assert rec["status"] == "In progress"
+
+
+def test_after_a_normal_goodbye_the_redirect_just_hangs_up(twilio_live):
+    c, *_ = twilio_live
+    cid = c.post("/api/calls", json={"customer_id": _kannada_customer(c)["id"], "channel": "phone"}).json()["call_id"]
+    assert c.post(f"/api/calls/{cid}/hangup").status_code == 200
+    r = c.post(f"/api/telephony/twilio/answer?call_id={cid}&t={telephony.call_token(cid)}&fallback=1", data={})
+    root = ET.fromstring(r.content)
+    assert root.find("./Hangup") is not None and root.find("./Gather") is None
