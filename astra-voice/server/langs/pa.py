@@ -28,12 +28,14 @@ LINES = {
                        "Tusin kise vi vele 'band karo' keh ke rok sakde ho. Tusin 'hauli bolo' ja 'baad vich call karo' vi keh sakde ho."),
     "consent_ask": ("ਕੀ ਤੁਸੀਂ ਇਸ ਰਿਕਾਰਡ ਹੋ ਰਹੀ ਕਾਲ ਨੂੰ ਜਾਰੀ ਰੱਖਣ ਲਈ ਸਹਿਮਤ ਹੋ? ਕਿਰਪਾ ਕਰਕੇ ਹਾਂ ਜਾਂ ਨਹੀਂ ਕਹੋ।",
                     "Ki tusin is record ho rahi call nu jaari rakhan layi sehmat ho? Kirpa karke haan ja nahin kaho."),
-    "helper_ask": ("ਕੀ ਇਸ ਕਾਲ 'ਤੇ ਪਰਿਵਾਰ ਦਾ ਕੋਈ ਜੀਅ ਤੁਹਾਡੀ ਮਦਦ ਕਰ ਰਿਹਾ ਹੈ? ਕਿਰਪਾ ਕਰਕੇ ਹਾਂ ਜਾਂ ਨਹੀਂ ਕਹੋ।",
-                   "Ki is call te parivaar da koi jee tuhadi madad kar riha hai? Kirpa karke haan ja nahin kaho."),
+    "helper_ask": ("ਜੇ ਕੋਈ ਤੁਹਾਡੀ ਮਦਦ ਕਰ ਰਿਹਾ ਹੈ, ਤਾਂ ਅਸੀਂ ਇਹ ਤੁਹਾਡੇ ਰਿਕਾਰਡ ਵਿੱਚ ਲਿਖਦੇ ਹਾਂ। ਕੀ ਇਸ ਕਾਲ 'ਤੇ ਪਰਿਵਾਰ ਦਾ ਕੋਈ ਜੀਅ ਤੁਹਾਡੀ ਮਦਦ ਕਰ ਰਿਹਾ ਹੈ?",
+                   "Je koi tuhaadi madad kar riha hai, taan asin eh tuhaade record vich likhde haan. Ki is call te parivaar da koi jee tuhadi madad kar riha hai?"),
     "helper_noted": ("ਧੰਨਵਾਦ। ਮਦਦ ਕਰਨ ਵਾਲੇ ਕਾਲ 'ਤੇ ਰਹਿ ਸਕਦੇ ਹਨ, ਪਰ ਜਵਾਬ {name} ਜੀ ਨੂੰ ਆਪ ਦੇਣੇ ਪੈਣਗੇ। "
                      "ਅਸੀਂ {name} ਜੀ ਦੇ ਰਜਿਸਟਰਡ ਫ਼ੋਨ 'ਤੇ ਇੱਕ ਕੋਡ ਵੀ ਭੇਜਾਂਗੇ।",
                      "Dhanvaad. Madad karan vaale call te reh sakde han, par javaab {name} ji nu aap dene painge. "
                      "Asin {name} ji de registered phone te ikk code vi bhejange."),
+    "progress_start": ("ਹੁਣ ਕੁਝ ਛੋਟੀਆਂ ਜਾਂਚਾਂ, ਲਗਭਗ ਦੋ ਮਿੰਟ ਲੱਗਣਗੇ।", "Hun kujh chhotiyan jaanchan, lagbhag do mint lagange."),
+    "last_one": ("ਆਖ਼ਰੀ ਸਵਾਲ।", "Aakhri sawaal."),
     "yesno_only": ("ਕਿਰਪਾ ਕਰਕੇ ਸਿਰਫ਼ ਹਾਂ ਜਾਂ ਨਹੀਂ ਕਹੋ।", "Kirpa karke sirf haan ja nahin kaho."),
     "refused": ("ਕੋਈ ਗੱਲ ਨਹੀਂ, ਅਸੀਂ ਅੱਗੇ ਨਹੀਂ ਵਧਾਂਗੇ। ਤੁਹਾਡੇ ਸਮੇਂ ਲਈ ਧੰਨਵਾਦ। ਸਤ ਸ੍ਰੀ ਅਕਾਲ।",
                 "Koi gall nahin, asin agge nahin vadhange. Tuhade samen layi dhanvaad. Sat Sri Akal."),

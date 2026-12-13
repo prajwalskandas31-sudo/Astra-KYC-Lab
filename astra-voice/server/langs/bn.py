@@ -27,12 +27,14 @@ LINES = {
                        "Apni jekono somoy 'bondho korun' bole thamate paren. Apni 'aaste bolun' ba 'pore phone korun' o bolte paren."),
     "consent_ask": ("আপনি কি এই রেকর্ড হওয়া কলটি চালিয়ে যেতে সম্মত? দয়া করে হ্যাঁ বা না বলুন।",
                     "Apni ki ei record howa call-ti chaliye jete shommoto? Doya kore hyan ba na bolun."),
-    "helper_ask": ("এই কলে পরিবারের কেউ কি আপনাকে সাহায্য করছেন? দয়া করে হ্যাঁ বা না বলুন।",
-                   "Ei call-e poribarer keu ki apnake shahajyo korchhen? Doya kore hyan ba na bolun."),
+    "helper_ask": ("কেউ আপনাকে সাহায্য করলে, আমরা তা আপনার রেকর্ডে লিখে রাখি। এই কলে পরিবারের কেউ কি আপনাকে সাহায্য করছেন?",
+                   "Keu apnake shahajjo korle, amra ta apnar record-e likhe rakhi. Ei call-e poribarer keu ki apnake shahajyo korchhen?"),
     "helper_noted": ("ধন্যবাদ। যিনি সাহায্য করছেন তিনি কলে থাকতে পারেন, কিন্তু উত্তর {name}-কেই দিতে হবে। "
                      "আমরা {name}-এর রেজিস্টার্ড ফোনে একটি কোডও পাঠাব।",
                      "Dhonnobad. Jini shahajyo korchhen tini call-e thakte paren, kintu uttor {name}-kei dite hobe. "
                      "Amra {name}-er registered phone-e ekti code-o pathabo."),
+    "progress_start": ("এখন কয়েকটি ছোট যাচাই, প্রায় দুই মিনিট লাগবে।", "Ekhon koyekti chhoto jachai, prai dui minit lagbe."),
+    "last_one": ("শেষ প্রশ্ন।", "Shesh proshno."),
     "yesno_only": ("দয়া করে শুধু হ্যাঁ বা না বলুন।", "Doya kore shudhu hyan ba na bolun."),
     "refused": ("কোনো সমস্যা নেই, আমরা আর এগোব না। আপনার সময়ের জন্য ধন্যবাদ। নমস্কার।",
                 "Kono shomossha nei, amra ar egobo na. Apnar shomoyer jonno dhonnobad. Nomoshkar."),

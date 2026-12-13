@@ -29,12 +29,14 @@ LINES = {
                        "Aapana jekounasi samayare 'bandha karantu' kahi bandha karipaaribe. 'Dheere kuhantu' kimba 'pare call karantu' bi kahipaaribe."),
     "consent_ask": ("ଆପଣ ଏହି ରେକର୍ଡ ହେଉଥିବା କଲ୍ ଜାରି ରଖିବାକୁ ରାଜି କି? ଦୟାକରି ହଁ କିମ୍ବା ନା କୁହନ୍ତୁ।",
                     "Aapana ehi record heuthiba call jaari rakhibaaku raaji ki? Dayaakari han kimba naa kuhantu."),
-    "helper_ask": ("ଏହି କଲ୍‌ରେ ପରିବାରର କେହି ଆପଣଙ୍କୁ ସାହାଯ୍ୟ କରୁଛନ୍ତି କି? ଦୟାକରି ହଁ କିମ୍ବା ନା କୁହନ୍ତୁ।",
-                   "Ehi callre paribaarara kehi aapanaku saahaajya karuchhanti ki? Dayaakari han kimba naa kuhantu."),
+    "helper_ask": ("କେହି ଆପଣଙ୍କୁ ସାହାଯ୍ୟ କରୁଥିଲେ, ଆମେ ତାହା ଆପଣଙ୍କ ରେକର୍ଡରେ ଲେଖୁ। ଏହି କଲ୍‌ରେ ପରିବାରର କେହି ଆପଣଙ୍କୁ ସାହାଯ୍ୟ କରୁଛନ୍ତି କି?",
+                   "Kehi aapanankku saahaajya karuthile, aame taahaa aapananka recordre lekhu. Ehi callre paribaarara kehi aapanaku saahaajya karuchhanti ki?"),
     "helper_noted": ("ଧନ୍ୟବାଦ। ସାହାଯ୍ୟକାରୀ କଲ୍‌ରେ ରହିପାରିବେ, କିନ୍ତୁ ଉତ୍ତର {name} ନିଜେ ଦେବେ। "
                      "ଆମେ {name}ଙ୍କ ପଞ୍ଜୀକୃତ ଫୋନ୍‌କୁ ଏକ କୋଡ୍ ମଧ୍ୟ ପଠାଇବୁ।",
                      "Dhanyabaad. Saahaajyakaari callre rahipaaribe, kintu uttara {name} nije debe. "
                      "Aame {name}nka panjeekruta phoneku eka code madhya pathaaibu."),
+    "progress_start": ("ଏବେ କିଛି ଛୋଟ ଯାଞ୍ଚ, ପ୍ରାୟ ଦୁଇ ମିନିଟ୍ ଲାଗିବ।", "Ebe kichhi chhota jaancha, praaya dui minit laagiba."),
+    "last_one": ("ଶେଷ ପ୍ରଶ୍ନ।", "Shesha prashna."),
     "yesno_only": ("ଦୟାକରି କେବଳ ହଁ କିମ୍ବା ନା କୁହନ୍ତୁ।", "Dayaakari kebala han kimba naa kuhantu."),
     "refused": ("କିଛି ଅସୁବିଧା ନାହିଁ, ଆମେ ଆଗକୁ ବଢ଼ିବୁ ନାହିଁ। ଆପଣଙ୍କ ସମୟ ପାଇଁ ଧନ୍ୟବାଦ। ନମସ୍କାର।",
                 "Kichhi asubidha naahin, aame aagaku badhibu naahin. Aapanank samaya paain dhanyabaad. Namaskaar."),

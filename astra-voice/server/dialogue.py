@@ -216,6 +216,9 @@ class Call:
             simpler = {"consent": "consent_ask", "dob": "dob_rephrase", "pan": "pan_rephrase", "otp": "otp_rephrase"}
             if step in simpler:
                 return join(self.L("unclear"), self.L(simpler[step]))
+            if step in YES_NO_STEPS:
+                # "Please say yes or no" is said once, with consent; after that only on retries like this one
+                return join(self.L("unclear"), self.ask(), self.L("yesno_only"))
             return join(self.L("unclear"), self.ask())
         # second failure: offer closed options
         if step in YES_NO_STEPS:
@@ -231,11 +234,12 @@ class Call:
         yn = nlu.yes_no(text)
         if yn == "yes":
             self.s["consent_at"] = _now()
+            # tell the customer the shape of the call before the first check
             if self.cfg["helper_check"]:
                 self.goto("helper_check")
-                return join(self.L("thanks"), self.L("helper_ask")), "Consent given"
+                return join(self.L("thanks"), self.L("progress_start"), self.L("helper_ask")), "Consent given"
             self.goto("dob")
-            return join(self.L("thanks"), self.L("dob_ask")), "Consent given"
+            return join(self.L("thanks"), self.L("progress_start"), self.L("dob_ask")), "Consent given"
         if yn == "no":
             return self.end(STATUS_REFUSED, self.L("refused"), "Customer declined consent"), "Consent refused"
         return self.unclear(), "Unclear"
@@ -389,7 +393,7 @@ class Call:
         if field == "name":
             self.goto("confirm_address")
             self.s["fields"]["address"] = "pending"
-            return self.ask()
+            return join(self.L("last_one"), self.ask())
         key = "closing_corrections" if self.s["corrections"] else "closing_ok"
         return self.end(STATUS_COMPLETED, self.L(key), "All steps completed")
 

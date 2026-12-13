@@ -27,12 +27,14 @@ LINES = {
                        "Tame kyarey pan 'bandh karo' kahine roki shako chho. Tame 'dhime bolo' athva 'pachhi call karo' pan kahi shako chho."),
     "consent_ask": ("શું તમે આ રેકોર્ડ થતો કૉલ ચાલુ રાખવા સંમત છો? કૃપા કરીને હા કે ના કહો.",
                     "Shu tame aa record thato call chalu raakhva sammat chho? Krupa karine haa ke na kaho."),
-    "helper_ask": ("શું આ કૉલ પર પરિવારનું કોઈ તમને મદદ કરી રહ્યું છે? કૃપા કરીને હા કે ના કહો.",
-                   "Shu aa call par parivaarnu koi tamne madad kari rahyu chhe? Krupa karine haa ke na kaho."),
+    "helper_ask": ("જો કોઈ તમને મદદ કરી રહ્યું હોય, તો અમે તે તમારા રેકોર્ડમાં નોંધીએ છીએ. શું આ કૉલ પર પરિવારનું કોઈ તમને મદદ કરી રહ્યું છે?",
+                   "Jo koi tamne madad kari rahyu hoy, to ame te tamara recordma nondhiye chhiye. Shu aa call par parivaarnu koi tamne madad kari rahyu chhe?"),
     "helper_noted": ("આભાર. મદદ કરનાર વ્યક્તિ કૉલ પર રહી શકે છે, પણ જવાબ {name} એ જ આપવા પડશે. "
                      "અમે {name} ના નોંધાયેલા ફોન પર એક કોડ પણ મોકલીશું.",
                      "Aabhaar. Madad karnaar vyakti call par rahi shake chhe, pan javaab {name} e j aapva padshe. "
                      "Ame {name} na nondhayela phone par ek code pan moklishu."),
+    "progress_start": ("હવે થોડી નાની ચકાસણી, લગભગ બે મિનિટ લાગશે.", "Have thodi naani chakaasani, lagbhag be minit laagshe."),
+    "last_one": ("છેલ્લો પ્રશ્ન.", "Chhello prashna."),
     "yesno_only": ("કૃપા કરીને ફક્ત હા કે ના કહો.", "Krupa karine fakt haa ke na kaho."),
     "refused": ("કોઈ વાંધો નહીં, અમે આગળ નહીં વધીએ. તમારા સમય બદલ આભાર. આવજો.",
                 "Koi vaandho nahi, ame aagal nahi vadhiye. Tamara samay badal aabhaar. Aavjo."),
