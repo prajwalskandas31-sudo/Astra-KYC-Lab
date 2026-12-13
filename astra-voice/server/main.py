@@ -32,10 +32,10 @@ from sqlalchemy import case, func, or_
 from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm import Session
 
-from . import (anchors, audit, dialogue, exotel_stream, form_agent, forms, guardrails, hours, jobs, llm, locality, metrics, nlu, providers, recordings, review, security, settings,
+from . import (anchors, audit, dialogue, exotel_stream, form_agent, forms, guardrails, hours, issues, jobs, llm, locality, metrics, nlu, providers, recordings, review, security, settings,
                sms, sso, telephony, workflows)
 from .db import _id as _new_id
-from .db import (GUEST_ID, Call, Callback, Customer, Form as FormDoc, Invite, Notification, NotificationRead, NumberRequest,
+from .db import (GUEST_ID, Call, CallIssue, Callback, Customer, Form as FormDoc, Invite, Notification, NotificationRead, NumberRequest,
                  Organization, OrgSecret, SessionLocal, SiteSetting, guest,
                  SmsLog, StaffEvent, StaffIdentity, TestCall, Turn, User, RevokedSession, Workflow, WorkflowCard, init_db,
                  log_event, reset)
@@ -1107,6 +1107,28 @@ def _auto_language(c: Customer) -> dict:
     return {"language": lang, "name": LANG_NAMES[lang], "why": why}
 
 
+# Where each application stands, for staff who only watch results: Astra dials, retries and books callbacks itself.
+STAGES = {"queued": "Queued", "in_progress": "In progress", "callback_booked": "Callback booked",
+          "completed": "Completed", "handed_off": "Handed off", "stopped": "Stopped", "not_queued": "Not queued yet"}
+_RETRY_SOURCES = ("customer_request", "no_answer", "missed_call")
+
+
+def _stage(status: str, open_call: bool, waiting: str | None) -> str:
+    """`waiting`: the source of a call queued for this customer (None: nothing queued)."""
+    if open_call:
+        return "in_progress"
+    if waiting:
+        return "callback_booked" if waiting in _RETRY_SOURCES or status in (
+            dialogue.STATUS_CALLBACK, dialogue.STATUS_NO_ANSWER, dialogue.STATUS_DIAL_FAILED) else "queued"
+    return {dialogue.STATUS_COMPLETED: "completed", dialogue.STATUS_NEEDS_HUMAN: "handed_off",
+            dialogue.STATUS_REFUSED: "stopped"}.get(status, "not_queued")
+
+
+def _customer_stage(c: Customer) -> str:
+    waiting = next((cb.source for cb in c.callbacks if cb.status in ("scheduled", "dialing")), None)
+    return _stage(c.status, any(x.ended_at is None for x in c.calls), waiting)
+
+
 def _customer_out(c: Customer) -> dict:
     kyc = [x for x in c.calls if (x.flow or "kyc") != "form"]
     last = kyc[0] if kyc else None
@@ -1120,7 +1142,7 @@ def _customer_out(c: Customer) -> dict:
         "pan_last4": c.pan_last4 if sensitive else "hidden",
         # the branch-issued Astra ID is never shown back, not even in demo mode: only whether one is on record
         "astra_id_set": bool(c.astra_id),
-        "address": c.address, "purpose": c.purpose, "status": c.status,
+        "address": c.address, "purpose": c.purpose, "status": c.status, "stage": _customer_stage(c),
         "last_call": {"id": last.id, "status": last.status, "started_at": _iso(last.started_at),
                       "corrections": corrections, "workflow": (last.state.get("wf") or {}).get("name")} if last else None,
         "callback_due": _iso(pending_cb.due_at) if pending_cb else None,
@@ -1239,6 +1261,7 @@ def erase_customer(customer_id: str, staff: Staff = Depends(require("erase")), d
     call_ids = [c.id for c in cust.calls]
     if call_ids:
         db.query(SmsLog).filter(SmsLog.call_id.in_(call_ids)).delete(synchronize_session=False)
+        db.query(CallIssue).filter(CallIssue.call_id.in_(call_ids)).delete(synchronize_session=False)
     for cid in call_ids:
         recordings.delete(cid)   # the audio goes with the transcript
     # the audit log keeps that the edits happened, but not the erased person's old and new values
@@ -1796,6 +1819,7 @@ def _process_turn(db: Session, call: Call, text: str, confidence: float | None, 
     if state.get("ended"):
         raise HTTPException(409, "Call has already ended")
     lang_before, step_before = state["lang"], state["step"]
+    before = issues.snapshot(state)
     raw = (text or "").strip()
     if call.flow == "form":
         heard, private = form_agent.safe_transcript(raw, state) if raw and not silence else ("(silence)", False)
@@ -1808,6 +1832,7 @@ def _process_turn(db: Session, call: Call, text: str, confidence: float | None, 
             call.flow = "kyc"
         _add_turn(call, "agent", utt["text"], utt["en"], state["lang"], state["step"], kind=call.flow)
         call.state = state
+        _log_issues(db, call, before, state, "" if private else raw, confidence, silence, step_before, lang_before)
         _finish(db, call)
         return utt, note
     is_wf = (call.flow or "").startswith(workflows.FLOW_PREFIX)
@@ -1822,6 +1847,9 @@ def _process_turn(db: Session, call: Call, text: str, confidence: float | None, 
         heard = "(silence)"
     elif step_before == "otp":
         heard = "[call code spoken: 4 digits, not stored]" if len(nlu.digit_string(raw)) == 4 else "[call code attempt, not stored]"
+    elif step_before == "ask_detail":
+        # an account number or similar was spoken: the transcript keeps only its last 4 digits
+        heard = issues.mask(raw, keep=4, limit=None)
     elif step_before == "astra_id":
         # the branch-issued Astra ID is a secret: never in the transcript, the record or an export
         heard = ("[Astra ID spoken: 4 digits, not stored]" if len(nlu.digit_string(raw)) == 4
@@ -1833,6 +1861,7 @@ def _process_turn(db: Session, call: Call, text: str, confidence: float | None, 
             note = f"{note} (redacted {', '.join(sorted(set(red)))})"
     # Side-conversation turns are tagged so reviewers can tell them from the KYC flow.
     _add_turn(call, "customer", heard, note, lang_before, step_before, confidence, kind=state.get("turn_kind", "kyc"))
+    _log_issues(db, call, before, state, raw, confidence, silence, step_before, lang_before)
     if is_wf:
         state, utt = _handover(db, call, state, utt, _engine_customer(call))
     if not state.get("ended") and sum(t.speaker == "customer" for t in call.turns) >= MAX_CALL_TURNS:
@@ -1842,7 +1871,10 @@ def _process_turn(db: Session, call: Call, text: str, confidence: float | None, 
                      ended_reason=f"Call reached {MAX_CALL_TURNS} customer turns without finishing")
         note = f"{note}; turn limit reached, handed to staff"
     agent_kind = "digression" if (state.get("digression") or {}).get("active") else ("form" if call.flow == "form" else "kyc")
-    _add_turn(call, "agent", utt["text"], utt["en"], state["lang"], state["step"], kind=agent_kind)
+    said_text, said_en = utt["text"], utt["en"]
+    if state.get("step") == "ask_detail" or step_before == "ask_detail":   # a read-back: the number is spoken in full,
+        said_text, said_en = (issues.mask(x, keep=4, limit=None) for x in (said_text, said_en))   # stored masked
+    _add_turn(call, "agent", said_text, said_en, state["lang"], state["step"], kind=agent_kind)
     call.state = state
     _run_effects(db, call)
     _finish(db, call)
@@ -1874,8 +1906,42 @@ def call_turn(call_id: str, body: TurnIn, staff: Staff = Depends(require("calls"
         return _reply(call, utt, note)
 
 
+def _log_issues(db: Session, call: Call, before: dict, state: dict, raw: str, confidence: float | None,
+                silence: bool, step: str, lang: str) -> None:
+    """Issue archive (issues.py): what went wrong in this turn, if anything. Never stops a call."""
+    try:
+        secret = step in dialogue.CODE_STEPS
+        found = issues.detect(before, state, raw, confidence, silence, dialogue.LOW_CONFIDENCE, secret)
+        if not found:
+            return
+        snippet = "[code step: not stored]" if secret else ("(silence)" if silence or not raw else issues.mask(raw))
+        for kind, detail in found:
+            _add_issue(db, call, kind, detail, step, lang, snippet)
+    except Exception as e:
+        log.warning("Call %s: could not log an issue (%s)", call.id, e)
+
+
+def _add_issue(db: Session, call: Call, kind: str, detail: str, step: str | None, lang: str | None,
+               snippet: str = "") -> None:
+    db.add(CallIssue(call_id=call.id, org_id=_cust_org(call.customer), flow=call.flow or "kyc", lang=lang,
+                     step=step, kind=kind, detail=(detail or "")[:200], snippet=snippet or None))
+
+
+def _stream_issue(call_id: str, kind: str, detail: str) -> None:
+    """From the live audio engine: e.g. the caller spoke but speech-to-text gave no words."""
+    with SessionLocal() as db:
+        call = db.get(Call, call_id)
+        if call is not None:
+            st = call.state
+            _add_issue(db, call, kind, detail, st.get("step"), st.get("lang"), "(not recognised)")
+            db.commit()
+
+
 def _hangup(db: Session, call: Call, reason: str = "Call ended before completion; retry later") -> None:
     state = call.state
+    if not state.get("ended") and any(t.speaker == "customer" for t in call.turns) and not (
+            call.flow == "form" and state.get("explained")):
+        _add_issue(db, call, "hangup_mid_flow", reason[:200], state.get("step"), state.get("lang"))
     if not state.get("ended"):
         if call.flow == "form" and state.get("explained"):   # they got help and hung up: normal
             state.update(ended=True, status=dialogue.STATUS_COMPLETED, step="ended", ended_reason="Customer hung up after getting form help")
@@ -2024,6 +2090,33 @@ def download_call(call_id: str, format: str = "json", staff: Staff = Depends(req
 
 
 # ------------------------------------------------------------------ staff: review queue + metrics
+@app.get("/api/issues")
+def issue_archive(days: int = 30, staff: Staff = Depends(require("review")), db: Session = Depends(get_db)):
+    """The issue archive, grouped by flow step and language (most issues first), so staff can see which steps need
+    better wording; plus the latest entries. Read-only: flows are only ever changed by people."""
+    days = max(1, min(int(days), 365))
+    since = datetime.now(timezone.utc) - timedelta(days=days)
+    rows = _scope(db.query(CallIssue).filter(CallIssue.at >= since), staff, CallIssue.org_id) \
+        .order_by(CallIssue.at.desc()).limit(5000).all()
+    groups: dict[tuple, dict] = {}
+    for r in rows:
+        g = groups.setdefault((r.flow or "kyc", r.step or "?", r.lang or "?"),
+                              {"flow": r.flow or "kyc", "step": r.step or "?", "lang": r.lang or "?",
+                               "count": 0, "calls": set(), "kinds": {}})
+        g["count"] += 1
+        g["calls"].add(r.call_id)
+        g["kinds"][r.kind] = g["kinds"].get(r.kind, 0) + 1
+    out = sorted(groups.values(), key=lambda g: (-g["count"], g["step"], g["lang"]))
+    for g in out:
+        g["calls"] = len(g["calls"])
+    totals: dict[str, int] = {}
+    for r in rows:
+        totals[r.kind] = totals.get(r.kind, 0) + 1
+    return {"days": days, "total": len(rows), "kinds": issues.KINDS, "totals": totals, "groups": out[:200],
+            "recent": [{"at": _iso(r.at), "call_id": r.call_id, "flow": r.flow, "step": r.step, "lang": r.lang,
+                        "kind": r.kind, "detail": r.detail, "snippet": r.snippet} for r in rows[:100]]}
+
+
 @app.get("/api/reviews")
 def review_queue(staff: Staff = Depends(require("review")), db: Session = Depends(get_db)):
     out = []
@@ -2552,7 +2645,7 @@ async def exotel_stream_ws(ws: WebSocket):
         return
     await ws.accept()
     hooks = exotel_stream.Hooks(begin=_exotel_begin, turn=_exotel_turn, end=_exotel_end,
-                                stt=_exotel_stt, tts=_exotel_tts)
+                                stt=_exotel_stt, tts=_exotel_tts, issue=_stream_issue)
     await exotel_stream.Session(ws, hooks, q).run()
 
 
@@ -2563,7 +2656,7 @@ async def twilio_stream_ws(ws: WebSocket):
     <Parameter>s, are checked on the start message (_exotel_begin); a socket that never names its call is closed."""
     await ws.accept()
     hooks = exotel_stream.Hooks(begin=_exotel_begin, turn=_exotel_turn, end=_exotel_end,
-                                stt=_exotel_stt, tts=_exotel_tts)
+                                stt=_exotel_stt, tts=_exotel_tts, issue=_stream_issue)
     await exotel_stream.Session(ws, hooks, {}, dialect="twilio").run()
 
 
@@ -2725,7 +2818,7 @@ def workflow_blocks(staff: Staff = Depends(require("workflows")), db: Session = 
         sectors.setdefault(c["sector"], c["sector"])   # a company's own sector label
     return {"blocks": workflows.BLOCKS, "sectors": sectors,
             "templates": {k: {"name": v["name"], "description": v["description"], "sector": v["sector"]}
-                          for k, v in workflows.TEMPLATES.items()},
+                          for k, v in workflows.all_templates().items()},
             "cards": workflows.preset_cards() + own,
             "languages": [{"code": c, "name": LANG_NAMES[c]} for c in LANGS]}
 
@@ -2814,9 +2907,9 @@ def create_workflow(body: WorkflowIn, staff: Staff = Depends(require("workflows_
             raise HTTPException(400, "Unknown card")
         graph = json.loads(card.payload_json)
     elif body.template:
-        if body.template not in workflows.TEMPLATES:
+        if body.template not in workflows.all_templates():
             raise HTTPException(400, "Unknown template")
-        graph = json.loads(json.dumps(workflows.TEMPLATES[body.template]["graph"]))
+        graph = json.loads(json.dumps(workflows.all_templates()[body.template]["graph"]))
     else:
         graph = {"nodes": [{"id": "t1", "type": "trigger.manual", "x": 60, "y": 120, "config": {}}], "edges": []}
     graph_json = _graph_json(graph)
@@ -3009,6 +3102,13 @@ def dashboard(staff: Staff = Depends(require("records")), db: Session = Depends(
             .group_by(Customer.status).all():
         statuses[st] = n
     recent = _scope_calls(db.query(Call), staff).order_by(Call.started_at.desc()).limit(8).all()
+    # each application's stage, from three small queries instead of loading every customer's calls
+    open_ids = {cid for (cid,) in _scope_calls(db.query(Call.customer_id).filter(Call.ended_at.is_(None)), staff)}
+    waiting = {cid: src for cid, src in _scope(db.query(Callback.customer_id, Callback.source).join(Customer), staff,
+                                               Customer.org_id).filter(Callback.status.in_(["scheduled", "dialing"]))}
+    stages = dict.fromkeys(STAGES, 0)
+    for cid, st in _scope(db.query(Customer.id, Customer.status).filter(Customer.id != GUEST_ID), staff, Customer.org_id):
+        stages[_stage(st, cid in open_ids, waiting.get(cid))] += 1
     pending_reviews = 0
     for c in _scope_calls(db.query(Call).filter(Call.ended_at.isnot(None)), staff).order_by(Call.started_at.desc()).limit(500).all():
         pending_reviews += sum(1 for x in c.state.get("corrections", []) if x.get("status") == "Flagged for staff review")
@@ -3016,6 +3116,7 @@ def dashboard(staff: Staff = Depends(require("records")), db: Session = Depends(
     done = [c for c in week if c.ended_at]
     return {
         "customers": sum(statuses.values()), "customer_status": statuses,
+        "stages": stages, "stage_labels": STAGES,
         "calls_today": per_day[today.isoformat()]["calls"],
         "calls_7d": len(week),
         "completion_7d": round(100 * sum(c.status == dialogue.STATUS_COMPLETED for c in done) / len(done)) if done else None,

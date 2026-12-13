@@ -24,7 +24,7 @@ import httpx
 from sqlalchemy.orm import Session
 
 from . import hours, recordings, settings, telephony
-from .db import Call, Callback, Customer, SessionLocal, SmsLog, log_event
+from .db import Call, CallIssue, Callback, Customer, SessionLocal, SmsLog, log_event
 
 log = logging.getLogger("astra.jobs")
 IST = timezone(timedelta(hours=5, minutes=30))
@@ -160,6 +160,7 @@ def purge(db: Session, days: int = RETENTION_DAYS, now: datetime | None = None, 
         if m.at and m.at.replace(tzinfo=m.at.tzinfo or timezone.utc) < cutoff:
             db.delete(m)
             n_sms += 1
+    db.query(CallIssue).filter(CallIssue.at < cutoff).delete(synchronize_session=False)   # issue archive too
     for cb in db.query(Callback).filter(Callback.status.in_(["done", "failed", "cancelled"])).all():
         if cb.created_at and cb.created_at.replace(tzinfo=cb.created_at.tzinfo or timezone.utc) < cutoff:
             db.delete(cb)

@@ -473,8 +473,9 @@ class FormCall(Call):
                 "history": self.s["history"], "said": text, "mood": self.s["mood"], "now": brain.now_ist(),
             })
         except Exception:   # the call carries on without the model
-            return None
+            data = None
         if not data or not dialogue.model_reply_allowed(self.s, data, form=True):
+            self.s["model_fallbacks"] = self.s.get("model_fallbacks", 0) + 1   # for the issue archive
             return None
         self.s["model_turns"] += 1
         self._model_used = True

@@ -127,7 +127,7 @@ function summary(n) {
     if (f.kind === "message") { const t = textOf(v); const one = t[editLang] || t.en || Object.values(t)[0]; if (one) bits.push(`“${one}”`); }
     else if (f.kind === "days") bits.push(v.map((d) => DAY[d]).join(" "));
     else if (f.key === "save_as") bits.push(`→ saves {answer.${v}}`);
-    else if (f.kind === "number") bits.push(`${v} min`);
+    else if (f.kind === "number") bits.push(`${v}${f.unit ?? " min"}`);
     else bits.push(String(v));
   }
   return bits.join(" · ") || s.help;

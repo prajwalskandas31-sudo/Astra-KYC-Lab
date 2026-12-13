@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Astra Issue Archive</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='8' fill='%234f46e5'/><path d='M10 22V12m6 13V7m6 15V12' stroke='white' stroke-width='3' stroke-linecap='round'/></svg>">
+  <link rel="stylesheet" href="/css/app.css">
+  <link rel="stylesheet" href="/css/immersive.css">
+  <link rel="stylesheet" href="/css/mac.css">
+  <script type="module" src="/js/fx.js"></script>
+</head>
+<body>
+  <header class="top">
+    <a class="logo" href="/"><span class="logo-mark" aria-hidden="true">
+      <svg width="18" height="18" viewBox="0 0 32 32"><path d="M7 19v-6M12.5 24V8M18 21V11M23.5 17.5v-3" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" fill="none"/></svg>
+    </span>Astra Voice</a>
+    <span class="spacer"></span>
+  </header>
+  <main>
+    <h1>Issue archive</h1>
+    <p class="lede">Every moment a call went wrong: speech heard badly or not at all, questions asked again, a customer who
+      didn't understand, hand-offs to a person, calls cut mid-flow, and the conversation model failing. Kept apart from
+      call records and the audit log. Nothing here changes a flow by itself: use it to see which steps need better wording,
+      then change them in Workflows or Forms. What customers said is masked (Aadhaar, account numbers, OTPs, PINs).</p>
+    <div id="msg"></div>
+    <section class="card">
+      <div class="toolbar"><h2 style="margin:0">By flow step and language</h2><span class="spacer"></span>
+        <select class="select-sm" id="days" aria-label="Period">
+          <option value="7">Last 7 days</option><option value="30" selected>Last 30 days</option><option value="90">Last 90 days</option>
+        </select>
+        <button class="btn small" id="refresh">Refresh</button></div>
+      <div id="totals" class="sub" style="margin:6px 0 10px"></div>
+      <div class="table-wrap"><table>
+        <thead><tr><th>Flow</th><th>Step</th><th>Language</th><th class="num">Issues</th><th class="num">Calls</th><th>What went wrong</th></tr></thead>
+        <tbody id="groups"><tr><td colspan="6">Loading…</td></tr></tbody>
+      </table></div>
+    </section>
+    <section class="card" style="margin-top:16px">
+      <h2>Latest</h2>
+      <div class="table-wrap"><table>
+        <thead><tr><th>When</th><th>Step</th><th>Language</th><th>Issue</th><th>Customer said (masked)</th><th>Call</th></tr></thead>
+        <tbody id="recent"><tr><td colspan="6">Loading…</td></tr></tbody>
+      </table></div>
+    </section>
+  </main>
+  <script type="module" src="/js/issues.js"></script>
+</body>
+</html>
