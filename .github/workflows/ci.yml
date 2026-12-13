@@ -8,6 +8,7 @@ on:
 jobs:
   tests:
     runs-on: ubuntu-latest
+    timeout-minutes: 20   # the suite takes ~4 min; a hung test must fail the run, not hold it for GitHub's 6 hours
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-python@v6
