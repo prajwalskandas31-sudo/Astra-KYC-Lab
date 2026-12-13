@@ -163,10 +163,11 @@ def test_the_opening_line_is_made_while_the_phone_rings_and_not_asked_for_again(
         reply = main._exotel_reply(call, {"text": first.text, "parts": call.state.get("opening_parts")})
         pieces = xs.speech_pieces(reply)
         db.rollback()
-    assert pieces and len(warm_on) == len(pieces), "the opening was not made while dialling"
-    for _, fut in list(main._WARM.values()):
+    assert pieces and len(main._WARM) == len(pieces), "the opening was not started while dialling"
+    for _, fut in list(main._WARM.values()):   # made on background threads: wait for them before counting
         fut.result(timeout=5)
     made_early = len(warm_on)
+    assert made_early == len(pieces)
 
     async def answer():   # the caller picks up: the stream asks for the same pieces
         return [await main._exotel_tts(t, lang, 8000, xs.speech_pace(reply)) for t, lang in pieces]
