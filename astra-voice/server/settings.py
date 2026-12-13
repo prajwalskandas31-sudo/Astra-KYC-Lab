@@ -43,6 +43,10 @@ FIELDS: dict[str, tuple[str, str, bool, str, tuple[str, ...]]] = {
     # voice
     "VOICE_PROVIDER": ("Voice (speech) provider", "voice", False, "demo = browser voice; sarvam = Sarvam AI.", ("demo", "sarvam")),
     "SARVAM_API_KEY": ("Sarvam API key", "voice", True, "Indic speech-to-text and text-to-speech.", ()),
+    "STT_BACKUP": ("Backup speech recognition", "voice", False,
+                   "auto: when Sarvam hears no words in what the customer said, Gemini (GEMINI_API_KEY) listens to the "
+                   "same audio. Never at the PAN, SMS-code, Astra-ID or account-number steps. off: Sarvam only.",
+                   ("auto", "off")),
     # phone calls
     "TELEPHONY_PROVIDER": ("Phone call provider", "phone", False, "none = browser calls only.", ("none", "twilio", "plivo", "exotel")),
     "PUBLIC_BASE_URL": ("Public URL of this app", "phone", False,

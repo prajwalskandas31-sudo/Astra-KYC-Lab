@@ -76,3 +76,12 @@ def fresh_login_counts():
     main._LOGIN_FAILS.hits.clear()
     main._ACCOUNT_FAILS.hits.clear()
     yield
+
+
+@pytest.fixture(autouse=True)
+def fresh_model_budgets():
+    """Gemini budgets are shared per API key across the whole server; each test starts with clean counters."""
+    from server import llm
+    llm._SHARED_BUDGETS.clear()
+    yield
+    llm._SHARED_BUDGETS.clear()

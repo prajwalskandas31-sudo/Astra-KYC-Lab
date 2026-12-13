@@ -149,6 +149,9 @@ def form_name(form: dict) -> str:
 
 _POSITION = {"first": 1, "second": 2, "third": 3, "fourth": 4, "last": -1, "1st": 1, "2nd": 2, "3rd": 3, "4th": 4,
              **{k: v for k, v in _ORDINALS.items()}, "दूसरे": 2, "दूसरी": 2, "तीसरी": 3, "आखिरी": -1, "आख़िरी": -1,
+             "ಮೊದಲ": 1, "ಮೊದಲನೇ": 1, "ಮೊದಲನೆಯ": 1, "ಮೊದಲನೆಯದು": 1, "ಮೊದಲನೇದು": 1, "ಮೊದಲನೆದು": 1,
+             "ಎರಡನೆಯದು": 2, "ಎರಡನೇದು": 2, "ಎರಡನೆದು": 2, "पहला": 1, "पहली": 1, "पहले": 1, "पहलेवाला": 1,
+             "दूसरा": 2, "दूसरावाला": 2, "முதல்": 1, "முதலாவது": 1, "మొదటి": 1, "మొదటిది": 1, "రెండోది": 2, "రెండవది": 2,
              "ಎರಡನೇ": 2, "ಎರಡನೆಯ": 2, "ಮೂರನೇ": 3, "ಕೊನೆಯ": -1, "இரண்டாவது": 2, "மூன்றாவது": 3, "கடைசி": -1,
              "రెండవ": 2, "రెండో": 2, "మూడవ": 3, "చివరి": -1,
              # "the second one" said as one word, and "the first"
@@ -384,6 +387,22 @@ class FormCall(Call):
         self.s["awaiting"] = "option"
         return self.F("menu")
 
+    def _no_forms(self) -> tuple[dict, str]:
+        """No form is uploaded for this organisation, so option 1 cannot be given: say so once and go straight on
+        to what can be done (the KYC call for a known customer, else a person calls back)."""
+        if self.c.get("date_of_birth"):
+            utt, note = self._start_kyc()
+            return join(self.F("no_forms"), utt), f"No form uploaded: went on to the KYC call. {note}"
+        return (self.end(STATUS_NEEDS_HUMAN, join(self.F("no_forms"), self.L("handoff")),
+                         "No form uploaded and the caller is not a known customer"),
+                "No form uploaded: handed to staff")
+
+    def _how_help(self) -> tuple[dict, str]:
+        """The opening offer: the form-or-KYC menu, or straight on when there is no form to help with."""
+        if self.forms:
+            return self.F("how_help"), "Offered the options"
+        return self._no_forms()
+
     def _on_menu(self, text: str, ts: set[str], cut: int | None) -> tuple[dict, str]:
         """Option 1 = form, option 2 = KYC, by number or in the customer's own words."""
         s = self.s
@@ -391,12 +410,16 @@ class FormCall(Call):
         named = self._find_form(text, need_word=True)
         if not form and not kyc:
             nums = numbers(text)
+            if not nums:   # "the first one" / "ಮೊದಲನೆಯದು"
+                pos = next((_POSITION[t] for t in nlu.tokens(text) if t in _POSITION), None)
+                nums = [pos] if pos in (1, 2) else []
             form, kyc = nums[:1] == [1], nums[:1] == [2]
         if kyc and not form:
             return self._start_kyc()
         if form and not kyc:
-            if not self.forms:
-                return join(self.F("no_forms"), self._options()), "No form uploaded yet"
+            if not self.forms:   # never offer the same menu again: that sounds as if the answer was not heard
+                utt, note = self._no_forms()
+                return utt, f"Option 1 chosen, but no form is uploaded yet. {note}"
             # Going on after hearing that the call is recorded is the consent to form help.
             heard_notice = cut is None or cut >= self._q_from()
             s.update(consent_at=_now(), awaiting=None)
@@ -613,7 +636,8 @@ class FormCall(Call):
         if ts & _WANT_FORM or ts & _WANT_KYC:   # "Hindi, form bharna hai": the language and the request together
             utt, more = self._on_menu(text, ts, None)
             return join(self.F("recorded"), utt), f"{note}. {more}"
-        return join(self.F("recorded"), self.F("how_help")), note
+        utt, more = self._how_help()
+        return join(self.F("recorded"), utt), note if more == "Offered the options" else f"{note}. {more}"
 
     def _says_next(self, text: str, ts: set[str]) -> bool:
         if ts & _CALL or nlu.yes_no(text) == "no":
@@ -754,7 +778,9 @@ def start(customer: dict, business, forms: list[dict], ask_lang: bool = False,
         utt = join(call.F("greeting" if customer.get("name") else "greeting_guest"), call.F("recorded"),
                    call.F("call_for_form"), first)
     else:
-        utt = join(call.F("greeting" if customer.get("name") else "greeting_guest"), call.F("recorded"), call.F("how_help"))
+        offer, _ = call._how_help()
+        utt = join(call.F("greeting" if customer.get("name") else "greeting_guest"), call.F("recorded"), offer)
+        state = call.s   # with no form to help with, the call may already have moved on to the KYC flow
     call.remember(utt)
     return state, utt
 

@@ -83,6 +83,20 @@ Use this to find each feature in the app and the code during the demo.
 - **Low confidence:** Twilio's recogniser often scores short Indian-language answers low even when it heard them
   right. An answer that checks out is now used. Consent still needs a confident "yes".
 - **No Sarvam at all:** set `TWILIO_LIVE_AUDIO=off` and every call uses Twilio's own voice and recogniser.
+- **Gemini as backup ears:** Secrets → Voice → *Backup speech recognition* (`STT_BACKUP=auto`, the default when a
+  Gemini key is saved). When Sarvam returns no words for real speech, Gemini listens to the same audio. This works on
+  phone calls, call links and browser calls. It never runs at the PAN, SMS-code, Astra-ID or account-number steps,
+  and uses the same rate budget as the conversation model.
+- **No form uploaded:** "Option 1 / ಆಯ್ಕೆ ೧" no longer repeats the same menu, which sounded as if Astra had not
+  heard. Astra says once that no form is ready and goes straight on to the KYC call. A caller who isn't a known
+  customer gets a staff callback instead. "ಮೊದಲನೆಯದು / ಎರಡನೆಯದು" (first / second) also pick an option.
+
+## Gemini without rate-limit (429) errors
+
+- **One budget per API key,** shared by every organisation and call. Before, each organisation had its own counter,
+  so together they went over Google's per-minute limit. Raise `ASTRA_GEMINI_RPM` / `ASTRA_GEMINI_RPD` on a paid key.
+- **Broken model name:** an unknown or retired model (404) rests for an hour and the next model answers in the same
+  turn. A model that refuses the thinking setting (400) is asked again without it.
 
 ## Conversation model (Groq)
 

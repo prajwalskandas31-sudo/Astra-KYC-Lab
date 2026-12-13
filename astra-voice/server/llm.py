@@ -18,6 +18,8 @@ If the model is slow, unreachable or refuses, Astra falls back to her offline
 answers: a call never fails because of it.
 """
 
+import base64
+import hashlib
 import json
 import logging
 import os
@@ -259,6 +261,20 @@ class _Budget:
         self.blocked_until = max(self.blocked_until, time.monotonic() + seconds)
 
 
+# One budget per API key and model, shared by every organisation and call that uses the key. A budget per conversation
+# object (one per organisation / business name) let them together go over Google's per-minute limit: 429 errors.
+_SHARED_BUDGETS: dict[tuple[str, str], _Budget] = {}
+_BUDGET_LOCK = threading.Lock()
+
+
+def _shared_budget(api_key: str, model: str) -> _Budget:
+    k = (hashlib.sha256((api_key or "").encode()).hexdigest()[:16], model)
+    with _BUDGET_LOCK:
+        if k not in _SHARED_BUDGETS:
+            _SHARED_BUDGETS[k] = _Budget(GEMINI_RPM, GEMINI_RPD)
+        return _SHARED_BUDGETS[k]
+
+
 def _retry_delay(body: dict) -> float | None:
     """Seconds Google asks us to wait (RetryInfo.retryDelay, e.g. "37s")."""
     for d in (body.get("error") or {}).get("details") or []:
@@ -298,7 +314,9 @@ class GeminiBrain:
         self.system = SYSTEM.format(business=business)
         self.model = GEMINI_MODEL
         self.models = [GEMINI_MODEL] + GEMINI_FALLBACKS
-        self.budgets = {m: _Budget(GEMINI_RPM, GEMINI_RPD) for m in self.models}
+        self.api_key = api_key
+        self.budgets = {m: _shared_budget(api_key, m) for m in self.models}
+        self.no_thinking: set[str] = set()   # models that refused the thinking setting (HTTP 400)
         self.cache: OrderedDict[tuple, tuple[float, dict]] = OrderedDict()
         self.stats = {"calls": 0, "cache_hits": 0, "skipped_no_budget": 0, "rate_limited": 0, "failed": 0}
         self._pool = ThreadPoolExecutor(max_workers=16, thread_name_prefix="gemini")
@@ -332,17 +350,18 @@ class GeminiBrain:
                 self.cache.popitem(last=False)
 
     def _reserve(self, tried: set[str]) -> str | None:
-        """Pick the first model with budget left and count the call against it."""
-        with self._lock:
+        """Pick the first model with budget left and count the call against it (budgets are shared per key)."""
+        with _BUDGET_LOCK:
             now = time.monotonic()
             for m in self.models:
                 b = self.budgets[m]
                 if m not in tried and b.available(now):
                     b.spend(now)
                     return m
-            if not tried:
+        if not tried:
+            with self._lock:
                 self.stats["skipped_no_budget"] += 1
-            return None
+        return None
 
     # ---------------------------------------------------------------- call
     def converse(self, ctx: dict) -> dict | None:
@@ -418,6 +437,8 @@ class GeminiBrain:
         b = self.budgets[model]
         with self._lock:
             self.stats["calls"] += 1
+        if model in self.no_thinking:
+            body = {**body, "generationConfig": {k: v for k, v in body["generationConfig"].items() if k != "thinkingConfig"}}
         try:
             r = self.http.post(GEMINI_URL.format(model=model), json=body, timeout=timeout)
         except httpx.TimeoutException:
@@ -449,6 +470,19 @@ class GeminiBrain:
                 rest = _retry_delay(err) or min(120, 15 * 2 ** min(b.overloads, 3))
                 log.warning("Gemini %s overloaded (503); resting it for %.0fs.", model, rest)
             b.cool_down(rest)
+            return None, True
+        if r.status_code in (400, 404) and model in self.models:
+            msg = r.text[:300]
+            with self._lock:
+                self.stats["failed"] += 1
+            if r.status_code == 400 and "thinking" in msg.lower() and model not in self.no_thinking:
+                self.no_thinking.add(model)   # this model does not take the thinking setting: ask it again without
+                log.warning("Gemini %s refused the thinking setting; asking it without from now on.", model)
+                return None, True
+            # an unknown or retired model name: never ask it again for an hour, go on to the next model now
+            log.error("Gemini %s cannot be used (HTTP %s): %s. Trying the next model; check ASTRA_GEMINI_MODEL.",
+                      model, r.status_code, msg)
+            b.cool_down(3600)
             return None, True
         if r.status_code != 200:
             with self._lock:
@@ -666,7 +700,7 @@ def _build(business: str):
         model = _setting("ASTRA_GEMINI_MODEL")
         if model and model not in brain.budgets:
             brain.model, brain.models = model, [model] + [m for m in brain.models if m != model]
-            brain.budgets[model] = _Budget(GEMINI_RPM, GEMINI_RPD)
+            brain.budgets[model] = _shared_budget(brain.api_key, model)
         return brain
     if p == "local":
         brain = OpenAIBrain(business, _setting("LOCAL_LLM_URL"), _setting("LOCAL_LLM_KEY"),
@@ -714,3 +748,65 @@ def current(business: str):
 def from_env(business: str):
     """Platform-level model at startup (kept for callers and tests that use it)."""
     return current(business)
+
+
+# ------------------------------------------------------------------ backup speech recognition (Gemini hears the audio)
+# When Sarvam returns no words for a real stretch of speech, Gemini is asked to write down what was said. It uses the
+# same shared per-key budget as the conversation model, so it never pushes the key over Google's limits. Never used
+# at the steps where the customer speaks a secret or an ID number (SECRET_STEPS): that audio never leaves for Google.
+SECRET_STEPS = ("otp", "astra_id", "pan", "ask_detail")
+STT_BACKUP_TIMEOUT = float(os.getenv("ASTRA_STT_BACKUP_TIMEOUT", "6"))
+_STT_PROMPT = ("Write down exactly what the person in this phone audio says, in {lang} using {script} (numbers as "
+               "digits). Only the words, nothing else. If there is no speech, answer with nothing.")
+
+
+def stt_backup_on(step: str | None = None) -> bool:
+    mode = _setting("STT_BACKUP", "auto").lower() or "auto"
+    return mode != "off" and bool(_setting("GEMINI_API_KEY")) and (step or "") not in SECRET_STEPS
+
+
+def gemini_transcribe(audio: bytes, mime: str, lang: str | None) -> str:
+    """Backup speech-to-text with Gemini. '' when it can't (no budget, no key, error): never raises."""
+    import httpx
+    key = _setting("GEMINI_API_KEY")
+    if not key or not audio or len(audio) > 4 * 1024 * 1024:
+        return ""
+    models = [_setting("ASTRA_GEMINI_MODEL") or GEMINI_MODEL] + GEMINI_FALLBACKS
+    body = {"contents": [{"role": "user", "parts": [
+        {"inlineData": {"mimeType": (mime or "audio/wav").split(";")[0], "data": base64.b64encode(audio).decode()}},
+        {"text": _STT_PROMPT.format(lang=LANG_NAMES.get(lang or "", "the language spoken"),
+                                    script=SCRIPTS.get(lang or "", "its own script"))}]}],
+        "generationConfig": {"maxOutputTokens": 256, "temperature": 0}}
+    for model in dict.fromkeys(models):
+        b = _shared_budget(key, model)
+        with _BUDGET_LOCK:
+            now = time.monotonic()
+            if not b.available(now):
+                continue
+            b.spend(now)
+        try:
+            r = httpx.post(GEMINI_URL.format(model=model), json=body, headers={"x-goog-api-key": key},
+                           timeout=STT_BACKUP_TIMEOUT)
+        except httpx.HTTPError as e:
+            log.warning("Gemini backup speech recognition unreachable (%s)", type(e).__name__)
+            return ""
+        if r.status_code in (429, 503):
+            try:
+                err = r.json()
+            except ValueError:
+                err = {}
+            b.cool_down(_retry_delay(err) or 60)
+            continue
+        if r.status_code in (400, 404):
+            b.cool_down(3600)
+            continue
+        if r.status_code != 200:
+            log.warning("Gemini backup speech recognition error %s", r.status_code)
+            return ""
+        try:
+            cand = (r.json().get("candidates") or [{}])[0]
+            text = "".join(p.get("text", "") for p in cand.get("content", {}).get("parts", []) if not p.get("thought"))
+        except (ValueError, AttributeError, IndexError):
+            return ""
+        return text.strip()[:1000]
+    return ""

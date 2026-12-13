@@ -1701,6 +1701,8 @@ def _start(db: Session, cust: Customer, channel: str, by: str, language: str | N
                                       pick_form=channel != "browser" and by != "inbound" and cust.id != GUEST_ID)
     else:
         state, utt = dialogue.start(info, biz)
+    if call.flow == "form" and state.get("flow") != "form":
+        call.flow = "kyc"   # no form uploaded: the form call went straight on to the KYC call
     if channel != "browser":
         state["tel_org"] = None if by == "inbound" else _cust_org(cust)
     call.state = state
@@ -1730,7 +1732,7 @@ def _handover(db: Session, call: Call, state: dict, utt: dict, info: dict) -> tu
     for k in ("consent_at", "verification", "dob_heard", "pan_heard"):
         if state.get(k) and k in new_state:
             new_state[k] = state[k]
-    call.flow = to
+    call.flow = to if new_state.get("flow") == "form" or to != "form" else "kyc"
     return new_state, (join(utt, first) if utt.get("text") else first)
 
 
@@ -2361,10 +2363,14 @@ async def stt(audio: UploadFile = File(...), lang: str = Form(""), call_id: str 
     if providers.status()["active"] != "sarvam":
         raise HTTPException(503, "Sarvam key not set; the browser speech recognition is used instead.")
     _require_call(db, call_id, staff)
-    return await _hear(audio, lang)
+    call = db.get(Call, call_id)
+    return await _hear(audio, lang, call.state.get("step") if call else None)
 
 
-async def _hear(audio: UploadFile, lang: str) -> dict:
+MIN_BACKUP_STT_BYTES = 6000   # shorter recordings are a click or a breath, not words worth a second recogniser
+
+
+async def _hear(audio: UploadFile, lang: str, step: str | None = None) -> dict:
     if providers.status()["active"] != "sarvam":
         raise HTTPException(503, "Sarvam key not set; the browser speech recognition is used instead.")
     data = await audio.read(MAX_STT_BYTES + 1)
@@ -2372,11 +2378,19 @@ async def _hear(audio: UploadFile, lang: str) -> dict:
         raise HTTPException(413, "Audio too long")
     if not data:
         return {"transcript": "", "lang": None}
+    mime = audio.content_type or "audio/webm"
     try:
-        return await providers.sarvam_stt(data, audio.filename or "speech.webm", audio.content_type or "audio/webm", lang)
+        out = await providers.sarvam_stt(data, audio.filename or "speech.webm", mime, lang)
     except Exception as e:
         log.warning("STT provider error: %s", e)
+        out = None
+    if (not out or not str(out.get("transcript") or "").strip()) and len(data) >= MIN_BACKUP_STT_BYTES:
+        heard = await _stt_backup(data, mime, lang or None, step)   # Sarvam heard nothing: Gemini listens
+        if heard:
+            return {"transcript": heard, "lang": (out or {}).get("lang"), "backup": True}
+    if out is None:
         raise HTTPException(502, "Speech provider unavailable")
+    return out
 
 
 # ------------------------------------------------------------------ telephony webhooks (no staff login: token-checked)
@@ -2528,7 +2542,7 @@ def _exotel_reply(call: Call, utt: dict) -> "exotel_stream.Reply":
     return exotel_stream.Reply(text=utt.get("text") or "", lang=s["lang"], parts=utt.get("parts"),
                                ended=bool(s.get("ended")), slow=bool(s.get("slow")),
                                wait=telephony.WRITING_TIMEOUT if s.get("cur") else telephony.GATHER_TIMEOUT,
-                               detect_lang=s.get("step") == "lang_pick")
+                               detect_lang=s.get("step") == "lang_pick", step=str(s.get("step") or ""))
 
 
 def _exotel_begin(info: dict) -> "tuple[str, exotel_stream.Reply] | None":
@@ -2606,6 +2620,17 @@ def _exotel_end(call_id: str, reason: str) -> None:
             db.commit()
 
 
+async def _stt_backup(audio: bytes, mime: str, lang: str | None, step: str | None) -> str:
+    """Gemini listens when Sarvam heard nothing (Secrets: Backup speech recognition). Never at secret steps."""
+    if not llm.stt_backup_on(step):
+        return ""
+    return await asyncio.to_thread(llm.gemini_transcribe, audio, mime, lang)
+
+
+async def _exotel_stt_backup(wav: bytes, lang: str | None, step: str) -> str:
+    return await _stt_backup(wav, "audio/wav", lang, step)
+
+
 async def _exotel_stt(wav: bytes, lang: str | None) -> str:
     return (await providers.sarvam_stt(wav, "speech.wav", "audio/wav", lang))["transcript"]
 
@@ -2645,7 +2670,8 @@ async def exotel_stream_ws(ws: WebSocket):
         return
     await ws.accept()
     hooks = exotel_stream.Hooks(begin=_exotel_begin, turn=_exotel_turn, end=_exotel_end,
-                                stt=_exotel_stt, tts=_exotel_tts, issue=_stream_issue)
+                                stt=_exotel_stt, tts=_exotel_tts, issue=_stream_issue,
+                                stt_backup=_exotel_stt_backup)
     await exotel_stream.Session(ws, hooks, q).run()
 
 
@@ -2656,7 +2682,8 @@ async def twilio_stream_ws(ws: WebSocket):
     <Parameter>s, are checked on the start message (_exotel_begin); a socket that never names its call is closed."""
     await ws.accept()
     hooks = exotel_stream.Hooks(begin=_exotel_begin, turn=_exotel_turn, end=_exotel_end,
-                                stt=_exotel_stt, tts=_exotel_tts, issue=_stream_issue)
+                                stt=_exotel_stt, tts=_exotel_tts, issue=_stream_issue,
+                                stt_backup=_exotel_stt_backup)
     await exotel_stream.Session(ws, hooks, {}, dialect="twilio").run()
 
 
@@ -3562,7 +3589,7 @@ async def talk_stt(request: Request, audio: UploadFile = File(...), lang: str = 
     call = _link_call(db, token, call_id, key)
     _link_speech_ok(call)
     settings.set_org(_cust_org(call.customer))
-    return await _hear(audio, lang)
+    return await _hear(audio, lang, call.state.get("step"))
 
 
 # ------------------------------------------------------------------ test calls (a staff member calls their own phone)
