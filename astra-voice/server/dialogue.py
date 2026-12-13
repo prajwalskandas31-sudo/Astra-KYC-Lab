@@ -27,15 +27,19 @@ Natural turn-taking (barge-in, side conversations, resume):
     Astra is speaking -> carry on from the start of the cut clause
   * a side remark ("wait", "who are you?", "will you call me tomorrow?") ->
     push the paused KYC utterance + cut point on a digression stack, answer it,
-    and keep answering side remarks for as many turns as needed. Astra never
-    guesses that the side conversation is over: it asks "Shall we continue?"
-    and only an explicit yes / "go on" resumes, at the clause where it was cut,
-    with a short "to pick up where I left off" bridge. Complete clauses only,
-    so every statement the customer hears is whole (audit trail).
+    and keep answering side remarks for as many turns as needed.
+  * after answering a side QUESTION (fraud? why? who? what?) Astra adds a short
+    "to pick up where I left off" bridge and asks the paused question again,
+    from the clause where it was cut, so the customer's next words answer it.
+    Only "wait / hold on" gets "Shall we continue?", and there only an explicit
+    yes / "go on" resumes. Complete clauses only, so every statement the
+    customer hears is whole (audit trail).
   * consent can't be given by talking over the privacy notice: "yes" before
     the consent question is a backchannel, and the notice is finished first.
-  * a yes/no said inside a side conversation never answers the paused KYC
-    question (the customer hears the question again first).
+  * a yes/no answers the paused KYC question only when that question was the
+    last thing Astra asked (never after "Shall we continue?" or a callback
+    offer), and a bare "okay" there just acknowledges the side answer. A date
+    or 4 digits always answers the paused date / PAN / code question.
 
 `start()` and `handle()` are pure apart from the optional `otp_sender`, which
 the server passes in to send the SMS. Tests pass a fake.
@@ -475,15 +479,42 @@ class Call:
         if side == "sad":
             d["awaiting"] = "callback_offer"
             return self.L("emp_sad")
+        if side == "wait":
+            # "wait / hold on": the customer is busy with something else; only they say when to go on.
+            d["awaiting"] = "resume"
+            return self.L("side_wait")
         if side == "question":
-            d["awaiting"] = "resume"
-            return join(self.L("kb_unknown"), self._checkin())
+            return self._answer_then_replay(self.L("kb_unknown"))
         if side in TOPICS:
-            d["awaiting"] = "resume"
             value = brain.now_ist() if side == "time" else ""
-            return join(self.L(f"kb_{side}", value=value), self._checkin())
-        d["awaiting"] = "resume" if side == "wait" else None
-        return self.L(SIDE_ANSWERS[side])
+            return self._answer_then_replay(self.L(f"kb_{side}", value=value))
+        return self._answer_then_replay(self.L(SIDE_ANSWERS[side]))
+
+    def _answer_then_replay(self, answer: dict) -> dict:
+        """A side question (fraud? why? who? what?) is answered, then the paused KYC question is asked again
+        straight away, with a short bridge. No "Shall we continue?": the customer's next words answer it."""
+        d = self.s["digression"]
+        d["awaiting"] = "answer"
+        frame = d["stack"][-1] if d["stack"] else self._frame(None)
+        replay = self._replay(frame)
+        # The rest of the paused utterance has now been heard in full: from here on only the question is repeated.
+        frame["cut"] = max(frame["cut"], frame["q_from"])
+        return join(answer, self.L("resume_bridge"), replay)
+
+    def _answers_paused(self, text: str, side: str | None, frame: dict | None) -> bool:
+        """Did the customer just answer the paused KYC question (so the side conversation is over)?"""
+        if not frame or frame["step"] != self.s["step"]:
+            return False
+        step = frame["step"]
+        if step in ("dob", "pan", "otp"):
+            # a date / 4 digits can only be the answer, whatever Astra asked last (even a callback offer)
+            return side in (None, "question") and self._is_answer(text, None)
+        if step in YES_NO_STEPS:
+            # a yes / no only answers the KYC question if that question was the last thing Astra asked;
+            # after "Shall we continue?" or "call you back later?" it answers that instead
+            return (self.s["digression"]["awaiting"] == "answer" and side is None
+                    and not nlu.is_acknowledgement(text) and self._is_answer(text, None))
+        return False
 
     def _digress(self, side: str, cut: int | None) -> tuple[dict, str]:
         """Pause the KYC flow and answer a side remark."""
@@ -598,8 +629,18 @@ class Call:
         yn = nlu.yes_no(text)
         if nlu.wants_continue(text) and side in (None, "wait"):
             return out(self._resume(), "Customer asked to continue; resumed where Astra stopped")
+        frame = d["stack"][-1] if d["stack"] else None
+        if self._answers_paused(text, side, frame):
+            # They just gave the answer to the paused question: take it.
+            d["stack"].pop()
+            d.update(active=bool(d["stack"]), awaiting=None, turns=0, unclear=0)
+            s["turn_kind"] = "kyc"
+            return None
         if self._mood == "sad" and d["awaiting"] != "callback_offer":
             return out(self._side_reply("sad"), "Customer sounds upset; offered to call back another time")
+        if d["awaiting"] == "answer" and side is None and nlu.is_acknowledgement(text) and frame:
+            # "okay" after the side answer: heard it. Ask the paused question again, nothing else.
+            return out(self._replay(frame), "Acknowledged the side answer; asked the paused question again")
         if d["awaiting"] == "options" and side is None:
             if yn == "yes":
                 return out(self._resume(), "Chose to continue the KYC")
@@ -621,13 +662,6 @@ class Call:
             if yn == "no":
                 d["awaiting"] = "callback_offer"
                 return out(self.L("resume_declined"), "Not ready to continue; offered a callback")
-        frame = d["stack"][-1] if d["stack"] else None
-        if frame and frame["step"] in ("dob", "pan", "otp") and side in (None, "question") and self._is_answer(text, None):
-            # They just gave the answer to the paused question: take it.
-            d["stack"].pop()
-            d.update(active=bool(d["stack"]), awaiting=None, turns=0, unclear=0)
-            s["turn_kind"] = "kyc"
-            return None
         if side == "wait":
             return out(self._side_reply("wait"), "Customer asked Astra to wait")
         if nlu.wants_repeat(text) and d.get("last_side") in SIDE_ANSWERS:

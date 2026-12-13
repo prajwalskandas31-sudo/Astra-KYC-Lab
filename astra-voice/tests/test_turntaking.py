@@ -59,20 +59,33 @@ class Convo:
 # ------------------------------------------------------------------ the scenario from the brief
 def test_side_conversation_then_resume_where_astra_stopped():
     """Astra: '...SMS code... please read the 4 digits' / Customer: 'wait, will you call me tomorrow too?'
-    Astra: 'we can, if you'd like' / Customer: 'okay' / Astra: 'shall we continue?' / Customer: 'yes'
-    Astra: resumes at the sentence she was cut on."""
+    Astra: 'we can, if you'd like. To pick up where I left off: <the cut sentence onwards>' / Customer: 'okay'
+    Astra: asks for the 4 digits again / Customer: reads them out."""
     c = Convo().to_otp()
     cut = c.clause("I have just sent an SMS")
     assert cut > 0, "the code sentence comes after 'I heard... That matches'"
 
     out = c.say("wait, will you call me tomorrow too?", at=cut)
     assert "call you again" in out and c.side
+    assert "To pick up where I left off: I have just sent an SMS" in out and "Please read the 4 digits" in out
+    assert "That matches our records" not in out, "must not restart the whole utterance"
+    assert "Shall we continue" not in out
     assert c.state["step"] == "otp" and c.state["status"] == dialogue.STATUS_IN_PROGRESS
     assert "Side conversation started: future_call" in c.note and "sentence" in c.note
 
-    assert c.say("okay") == "Shall we continue?"
-    assert c.side
+    out = c.say("okay")
+    assert "Please read the 4 digits" in out and "Shall we continue" not in out
+    assert c.side and c.state["step"] == "otp"
 
+    c.say("5 8 3 1")
+    assert not c.side and c.state["otp"]["status"] == "matched"
+
+
+def test_wait_then_yes_resumes_where_astra_stopped():
+    c = Convo().to_otp()
+    cut = c.clause("I have just sent an SMS")
+    c.say("hold on", at=cut)
+    assert c.side and c.state["digression"]["awaiting"] == "resume"
     out = c.say("yes")
     assert out.startswith("To pick up where I left off:")
     assert "I have just sent an SMS" in out and "Please read the 4 digits" in out
@@ -87,12 +100,14 @@ def test_same_scenario_in_kannada():
     c = Convo("kn").to_otp()
     cut = c.clause("I have just sent an SMS")
     c.say("ನಾಳೆ ಮತ್ತೆ ಕರೆ ಮಾಡ್ತೀರಾ?", at=cut)
-    assert c.side and "ಮತ್ತೆ ಕರೆ ಮಾಡಬಹುದು" in c.utt["text"]
+    text = c.utt["text"]
+    assert c.side and "ಮತ್ತೆ ಕರೆ ಮಾಡಬಹುದು" in text
+    assert "ನಾವು ನಿಲ್ಲಿಸಿದ್ದಲ್ಲಿಂದ" in text and "SMS" in text and "ಹೊಂದುತ್ತದೆ" not in text
+    assert "ನಾವು ಮುಂದುವರಿಸೋಣವೇ?" not in text
     c.say("ಸರಿ")
-    assert c.utt["text"] == "ನಾವು ಮುಂದುವರಿಸೋಣವೇ?"
-    c.say("ಹೌದು")
-    assert not c.side and c.utt["text"].startswith("ನಾವು ನಿಲ್ಲಿಸಿದ್ದಲ್ಲಿಂದ")
-    assert "SMS" in c.utt["text"] and "ಹೊಂದುತ್ತದೆ" not in c.utt["text"]
+    assert "ನಾವು ಮುಂದುವರಿಸೋಣವೇ?" not in c.utt["text"] and c.state["step"] == "otp"
+    c.say("5 8 3 1")
+    assert not c.side and c.state["otp"]["status"] == "matched"
 
 
 def test_same_scenario_in_hindi_switches_language_and_resumes_in_hindi():
@@ -100,12 +115,13 @@ def test_same_scenario_in_hindi_switches_language_and_resumes_in_hindi():
     cut = c.clause("I have just sent an SMS")
     c.say("kya aap kal phir call karoge?", at=cut)
     assert c.side and c.state["lang"] == "hi"           # replied in Hindi -> Astra switches
-    c.say("theek hai")
-    assert "आगे बढ़ें" in c.utt["text"]
-    c.say("haan")
     # the paused line was in English; it is regenerated in Hindi from the cut sentence on
-    assert c.utt["text"].startswith("जहाँ हम रुके थे") and "SMS" in c.utt["text"]
-    assert "Please read" not in c.utt["text"] and c.state["step"] == "otp"
+    text = c.utt["text"]
+    assert "जहाँ हम रुके थे" in text and "SMS" in text and "Please read" not in text
+    assert "आगे बढ़ें" not in text and c.state["step"] == "otp"
+    c.say("theek hai")
+    assert "Please read" not in c.utt["text"] and "आगे बढ़ें" not in c.utt["text"]
+    assert c.side and c.state["step"] == "otp"
 
 
 def test_several_side_questions_in_a_row_then_go_on():
@@ -203,12 +219,14 @@ def test_yes_inside_a_side_conversation_never_confirms_a_field():
     c = Convo().to_otp()
     c.say("5831")
     assert c.state["step"] == "confirm_name"
-    c.say("are you a robot?")
-    c.say("yes")                                  # just an acknowledgement
-    assert c.state["fields"]["name"] == "pending" and c.utt["en"] == "Shall we continue?"
-    out = c.say("yes")
-    assert "Your name in our records is Ramesh Kumar" in out
-    assert c.state["fields"]["name"] == "pending"
+    c.say("wait")
+    c.say("are you a robot?")                     # answered, then the name question is asked again
+    c.say("okay")                                 # just an acknowledgement
+    assert c.state["fields"]["name"] == "pending" and "Your name in our records is Ramesh Kumar" in c.utt["en"]
+    c.say("hold on")
+    c.say("", silence=True)                       # "...Shall we continue?"
+    c.say("yes")                                  # yes to "shall we continue?", not to the name
+    assert c.state["fields"]["name"] == "pending" and "Your name in our records is Ramesh Kumar" in c.utt["en"]
     c.say("yes")
     assert c.state["fields"]["name"] == "confirmed"
 
@@ -223,8 +241,8 @@ def test_yes_but_question_is_not_consent():
 def test_not_ready_to_continue_offers_a_callback():
     c = Convo()
     c.say("yes")
-    c.say("what is this about?")
-    c.say("okay")
+    c.say("wait")
+    c.say("", silence=True)                       # "...Shall we continue?"
     assert "call you back later" in c.say("no")
     c.say("yes")
     assert c.state["status"] == dialogue.STATUS_CALLBACK and c.state["callback"]
@@ -233,8 +251,7 @@ def test_not_ready_to_continue_offers_a_callback():
 def test_not_ready_then_declines_callback_then_continues():
     c = Convo()
     c.say("yes")
-    c.say("what is this about?")
-    c.say("okay")
+    c.say("wait")
     c.say("no")
     assert c.say("no").startswith("No problem, take your time.")
     assert c.state["status"] == dialogue.STATUS_IN_PROGRESS
@@ -386,12 +403,11 @@ def test_api_barge_in_digression_and_record():
 
     r = c.post(f"/api/calls/{cid}/turn", json={"text": "who are you?", "interrupted_at": notice}).json()
     assert r["digression"] is True and "automated" in r["say"]["en"]
-    r = c.post(f"/api/calls/{cid}/turn", json={"text": "okay"}).json()
-    assert r["say"]["en"] == "Shall we continue?"
+    assert "To pick up where I left off: We keep" in r["say"]["en"]      # the rest of the notice, then consent
+    r = c.post(f"/api/calls/{cid}/turn", json={"text": "okay"}).json()  # acknowledgement: never consent
+    assert r["step"] == "consent" and "We keep" not in r["say"]["en"] and "Do you agree" in r["say"]["en"]
     r = c.post(f"/api/calls/{cid}/turn", json={"text": "yes"}).json()
-    assert r["digression"] is False and r["say"]["en"].startswith("To pick up where I left off: We keep")
-    r = c.post(f"/api/calls/{cid}/turn", json={"text": "yes"}).json()
-    assert r["step"] == "helper_check"
+    assert r["digression"] is False and r["step"] == "helper_check"
     assert c.post(f"/api/calls/{cid}/turn", json={"text": "x", "interrupted_at": -1}).status_code == 422
     c.post(f"/api/calls/{cid}/hangup")
 
@@ -399,7 +415,7 @@ def test_api_barge_in_digression_and_record():
     kinds = [(t["speaker"], t["kind"]) for t in rec["transcript"]]
     assert kinds[1:7] == [("customer", "digression"), ("agent", "digression"),
                           ("customer", "digression"), ("agent", "digression"),
-                          ("customer", "digression"), ("agent", "kyc")]
+                          ("customer", "kyc"), ("agent", "kyc")]   # "yes" answered the replayed consent question
     assert "talked over Astra at sentence" in rec["transcript"][1]["english"]
     assert rec["turn_taking"] == {"barge_ins": 1, "side_conversations": 3, "model_turns": 0}
     assert rec["consent"]["given"] and rec["audit"]["valid"] is True
