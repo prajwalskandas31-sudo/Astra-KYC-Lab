@@ -7,13 +7,16 @@ export const canSpeak = "speechSynthesis" in window;
 
 const NO_SPEECH_MS = 6000;    // nothing heard for this long -> "couldn't hear you"
 const WRITING_NO_SPEECH_MS = 20000; // form help: the customer is writing on paper, so stay quiet longer
-const AFTER_BARGE_NO_SPEECH_MS = 2500; // after Astra stopped for a "barge-in" that was only noise: carry on quickly
+const AFTER_BARGE_NO_SPEECH_MS = 4000; // after Astra stopped for a barge-in: room to finish (or restart) the sentence,
+                                       // but carry on soon if it was only noise
 // How long a pause means "the customer has finished". People expect a reply within
 // ~0.5-1 s; waiting longer is what makes a voice bot feel slow. Yes/no questions get
 // the short window; dates, codes and addresses (spoken with pauses) get the longer one.
+// Not shorter than this: people speaking Kannada, Hindi or Tamil often pause after the first
+// word ("naanu ... obbane"), and cutting them there loses the answer.
 const ENDPOINT = {
-  quick:  { final: 650,  interim: 1100 },
-  normal: { final: 1100, interim: 1800 },
+  quick:  { final: 900,  interim: 1400 },
+  normal: { final: 1300, interim: 2000 },
 };
 const MAX_ANSWER_MS = 20000;  // hard cap on one answer
 const LOCALES = { en: "en-IN", hi: "hi-IN", kn: "kn-IN", ta: "ta-IN", te: "te-IN",
@@ -252,6 +255,8 @@ export class Voice {
   // Rejects with Error(code) only for problems the user must fix (mic blocked, no mic, no recogniser).
   // opts.quick: a yes/no question, so a short pause ends the answer.
   // opts.afterBargeIn: Astra just stopped because the mic fired; if nobody speaks, give up sooner.
+  // opts.preroll: {pcm, rate} the customer said while interrupting (server speech-to-text only:
+  //   the browser's recogniser cannot be fed audio, so there it starts at the moment of the barge-in).
   async listen(lang, locale, onInterim, opts = {}) {
     this.cancelled = false;
     const timing = {
@@ -260,7 +265,7 @@ export class Voice {
     };
     timing.max = MAX_ANSWER_MS + (opts.writing ? WRITING_NO_SPEECH_MS : 0);
     if (this.provider === "sarvam") {
-      try { return await this._listenRecorded(lang, onInterim, timing); } catch (e) {
+      try { return await this._listenRecorded(lang, onInterim, timing, opts.preroll); } catch (e) {
         if (e.message === "not-allowed" || e.message === "audio-capture") throw e;
         console.warn("Sarvam STT failed, using browser recognition", e);
       }
@@ -356,48 +361,58 @@ export class Voice {
     return this._stream;
   }
 
-  async _listenRecorded(lang, onInterim, timing) {
+  // Records raw audio (not MediaRecorder): the barge-in pre-roll can go in front of it, and there is
+  // no compressed format to decode afterwards.
+  async _listenRecorded(lang, onInterim, timing, preroll = null) {
     const stream = await this._getStream();
     const ctx = new (window.AudioContext || window.webkitAudioContext)();
-    const analyser = ctx.createAnalyser();
-    analyser.fftSize = 1024;
-    ctx.createMediaStreamSource(stream).connect(analyser);
-    const buf = new Float32Array(analyser.fftSize);
-    const rec = new MediaRecorder(stream);
-    const parts = [];
-    rec.ondataavailable = (e) => e.data.size && parts.push(e.data);
+    const src = ctx.createMediaStreamSource(stream);
+    const proc = ctx.createScriptProcessor(2048, 1, 1);
+    const mute = ctx.createGain();
+    mute.gain.value = 0;   // the processor must reach the output to run; never play the mic back
+    src.connect(proc);
+    proc.connect(mute);
+    mute.connect(ctx.destination);
+    const segments = preroll && preroll.pcm.length ? [{ pcm: preroll.pcm, rate: preroll.rate }] : [];
 
     const result = await new Promise((resolve) => {
       const started = performance.now();
-      let spoke = false, lastVoice = 0, raf = 0;
+      // The barge-in already heard speech: the answer has begun, so a pause now ends it.
+      let spoke = segments.length > 0, lastVoice = started, over = false;
+      if (spoke) onInterim?.("Listening…");
       const stop = (silence) => {
-        cancelAnimationFrame(raf);
+        if (over) return;
+        over = true;
+        clearInterval(guard);
+        proc.onaudioprocess = null;
         this._stopRecorder = null;
-        rec.onstop = () => resolve({ silence: silence || !spoke });
-        if (rec.state !== "inactive") rec.stop(); else resolve({ silence: true });
+        resolve({ silence: silence || !spoke });
       };
       this._stopRecorder = () => stop(true);
-      const tick = () => {
-        analyser.getFloatTimeDomainData(buf);
-        let sum = 0;
-        for (let i = 0; i < buf.length; i++) sum += buf[i] * buf[i];
-        const rms = Math.sqrt(sum / buf.length);
+      const check = () => {
         const now = performance.now();
-        if (rms > 0.02) { spoke = true; lastVoice = now; onInterim?.("Listening…"); }
         if (spoke && now - lastVoice > timing.final + 150) return stop(false);
         if (!spoke && now - started > timing.noSpeech) return stop(true);
         if (now - started > timing.max) return stop(false);
-        raf = requestAnimationFrame(tick);
       };
-      rec.start();
-      tick();
+      proc.onaudioprocess = (e) => {
+        const chunk = new Float32Array(e.inputBuffer.getChannelData(0));
+        segments.push({ pcm: chunk, rate: ctx.sampleRate });
+        let sum = 0;
+        for (let i = 0; i < chunk.length; i++) sum += chunk[i] * chunk[i];
+        if (Math.sqrt(sum / chunk.length) > 0.02) { spoke = true; lastVoice = performance.now(); onInterim?.("Listening…"); }
+        check();
+      };
+      const guard = setInterval(check, 100);   // ends the turn even if audio callbacks stall
     });
-    if (result.silence || this.cancelled) { ctx.close(); return this.cancelled ? { cancelled: true } : { silence: true }; }
+    src.disconnect();
+    proc.disconnect();
+    ctx.close();
+    if (result.silence || this.cancelled) return this.cancelled ? { cancelled: true } : { silence: true };
 
     onInterim?.("Transcribing…");
-    // Send 16 kHz mono WAV: universally accepted by STT providers, unlike WebM/Opus.
-    const wav = await toWav16k(new Blob(parts, { type: rec.mimeType || "audio/webm" }), ctx);
-    ctx.close();
+    // Send 16 kHz mono WAV: universally accepted by STT providers.
+    const wav = pcmToWav16k(segments);
     const fd = new FormData();
     fd.append("audio", wav, "speech.wav");
     fd.append("lang", lang);
@@ -409,24 +424,34 @@ export class Voice {
   }
 }
 
-async function toWav16k(blob, ctx) {
-  const decoded = await ctx.decodeAudioData(await blob.arrayBuffer());
+// Linear resampling is plenty for speech-to-text and keeps this synchronous.
+function resample(pcm, from, to) {
+  if (from === to) return pcm;
+  const out = new Float32Array(Math.floor((pcm.length * to) / from));
+  const step = from / to;
+  for (let i = 0; i < out.length; i++) {
+    const x = i * step, k = Math.floor(x), f = x - k;
+    out[i] = pcm[k] * (1 - f) + (pcm[Math.min(k + 1, pcm.length - 1)] || 0) * f;
+  }
+  return out;
+}
+
+export function pcmToWav16k(segments) {
   const rate = 16000;
-  const off = new OfflineAudioContext(1, Math.ceil(decoded.duration * rate), rate);
-  const src = off.createBufferSource();
-  src.buffer = decoded;
-  src.connect(off.destination);
-  src.start();
-  const pcm = (await off.startRendering()).getChannelData(0);
-  const out = new DataView(new ArrayBuffer(44 + pcm.length * 2));
-  const str = (o, s) => [...s].forEach((c, i) => out.setUint8(o + i, c.charCodeAt(0)));
-  str(0, "RIFF"); out.setUint32(4, 36 + pcm.length * 2, true); str(8, "WAVE"); str(12, "fmt ");
+  const parts = segments.map((s) => resample(s.pcm, s.rate, rate));
+  const n = parts.reduce((a, p) => a + p.length, 0);
+  const out = new DataView(new ArrayBuffer(44 + n * 2));
+  const str = (o, t) => [...t].forEach((c, i) => out.setUint8(o + i, c.charCodeAt(0)));
+  str(0, "RIFF"); out.setUint32(4, 36 + n * 2, true); str(8, "WAVE"); str(12, "fmt ");
   out.setUint32(16, 16, true); out.setUint16(20, 1, true); out.setUint16(22, 1, true);
   out.setUint32(24, rate, true); out.setUint32(28, rate * 2, true); out.setUint16(32, 2, true);
-  out.setUint16(34, 16, true); str(36, "data"); out.setUint32(40, pcm.length * 2, true);
-  for (let i = 0; i < pcm.length; i++) {
-    const v = Math.max(-1, Math.min(1, pcm[i]));
-    out.setInt16(44 + i * 2, v < 0 ? v * 0x8000 : v * 0x7fff, true);
+  out.setUint16(34, 16, true); str(36, "data"); out.setUint32(40, n * 2, true);
+  let o = 44;
+  for (const p of parts) {
+    for (let i = 0; i < p.length; i++, o += 2) {
+      const v = Math.max(-1, Math.min(1, p[i]));
+      out.setInt16(o, v < 0 ? v * 0x8000 : v * 0x7fff, true);
+    }
   }
   return new Blob([out], { type: "audio/wav" });
 }

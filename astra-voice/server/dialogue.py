@@ -266,7 +266,7 @@ class Call:
     def on_helper(self, text: str) -> tuple[dict, str]:
         relation = nlu.helper_relation(text)
         yn = nlu.yes_no(text)
-        if yn == "no" and not relation:
+        if (yn == "no" or nlu.says_alone(text)) and not relation:
             self.goto("dob")
             return self.L("dob_ask"), "No helper on the call"
         if yn == "yes" or relation:

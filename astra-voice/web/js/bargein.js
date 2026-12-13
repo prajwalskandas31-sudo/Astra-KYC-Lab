@@ -20,6 +20,11 @@
 //
 // Stopping is local and immediate (no server round trip): the caller passes a
 // handler that calls voice.interrupt().
+//
+// Pre-roll: while Astra speaks, the last PREROLL_KEEP_MS of microphone audio is kept.
+// When the customer interrupts, the words that triggered the barge-in are already said
+// by the time listening starts; takePreroll() hands them over so they reach
+// speech-to-text instead of being lost ("haudu", "stop", "who are you?").
 
 const FRAME_MS = 20;
 const TRIGGER_MS = 240;          // sustained speech needed to count as a barge-in
@@ -30,6 +35,7 @@ const SNR = 3.2;                 // speech must be this many times the noise flo
 const ECHO_FACTOR = 2.2;         // speaker mode: and this many times Astra's leak
 const GRACE_MS = { headset: 150, speaker: 600 };
 const ECHO_HISTORY = 75;         // ~1.5 s of frames to estimate Astra's leak level
+const PREROLL_KEEP_MS = 1500;    // audio kept from before the barge-in fired
 
 export const BARGE_MODES = {
   speaker: "Speakers (echo-safe)",
@@ -51,6 +57,9 @@ export class BargeInDetector {
     this._ctx = null;
     this._timer = null;
     this._stream = null;
+    this._ring = [];         // recent PCM chunks (Float32Array) while armed
+    this._ringMs = 0;
+    this._capture = false;   // keep filling the ring (armed, or just fired and not yet taken)
   }
 
   async start() {
@@ -67,6 +76,18 @@ export class BargeInDetector {
     this._analyser = this._ctx.createAnalyser();
     this._analyser.fftSize = 512;
     src.connect(this._analyser); // analysis only: never routed to the speakers
+    // Pre-roll recorder. A ScriptProcessor only runs when connected to the output, so it goes
+    // through a muted gain node: nothing the microphone hears is ever played back.
+    if (this._ctx.createScriptProcessor) {
+      const proc = this._ctx.createScriptProcessor(2048, 1, 1);
+      const mute = this._ctx.createGain();
+      mute.gain.value = 0;
+      src.connect(proc);
+      proc.connect(mute);
+      mute.connect(this._ctx.destination);
+      proc.onaudioprocess = (e) => this._keep(e.inputBuffer.getChannelData(0));
+      this._proc = proc;
+    }
     this._buf = new Float32Array(this._analyser.fftSize);
     // setInterval, not requestAnimationFrame: keeps running if the tab loses focus
     this._timer = setInterval(() => this._frame(), FRAME_MS);
@@ -90,11 +111,37 @@ export class BargeInDetector {
     this._armedAt = performance.now();
     this._echo = [];
     this._hits = [];
+    this._ring = [];
+    this._ringMs = 0;
+    this._capture = true;
   }
 
-  disarm() {
+  _keep(chunk) {
+    if (!this._capture) return;
+    this._ring.push(new Float32Array(chunk));
+    this._ringMs += (chunk.length / this._ctx.sampleRate) * 1000;
+    while (this._ring.length > 1 && this._ringMs - (this._ring[0].length / this._ctx.sampleRate) * 1000 >= PREROLL_KEEP_MS) {
+      this._ringMs -= (this._ring.shift().length / this._ctx.sampleRate) * 1000;
+    }
+  }
+
+  // The audio from just before and during the barge-in: {pcm: Float32Array, rate} or null.
+  // Taking it ends the capture; the next arm() starts a fresh one.
+  takePreroll() {
+    this._capture = false;
+    if (!this._ring.length || !this._ctx) return null;
+    const pcm = new Float32Array(this._ring.reduce((n, c) => n + c.length, 0));
+    let o = 0;
+    for (const c of this._ring) { pcm.set(c, o); o += c.length; }
+    this._ring = [];
+    this._ringMs = 0;
+    return { pcm, rate: this._ctx.sampleRate };
+  }
+
+  disarm(keepCapture = false) {
     this._armed = false;
     this._hits = [];
+    if (!keepCapture) { this._capture = false; this._ring = []; this._ringMs = 0; }
   }
 
   _rms() {
@@ -137,7 +184,7 @@ export class BargeInDetector {
     if (this._hits.length > WINDOW_FRAMES) this._hits.shift();
     const hits = this._hits.reduce((a, b) => a + b, 0);
     if (hits >= NEED_FRAMES) {
-      this.disarm();
+      this.disarm(true);   // keep the speech that triggered it for takePreroll()
       this.onBargeIn?.();
     }
   }

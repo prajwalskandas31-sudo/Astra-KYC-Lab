@@ -66,13 +66,13 @@ answers, goodbye”, Astra now offers choices: carry on, a staff call, or a call
 
 **Clauses.** `prompts.line()` splits every line into sentences, aligned across native script, romanised and English (if the counts differ, the whole line is one clause). The API returns `say.clauses`; the browser speaks them one at a time and knows which one is playing.
 
-**Barge-in (browser).** `bargein.js` keeps the mic open while Astra speaks (`echoCancellation`, `noiseSuppression`, `autoGainControl` on), measures energy every 20 ms and fires when it sees ~240 ms of speech in a 300 ms window above three thresholds: an absolute minimum, 3.2× the learned noise floor, and (in *Speakers* mode) 2.2× the level of Astra's own voice leaking into the mic. The first 600 ms of each utterance are ignored (150 ms with a headset). Stopping is local: no server round trip. The client then sends the answer with `interrupted_at` = the clause index.
+**Barge-in (browser).** `bargein.js` keeps the mic open while Astra speaks (`echoCancellation`, `noiseSuppression`, `autoGainControl` on), measures energy every 20 ms and fires when it sees ~240 ms of speech in a 300 ms window above three thresholds: an absolute minimum, 3.2× the learned noise floor, and (in *Speakers* mode) 2.2× the level of Astra's own voice leaking into the mic. The first 600 ms of each utterance are ignored (150 ms with a headset). Stopping is local: no server round trip. Listening starts in the same moment (not after Astra's audio winds down), and the detector keeps the last 1.5 s of microphone audio while Astra speaks: with server speech-to-text (Sarvam) that pre-roll goes in front of the recording, so the words that caused the barge-in ("ಹೌದು", "stop", "who are you?") reach the transcript instead of being lost. The client then sends the answer with `interrupted_at` = the clause index. After a barge-in the customer gets 4 s to speak before it counts as noise; a pause ends an answer after 0.9 s on yes/no questions and 1.3 s otherwise (people often pause after the first word in Kannada, Hindi and Tamil).
 
 Staff pick the mode before the call: **Speakers (echo-safe)**, **Headset (more sensitive)**, or **Off**. The customer interrupts simply by speaking during the call. (On a machine with no mic, typing an answer while Astra talks has the same effect.)
 
 **Digression stack (server).** On a side remark, the paused utterance and cut point are pushed onto `state["digression"]["stack"]`. While it is active, turns go to the side-turn handler, not the KYC steps. Resuming pops the frame and replays from the cut clause (or regenerates the remaining lines in the new language). Preface lines such as "Sorry, I didn't understand" or the resume bridge itself are not replayed.
 
-**Phone calls (Twilio/Plivo).** Side conversations and resume work on phone calls already, because they're driven by what the customer says. Barge-in position isn't reported by `<Gather>`, so a phone resume replays the question line, not the exact cut sentence.
+**Phone calls (Twilio/Exotel).** Twilio calls with a Sarvam key, and all Exotel calls, run on the live audio engine (`server/exotel_stream.py`): server-side VAD stops Astra after 0.4 s of caller speech and keeps 300 ms of pre-roll plus the barge-in speech for speech-to-text, so phone calls already behave like the browser fix above. Without a Sarvam key (or with `TWILIO_LIVE_AUDIO=off`), Twilio falls back to `<Gather>`, where barge-in position isn't reported and a resume replays the question line.
 
 ## Tuning
 
@@ -92,7 +92,7 @@ Built: §7 steps 1–3 (VAD barge-in + instant stop, resume the cut question, ba
 Not built yet, in order of value:
 
 1. **Learned VAD** (Silero in the browser via `@ricky0123/vad-web`, or server-side on phone audio). The energy VAD is tuned, but a learned model is far better at telling speech from TV or traffic. It needs an ONNX asset and a decision about bundling or a CDN.
-2. **Streaming STT.** Browser recognition starts after Astra stops, so the customer's first ~300 ms ("wait—") can be lost. The server copes (side intents don't depend on the first word), but streaming partials would also allow a "duck, then decide" pattern for backchannels.
+2. **Streaming STT.** With the browser's own recogniser (demo mode, no Sarvam key) audio can't be handed over, so the first ~300 ms ("wait—") of a barge-in can still be lost; Sarvam mode sends the pre-roll. The server copes (side intents don't depend on the first word), but streaming partials would also allow a "duck, then decide" pattern for backchannels.
 3. **Twilio Media Streams / Plivo Audio Streams** for exact-sentence resume on real calls (needs a WebSocket audio bridge, VAD on 8 kHz μ-law, and RNNoise).
 4. **Exotel Voicebot bridge**, still blocked as before.
 5. **Measurement:** record noisy and overlapping-speech clips for `eval/`, and add barge-in latency (VAD fire → TTS stop) to `npm run benchmark`.
