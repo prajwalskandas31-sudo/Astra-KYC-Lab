@@ -465,6 +465,16 @@ def check_dob(text: str, expected_iso: str) -> tuple[str, dict | str | None]:
         elif len(single) == len(nums) and len(nums) == 8:
             nums = _compact_date("".join(nums)) or nums
 
+    # "zero three June 2000" / "0 3 June 2000": Astra asks for the day as "03", and people (and the
+    # browser's recogniser) say that zero on its own. A lone 0 before a digit is that digit's leading zero.
+    merged: list[str] = []
+    for n in nums:
+        if merged and merged[-1] == "0" and len(n) == 1 and n != "0":
+            merged[-1] = n
+        else:
+            merged.append(n)
+    nums = merged
+
     ints = [int(n) for n in nums]
     years = [n for n in ints if 1900 <= n <= 2035]
     if not years:
@@ -614,6 +624,35 @@ def helper_relation(text: str) -> str | None:
         if t in _HELPER:
             return t
     return None
+
+
+# "Is anyone helping you?" -> "just me" / "ನಾನು ಒಬ್ಬನೇ" / "मैं अकेला हूँ": the most natural answer is not a
+# yes or a no. A word meaning "alone", or "I" + "only", means nobody is helping.
+_ALONE_RAW = {
+    "alone", "myself", "nobody", "akela", "akeli", "akele", "अकेला", "अकेली", "अकेले",
+    "ಒಬ್ಬನೇ", "ಒಬ್ಬಳೇ", "ನಾನೊಬ್ಬನೇ", "ನಾನೊಬ್ಬಳೇ", "ನಾನೇ", "obbane", "obbale", "naane",
+    "தனியாக", "தனியா", "thaniyaaga", "ఒక్కడినే", "ఒక్కదాన్నే", "ఒంటరిగా", "okkadine",
+    "एकटा", "एकटी", "ekta", "ekti", "একা", "eka", "એકલો", "એકલી", "eklo", "ekli",
+    "ഒറ്റയ്ക്ക്", "ottaykku", "ਇਕੱਲਾ", "ਇਕੱਲੀ", "ikalla", "ଏକା", "ଏକୁଟିଆ",
+}
+_SELF_RAW = {"me", "मैं", "main", "mai", "ನಾನು", "naanu", "நான்", "naan", "నేను", "nenu", "मी", "mi",
+             "আমি", "ami", "હું", "hu", "ഞാൻ", "njan", "ਮੈਂ", "ମୁଁ", "mu"}
+_ONLY_RAW = {"just", "only", "sirf", "सिर्फ़", "सिर्फ", "केवल", "kewal", "ही", "ಮಾತ್ರ", "maatra", "மட்டும்", "mattum",
+             "మాత్రమే", "maatrame", "फक्त", "fakt", "শুধু", "shudhu", "ફક્ત", "fakt", "മാത്രം", "maathram",
+             "ਸਿਰਫ਼", "ਸਿਰਫ", "କେବଳ", "kebala"}
+_ALONE_SETS: tuple[set, set, set] | None = None
+
+
+def says_alone(text: str) -> bool:
+    """'Just me', 'I'm alone', 'ನಾನು ಒಬ್ಬನೇ', 'सिर्फ़ मैं': nobody is helping on the call."""
+    global _ALONE_SETS
+    if _ALONE_SETS is None:
+        _ALONE_SETS = (_W(_ALONE_RAW), _W(_SELF_RAW), _W(_ONLY_RAW))
+    alone, me, only = _ALONE_SETS
+    toks = tokens(text)
+    if not toks or len(toks) > 8 or helper_relation(text):
+        return False
+    return any(t in alone for t in toks) or (any(t in me for t in toks) and any(t in only for t in toks))
 
 
 # ---------------------------------------------------------------- turn-taking

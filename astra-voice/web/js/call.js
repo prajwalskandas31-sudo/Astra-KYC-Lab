@@ -139,6 +139,8 @@ async function initFormMode() {
 let customer = null, cfg = null, voice = null, callId = null, detector = null;
 let active = false, ended = false, typedOnly = false, typedResolve = null;
 let pendingTyped = null; // answer typed while Astra was still talking (typed barge-in)
+let speakingReply = null; // the reply Astra is saying right now (what a barge-in answers)
+let earlyAnswer = null;   // listening started the instant the customer interrupted
 let startedAt = 0, tick = 0;
 const notified = new Set();
 
@@ -223,7 +225,7 @@ const MIC_HELP = {
   "service-not-allowed": "The browser blocked its speech service. Use Chrome or Edge on http://localhost:3000, or type answers below.",
 };
 
-async function getAnswer(reply, afterBargeIn = false) {
+async function getAnswer(reply, afterBargeIn = false, preroll = null) {
   $("interim").textContent = "";
   const typed = typedAnswer();
   if (typedOnly) {
@@ -232,7 +234,7 @@ async function getAnswer(reply, afterBargeIn = false) {
   }
   setOrb("listening", afterBargeIn ? "Astra stopped. Go ahead, I'm listening…" : reply.form?.cur ? "Customer is writing… listening" : "Listening… speak now");
   const typedWins = typed.then((r) => { voice.cancelListening(); return r; });
-  const opts = { quick: QUICK_STEPS.has(reply.step) && !reply.digression, afterBargeIn, writing: Boolean(reply.form?.cur) };
+  const opts = { quick: QUICK_STEPS.has(reply.step) && !reply.digression, afterBargeIn, writing: Boolean(reply.form?.cur), preroll };
   const spoken = voice.listen(reply.lang, reply.locale, (t) => { $("interim").textContent = t; }, opts)
     .catch((err) => {
       banner(MIC_HELP[err.message] || `Speech recognition error (${esc(err.message)}). Type the customer's answers below.`, "bad", "mic");
@@ -266,7 +268,10 @@ async function runCall(reply) {
     }
     setOrb("speaking", reply.digression ? "Astra is speaking (side conversation)…" : bargeEnabled() ? "Astra is speaking… (the customer can interrupt)" : "Astra is speaking…");
     if (bargeEnabled() && !reply.ended) detector.arm();
+    speakingReply = reply;
+    earlyAnswer = null;
     const spoken = await voice.speak(reply.say, reply.lang);
+    speakingReply = null;
     detector?.disarm();
     if (ended) return;
     if (reply.ended) return finishCall(reply.status);
@@ -276,9 +281,12 @@ async function runCall(reply) {
     if (pendingTyped) {
       ans = pendingTyped;
       pendingTyped = null;
+    } else if (earlyAnswer && spoken.interrupted) {
+      ans = await earlyAnswer;   // already listening since the moment the customer cut in
     } else {
       ans = await getAnswer(reply, spoken.interrupted);
     }
+    earlyAnswer = null;
     if (ended) return;
     const text = (ans.text || "").trim();
     const bubble = addBubble("customer", `<div class="meta">Customer</div><div>${text ? esc(text) : "<em>(silence)</em>"}</div>`);
@@ -486,7 +494,13 @@ async function phoneCall() {
   voice.onNotice = (msg) => banner(esc(msg), "info", msg);
   detector = new BargeInDetector();
   detector.onBargeIn = () => {
-    if (voice.interrupt()) setOrb("listening", "Customer is talking: Astra stopped. Listening…");
+    const reply = speakingReply;
+    const preroll = detector.takePreroll();   // what the customer has said so far: don't lose it
+    if (!voice.interrupt()) return;
+    setOrb("listening", "Customer is talking: Astra stopped. Listening…");
+    // Start listening now, not after Astra's audio has wound down: every moment of delay is the
+    // start of the customer's sentence missing from the transcript.
+    if (reply && !reply.ended && !typedOnly && !pendingTyped) earlyAnswer = getAnswer(reply, true, preroll);
   };
   $("barge").innerHTML = Object.entries(BARGE_MODES).map(([k, v]) => `<option value="${k}">${esc(v)}</option>`).join("");
   $("barge").value = BARGE_MODES[localStorage.getItem("astra.barge")] ? localStorage.getItem("astra.barge") : "speaker";
