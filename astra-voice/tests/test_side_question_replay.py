@@ -33,7 +33,7 @@ def test_fraud_question_at_helper_step_then_answers(lang):
     out = c.say(fraud)
     assert "never ask for your bank OTP" in out           # reassured
     assert "To pick up where I left off:" in out          # short bridge
-    assert out.rstrip().endswith("Please say yes or no.") and HELPER_Q in out   # the paused question itself
+    assert out.rstrip().endswith("such as a family member?") and HELPER_Q in out   # the paused question itself
     assert not any(n in out for n in NEVER), out
     assert c.state["step"] == "helper_check" and c.state["status"] == dialogue.STATUS_IN_PROGRESS
 
