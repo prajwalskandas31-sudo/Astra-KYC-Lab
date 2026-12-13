@@ -211,7 +211,7 @@ def test_customer_rings_astra_and_hangs_up_midway(sim, monkeypatch):
     me = _add_me(c)
     answers["next"] = lambda astra: "English"   # the greeting asks for a language in several languages
     with c.websocket_connect(f"/api/telephony/exotel/stream?key=hook-secret&sample-rate={RATE}") as ws:
-        ws.send_text(json.dumps(_start("exo-in-1", "09000000001")))
+        ws.send_text(json.dumps(_start("exo-sim-in-1", "09000000001")))
         line = Line(ws)
         assert line.wait_until_astra_stops()
         line.say()
@@ -222,7 +222,7 @@ def test_customer_rings_astra_and_hangs_up_midway(sim, monkeypatch):
         call = db.query(Call).filter(Call.customer_id == me["id"], Call.started_by == "inbound") \
             .order_by(Call.started_at.desc()).first()
         assert call, "inbound call not recorded against the customer"
-        assert call.channel == "exotel" and call.channel_ref == "exo-in-1"
+        assert call.channel == "exotel" and call.channel_ref == "exo-sim-in-1"
         cid = call.id
     for _ in range(50):   # the stream closes the record just after the socket goes
         rec = c.get(f"/api/calls/{cid}").json()
