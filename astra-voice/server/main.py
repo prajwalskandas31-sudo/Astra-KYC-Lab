@@ -2,6 +2,7 @@
 
 import asyncio
 import base64
+import contextvars
 import binascii
 import hashlib
 import hmac
@@ -17,6 +18,7 @@ import threading
 import time
 import weakref
 from collections import OrderedDict
+from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -1650,7 +1652,11 @@ def _get_call(db: Session, call_id: str, staff: "Staff | None" = None) -> Call:
 
 
 def new_call(db: Session, cust: Customer, channel: str, by: str, language: str | None = None, flow: str = "kyc") -> Call:
-    return _start(db, cust, channel, by, language, flow)[0]
+    """A phone call about to be dialled. Its opening line's speech is made while the phone rings."""
+    call = _start(db, cust, channel, by, language, flow)[0]
+    if channel != "browser":
+        _warm_opening(call)
+    return call
 
 
 def _engine_customer(call: Call) -> dict:
@@ -2481,6 +2487,7 @@ async def tel_inbound(kind: str, request: Request, key: str = "", db: Session = 
         st["opening_parts"] = first.get("parts")   # "which language?" in several languages, each in its own voice
         call.state = st
         db.commit()
+        _warm_opening(call)   # made while Twilio opens the stream: the caller is already on the line
         return Response(telephony.twilio_stream_twiml(call.id), media_type="application/xml")
     db.commit()
     return Response(telephony.response_xml(kind, first["text"], call.state["lang"], call.id, False,
@@ -2638,6 +2645,43 @@ async def _exotel_stt(wav: bytes, lang: str | None) -> str:
 _TTS_CACHE: "OrderedDict[tuple, bytes]" = OrderedDict()
 _TTS_CACHE_MAX = 300   # ~300 phone-rate lines of a few seconds: a few tens of MB at most
 
+# The opening line's speech, made while the phone rings: the caller hears Astra as soon as they answer instead of
+# 3-5 s of silence while it is made. Kept in memory a few minutes only (it may hold the customer's name).
+_WARM: "dict[tuple, tuple[float, Future]]" = {}
+_WARM_LOCK = threading.Lock()
+_WARM_TTL = 180
+_WARM_RATE = 8000   # Twilio streams 8 kHz mu-law; Exotel phone lines are 8 kHz too
+_WARM_POOL = ThreadPoolExecutor(max_workers=4, thread_name_prefix="tts-warm")
+
+
+def _warm_one(text: str, lang: str, pace: float) -> bytes:
+    got = asyncio.run(providers.sarvam_tts(text, lang, pace, sample_rate=_WARM_RATE))
+    return exotel_stream.from_wav(base64.b64decode(got["audio_base64"]), _WARM_RATE)
+
+
+def _warm_opening(call: Call) -> None:
+    """Start making the opening line's speech now (the call is being dialled, or Twilio is opening the stream)."""
+    if os.getenv("ASTRA_TTS_WARM", "on").lower() == "off" or providers.status().get("active") != "sarvam":
+        return
+    try:
+        first = next((t for t in call.turns if t.speaker == "agent"), None)
+        reply = _exotel_reply(call, {"text": first.text if first else "", "parts": call.state.get("opening_parts")})
+        pace = exotel_stream.speech_pace(reply)
+        pieces = exotel_stream.speech_pieces(reply)
+    except Exception as e:   # never stop a call from being placed
+        log.warning("Call %s: could not prepare the opening speech early (%s)", call.id, e)
+        return
+    now = time.monotonic()
+    with _WARM_LOCK:
+        for k in [k for k, (t0, _) in _WARM.items() if now - t0 > _WARM_TTL]:
+            del _WARM[k]
+        for text, lang in pieces:
+            key = (text, lang, _WARM_RATE, pace)
+            if key in _TTS_CACHE or key in _WARM:
+                continue
+            ctx = contextvars.copy_context()   # the call's organisation (its own Sarvam key); one copy per piece:
+            _WARM[key] = (now, _WARM_POOL.submit(ctx.run, _warm_one, text, lang, pace))   # a context runs in one thread at a time
+
 
 async def _exotel_tts(text: str, lang: str, rate: int, pace: float) -> bytes:
     """Sarvam's voice for a line, as PCM at the call's rate. Most of Astra's lines are fixed (greeting, notice,
@@ -2648,6 +2692,13 @@ async def _exotel_tts(text: str, lang: str, rate: int, pace: float) -> bytes:
     if hit is not None:
         _TTS_CACHE.move_to_end(key)
         return hit
+    with _WARM_LOCK:
+        warm = _WARM.get(key)
+    if warm is not None:   # made (or being made) while the phone rang: wait for that instead of asking again
+        try:
+            return await asyncio.wrap_future(warm[1])
+        except Exception as e:
+            log.info("Speech made while ringing was not usable (%s); making it now", type(e).__name__)
     got = await providers.sarvam_tts(text, lang, pace, sample_rate=rate)
     pcm = await asyncio.to_thread(exotel_stream.from_wav, base64.b64decode(got["audio_base64"]), rate)   # CPU work: off the event loop
     if not any(ch.isdigit() for ch in text) and len(text) <= 400:   # dates, codes and addresses: never kept

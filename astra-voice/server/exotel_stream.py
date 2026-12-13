@@ -137,11 +137,66 @@ def rms(pcm: bytes) -> float:
     return math.sqrt(sum(s * s for s in a) / len(a))
 
 
+_LP_ZEROS = 8      # sinc lobes each side of the low-pass filter used when lowering the rate
+_LP_PHASES = 64    # fractional positions the filter is precomputed for
+_LP_BANKS: dict[tuple[int, int], tuple[int, list[list[float]]]] = {}
+
+
+def _lowpass_bank(src: int, dst: int) -> tuple[int, list[list[float]]]:
+    """Windowed-sinc low-pass taps (cut just under dst/2), one set per fractional input position."""
+    key = (src, dst)
+    if key not in _LP_BANKS:
+        ratio = src / dst
+        fc = 0.5 / ratio * 0.9                     # cycles per input sample: passes ~0-3.6 kHz at 8 kHz out
+        half = math.ceil(_LP_ZEROS * ratio)
+        bank = []
+        for p in range(_LP_PHASES):
+            frac = p / _LP_PHASES
+            taps = []
+            for k in range(-half + 1, half + 1):
+                d = k - frac
+                x = 2 * fc * d
+                s = 2 * fc * (math.sin(math.pi * x) / (math.pi * x) if x else 1.0)
+                w = 0.42 + 0.5 * math.cos(math.pi * d / half) + 0.08 * math.cos(2 * math.pi * d / half) \
+                    if abs(d) < half else 0.0   # Blackman window
+                taps.append(s * w)
+            total = sum(taps) or 1.0
+            bank.append([t / total for t in taps])
+        _LP_BANKS[key] = (half, bank)
+    return _LP_BANKS[key]
+
+
+def _downsample(a: array.array, src: int, dst: int) -> array.array:
+    """Lower the rate with an anti-aliasing filter. Plain interpolation folds everything above dst/2 (the "s" and
+    "sh" of Astra's voice, breath) back into the call at nearly full volume: heard as hiss and crackle."""
+    import operator
+    half, bank = _lowpass_bank(src, dst)
+    padded = [0] * half + a.tolist() + [0] * (half + 1)
+    n = max(1, int(len(a) * dst / src))
+    step = src / dst
+    out = array.array("h", bytes(2 * n))
+    mul = operator.mul
+    for i in range(n):
+        x = i * step
+        j = int(x)
+        p = int(round((x - j) * _LP_PHASES))
+        if p == _LP_PHASES:
+            j, p = j + 1, 0
+        v = sum(map(mul, padded[j + 1:j + 2 * half + 1], bank[p]))
+        out[i] = 32767 if v > 32767 else -32768 if v < -32768 else int(v)
+    return out
+
+
 def resample(pcm: bytes, src: int, dst: int) -> bytes:
-    """Linear-interpolation resampling of 16-bit mono PCM. Good enough for speech on a phone line."""
+    """Resampling of 16-bit mono PCM: filtered when lowering the rate (no aliasing), linear when raising it."""
     if src == dst or not pcm:
         return pcm
     a = _samples(pcm)
+    if dst < src:
+        out = _downsample(a, src, dst)
+        if sys.byteorder == "big":
+            out.byteswap()
+        return out.tobytes()
     n = max(1, int(len(a) * dst / src))
     step = src / dst
     out = array.array("h", bytes(2 * n))
@@ -196,7 +251,13 @@ def from_wav(data: bytes, want_rate: int) -> bytes:
     if ch == 2:
         a = _samples(frames)
         frames = array.array("h", ((a[i] + a[i + 1]) // 2 for i in range(0, len(a) - 1, 2))).tobytes()
+    if rate != want_rate and (rate, want_rate) not in _RATE_NOTED:
+        _RATE_NOTED.add((rate, want_rate))
+        log.info("Speech audio arrives at %s Hz; converted (filtered) to the line's %s Hz", rate, want_rate)
     return resample(frames, rate, want_rate)
+
+
+_RATE_NOTED: set[tuple[int, int]] = set()
 
 
 def chunk_bytes(rate: int) -> int:
@@ -339,9 +400,13 @@ class Session:
 
     async def _play(self, pcm: bytes) -> None:
         """Send audio in real time (a little ahead), then a mark; return once Exotel says it finished playing."""
-        size = chunk_bytes(self.rate)   # bytes of PCM16 per chunk
-        if self.ulaw:   # mu-law is one byte per sample: twice the PCM per chunk keeps the payload a valid size
-            size *= 2
+        twilio = self.dialect == "twilio"
+        if twilio:   # Twilio takes any size: 100 ms pieces and no padding (a padded 400 ms tail was dead air)
+            size = int(self.rate * 2 * 0.1)
+        else:
+            size = chunk_bytes(self.rate)   # bytes of PCM16 per chunk
+            if self.ulaw:   # mu-law is one byte per sample: twice the PCM per chunk keeps the payload a valid size
+                size *= 2
         bytes_per_ms = self.rate * 2 / 1000
         t0 = time.monotonic()
         sent_ms = 0.0
@@ -349,7 +414,9 @@ class Session:
             piece = pcm[i:i + size]
             if len(piece) % 2:
                 piece = piece[:-1]
-            if len(piece) < size:    # pad the last chunk with silence to a valid size
+            if not piece:
+                continue
+            if len(piece) < size and not twilio:    # Exotel: pad the last chunk with silence to a valid size
                 piece = piece + bytes(size - len(piece))
             await self._send({"event": "media", self.sid_key: self.stream_sid,
                               "media": {"payload": self._encode(piece)}})
@@ -369,35 +436,46 @@ class Session:
             pass
         self.mark_waiting = None
 
-    async def _speak(self, reply: Reply) -> None:
-        """Say a line, then listen (or close the stream if the call has ended)."""
-        self.reply = reply
-        self.mode = "speaking"
-        pace = 0.85 if reply.slow else 1.0
-        parts = [p for p in (reply.parts or []) if isinstance(p, dict) and p.get("text")] or \
-            [{"lang": reply.lang, "text": reply.text}]
-        pieces = [(t, p.get("lang") or reply.lang) for p in parts for t in split_for_speech(str(p.get("text") or ""))]
-        spoke = not pieces          # nothing to say counts as fine
-        for text, lang in pieces:   # speak piece by piece: the caller hears the first sentence sooner
-            audio = b""
-            for attempt in range(2):   # one retry: a passing network error should not leave the caller in silence
+    async def _synth(self, text: str, lang: str, pace: float, sem: asyncio.Semaphore) -> bytes:
+        """One piece of speech; one retry, so a passing network error does not leave the caller in silence."""
+        async with sem:
+            for attempt in range(2):
                 try:
-                    audio = await self.hooks.tts(text, lang, self.rate, pace)
-                    break
+                    return await self.hooks.tts(text, lang, self.rate, pace)
                 except asyncio.CancelledError:
                     raise
                 except Exception as e:
                     log.warning("Call %s: text-to-speech failed (try %s): %s", self.call_id, attempt + 1, e)
-            if not audio:
-                continue
-            spoke = True
-            try:
-                await self._play(audio)
-            except asyncio.CancelledError:
-                raise
-            except Exception as e:
-                log.warning("Call %s: could not send audio (%s)", self.call_id, e)
-                break
+        return b""
+
+    async def _speak(self, reply: Reply) -> None:
+        """Say a line, then listen (or close the stream if the call has ended)."""
+        self.reply = reply
+        self.mode = "speaking"
+        pace = speech_pace(reply)
+        pieces = speech_pieces(reply)
+        spoke = not pieces          # nothing to say counts as fine
+        # Every piece's speech is asked for at once and played in order: the next sentence is ready when the one
+        # before it ends (asked for one after another, each sentence waited a full speech-service round trip).
+        sem = asyncio.Semaphore(TTS_PARALLEL)
+        tasks = [asyncio.create_task(self._synth(text, lang, pace, sem)) for text, lang in pieces]
+        try:
+            for task in tasks:
+                audio = await task
+                if not audio:
+                    continue
+                spoke = True
+                try:
+                    await self._play(audio)
+                except asyncio.CancelledError:
+                    raise
+                except Exception as e:
+                    log.warning("Call %s: could not send audio (%s)", self.call_id, e)
+                    break
+        finally:   # interrupted (barge-in, hang-up): drop the speech still being made
+            for task in tasks:
+                if not task.done():
+                    task.cancel()
         self.speak_failures = 0 if spoke else self.speak_failures + 1
         # Astra cannot speak: never sit silent. Twilio has a fallback (its own voice, via the <Redirect> after the
         # stream), so hand over at once; an Exotel call gets one more try, then ends (staff retry it).
@@ -748,3 +826,18 @@ def split_for_speech(text: str, limit: int = 450) -> list[str]:
     if cur:
         out.append(cur)
     return [o for o in out if o]
+
+
+TTS_PARALLEL = int(os.getenv("ASTRA_TTS_PARALLEL") or "3")   # pieces of one line made at the same time
+
+
+def speech_pace(reply: Reply) -> float:
+    return 0.85 if reply.slow else 1.0
+
+
+def speech_pieces(reply: Reply) -> list[tuple[str, str]]:
+    """(text, language) of each piece of speech a reply is said in, in order. The opening line is made in exactly
+    these pieces while the phone rings (main._warm_opening), so the stream finds them ready when the caller answers."""
+    parts = [p for p in (reply.parts or []) if isinstance(p, dict) and p.get("text")] or \
+        [{"lang": reply.lang, "text": reply.text}]
+    return [(t, p.get("lang") or reply.lang) for p in parts for t in split_for_speech(str(p.get("text") or ""))]

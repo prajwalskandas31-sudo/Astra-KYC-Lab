@@ -20,6 +20,7 @@ os.environ["WEBHOOK_SECRET"] = "hook-secret"
 os.environ.pop("SARVAM_API_KEY", None)
 os.environ["VOICE_PROVIDER"] = "sarvam"  # requested but no key -> must fall back, not crash
 os.environ["ASTRA_LLM"] = "off"   # "auto" would pick up a developer's own model key from .env: tests never call a model
+os.environ["ASTRA_TTS_WARM"] = "off"   # no speech made in the background while "dialling": tests that check it turn it on
 for k in ("TELEPHONY_PROVIDER", "SMS_PROVIDER", "CRM_WEBHOOK_URL", "TWILIO_AUTH_TOKEN"):
     os.environ.pop(k, None)
 
