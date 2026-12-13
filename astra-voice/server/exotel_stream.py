@@ -46,6 +46,7 @@ PREROLL_MS = 300                                                        # audio 
 RATES = (8000, 16000, 24000)                                            # the sample rates Exotel streams
 MAX_PAYLOAD = 100 * 1024                                                # Exotel's largest media chunk
 LEAD_MS = 400                                                           # how far ahead of real time we send audio
+START_TIMEOUT_S = 15                                                    # a socket that never says which call it is
 
 
 @dataclass
@@ -260,8 +261,12 @@ class Listener:
 
 # ------------------------------------------------------------------ one call
 class Session:
-    def __init__(self, ws, hooks: Hooks, params: dict):
+    def __init__(self, ws, hooks: Hooks, params: dict, dialect: str = "exotel"):
         self.ws = ws
+        # "exotel" (snake_case: stream_sid, call_sid, media_format) or "twilio" Media Streams (camelCase: streamSid,
+        # callSid, mediaFormat). Everything else (media, mark, clear, dtmf, stop) has the same shape.
+        self.dialect = dialect
+        self.sid_key = "streamSid" if dialect == "twilio" else "stream_sid"
         self.hooks = hooks
         self.params = params            # query parameters of the WebSocket URL
         self.stream_sid = ""
@@ -280,6 +285,7 @@ class Session:
         self.send_lock = asyncio.Lock()
         self.closed = False
         self.speak_failures = 0
+        self.opened = time.monotonic()
 
     # ---- sending
     async def _send(self, msg: dict) -> None:
@@ -305,7 +311,7 @@ class Session:
                 piece = piece[:-1]
             if len(piece) < size:    # pad the last chunk with silence to a valid size
                 piece = piece + bytes(size - len(piece))
-            await self._send({"event": "media", "stream_sid": self.stream_sid,
+            await self._send({"event": "media", self.sid_key: self.stream_sid,
                               "media": {"payload": self._encode(piece)}})
             sent_ms += len(piece) / bytes_per_ms
             ahead = sent_ms - (time.monotonic() - t0) * 1000
@@ -315,7 +321,7 @@ class Session:
         name = f"astra-{self.mark_seq}"
         self.mark_waiting = name
         self.mark_done.clear()
-        await self._send({"event": "mark", "stream_sid": self.stream_sid, "mark": {"name": name}})
+        await self._send({"event": "mark", self.sid_key: self.stream_sid, "mark": {"name": name}})
         remaining = max(0.0, sent_ms / 1000 - (time.monotonic() - t0))
         try:   # if Exotel never echoes the mark, carry on once the audio must have finished
             await asyncio.wait_for(self.mark_done.wait(), timeout=remaining + 2.0)
@@ -402,19 +408,20 @@ class Session:
     # ---- incoming
     async def on_start(self, msg: dict) -> bool:
         start = _dict(msg.get("start"))
-        self.stream_sid = _str(msg.get("stream_sid")) or _str(start.get("stream_sid"))
-        fmt = _dict(start.get("media_format"))
+        self.stream_sid = (_str(msg.get("stream_sid")) or _str(start.get("stream_sid"))
+                           or _str(msg.get("streamSid")) or _str(start.get("streamSid")))
+        fmt = _dict(start.get("media_format") or start.get("mediaFormat"))
         try:
-            rate = int(fmt.get("sample_rate") or self.params.get("sample-rate") or 8000)
+            rate = int(fmt.get("sample_rate") or fmt.get("sampleRate") or self.params.get("sample-rate") or 8000)
         except (TypeError, ValueError):
             rate = 8000
         self.rate = rate if rate in RATES else 8000   # only rates Exotel offers: an odd one cannot stretch the caps
         enc = _str(fmt.get("encoding")).lower()
         self.ulaw = "law" in enc
         self.listener = Listener(self.rate)
-        custom = {str(k)[:32]: _str(v, 256) for k, v in list(_dict(start.get("custom_parameters")).items())[:5]}
-        info = {"call_sid": _str(start.get("call_sid")), "from": _str(start.get("from"), 20),
-                "to": _str(start.get("to"), 20), "custom": custom, "params": self.params}
+        custom = {str(k)[:32]: _str(v, 256) for k, v in list(_dict(start.get("custom_parameters") or start.get("customParameters")).items())[:5]}
+        info = {"call_sid": _str(start.get("call_sid")) or _str(start.get("callSid")), "from": _str(start.get("from"), 20),
+                "to": _str(start.get("to"), 20), "custom": custom, "params": self.params, "dialect": self.dialect}
         self.mode = "begin"
         try:
             got = await asyncio.to_thread(self.hooks.begin, info)
@@ -429,7 +436,7 @@ class Session:
             return False
         self.call_id, first = got
         _ACTIVE.add(self.call_id)
-        log.info("Exotel stream %s started for call %s (%s Hz, %s)", self.stream_sid, self.call_id, self.rate,
+        log.info("%s stream %s started for call %s (%s Hz, %s)", self.dialect.title(), self.stream_sid, self.call_id, self.rate,
                  "mu-law" if self.ulaw else "PCM16")
         self.play_task = asyncio.create_task(self._speak(first))
         return True
@@ -450,7 +457,7 @@ class Session:
                 return   # barge-in off, or the goodbye: let it finish
             if self.listener.barge_in(pcm) and self.play_task and not self.play_task.done():
                 self.play_task.cancel()
-                asyncio.create_task(self._send({"event": "clear", "stream_sid": self.stream_sid}))
+                asyncio.create_task(self._send({"event": "clear", self.sid_key: self.stream_sid}))
                 self.listener.start_from_barge_in()
                 self.mode = "listening"
                 self.listen_since = time.monotonic()
@@ -474,7 +481,7 @@ class Session:
         if self.mode in ("listening", "speaking"):
             if self.play_task and not self.play_task.done():
                 self.play_task.cancel()
-                asyncio.create_task(self._send({"event": "clear", "stream_sid": self.stream_sid}))
+                asyncio.create_task(self._send({"event": "clear", self.sid_key: self.stream_sid}))
             if self.listener:
                 self.listener.reset()
             self._start_turn(None, digits=digit)
@@ -522,8 +529,14 @@ class Session:
                 return msg
         return None
 
+    def _start_overdue(self) -> bool:
+        return self.mode == "starting" and time.monotonic() - self.opened > START_TIMEOUT_S
+
     def _tick(self) -> None:
         """Silence turn when the caller has said nothing for the reply's wait time (also if Exotel sends no audio)."""
+        if self._start_overdue():   # never said which call it is: close (Twilio streams are accepted before that)
+            asyncio.create_task(self.close(1008))
+            return
         if self.mode == "listening" and self.listener and not self.listener.started and self.reply and \
                 time.monotonic() - self.listen_since >= max(2, self.reply.wait):
             self._start_turn(None)
@@ -537,6 +550,9 @@ class Session:
                     reason = "callended"
                     break
                 ev = msg.get("event")
+                if self._start_overdue():
+                    await self.close(1008)
+                    break
                 try:
                     if ev == "start":
                         if self.call_id or self.mode != "starting":

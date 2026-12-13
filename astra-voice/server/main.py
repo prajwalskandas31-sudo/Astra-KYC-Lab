@@ -2258,6 +2258,8 @@ async def tel_answer(kind: str, request: Request, call_id: str, t: str = "", db:
     form = await _form(request)
     _check_webhook(kind, call_id, t, request, form, db)
     call = _get_call(db, call_id)
+    if kind == "twilio" and telephony.twilio_live_audio():   # live two-way audio: talk over Astra, Sarvam voices
+        return Response(telephony.twilio_stream_twiml(call.id), media_type="application/xml")
     first = call.turns[0]
     return Response(telephony.response_xml(kind, first.text, call.state["lang"], call.id, False),
                     media_type="application/xml")
@@ -2282,6 +2284,12 @@ async def tel_inbound(kind: str, request: Request, key: str = "", db: Session = 
     call, first = _start(db, cust or guest(db), kind, "inbound", flow=workflows.FLOW_PREFIX + wf.id if wf else "form")
     call.channel_ref = form.get("CallSid") or form.get("CallUUID")
     log_event(db, "telephony", "call.inbound", call.id)
+    if kind == "twilio" and telephony.twilio_live_audio():
+        st = call.state
+        st["opening_parts"] = first.get("parts")   # "which language?" in several languages, each in its own voice
+        call.state = st
+        db.commit()
+        return Response(telephony.twilio_stream_twiml(call.id), media_type="application/xml")
     db.commit()
     return Response(telephony.response_xml(kind, first["text"], call.state["lang"], call.id, False,
                                            parts=first.get("parts"), hints=_lang_hints(call.state)),
@@ -2349,6 +2357,7 @@ def _exotel_begin(info: dict) -> "tuple[str, exotel_stream.Reply] | None":
     """Which call a new stream belongs to: ours by token (calls we place), by Exotel's call SID (a flow we connected
     the customer to), or a new inbound call (a customer rang a number whose flow has the Voicebot applet)."""
     params, custom = info["params"], info["custom"]
+    channel = "twilio" if info.get("dialect") == "twilio" else "exotel"
     call_id = params.get("call_id") or custom.get("call_id") or ""
     token = params.get("t") or custom.get("t") or ""
     keyed = bool(os.getenv("WEBHOOK_SECRET")) and secrets.compare_digest(params.get("key") or custom.get("key") or "",
@@ -2363,8 +2372,8 @@ def _exotel_begin(info: dict) -> "tuple[str, exotel_stream.Reply] | None":
             call = db.get(Call, call_id)
             if call is None:
                 return None
-        elif not keyed:
-            log.warning("Exotel stream refused: no valid call token or webhook key")
+        elif channel == "twilio" or not keyed:
+            log.warning("%s stream refused: no valid call token%s", channel.title(), "" if channel == "twilio" else " or webhook key")
             return None
         elif info["call_sid"]:
             # a flow we connected the customer to: only an outbound Exotel call, still live, placed in the last hour
@@ -2377,11 +2386,12 @@ def _exotel_begin(info: dict) -> "tuple[str, exotel_stream.Reply] | None":
                 time.sleep(0.5)
                 db.expire_all()
         if call is not None:
-            if call.channel != "exotel" or call.state.get("ended"):
+            if call.channel != channel or call.state.get("ended"):
                 return None
             settings.set_org(_tel_org(call))
             first = next((t for t in call.turns if t.speaker == "agent"), None)
-            return call.id, _exotel_reply(call, {"text": first.text if first else ""})
+            return call.id, _exotel_reply(call, {"text": first.text if first else "",
+                                                 "parts": call.state.get("opening_parts")})
         # a customer rang in (only reached with the webhook key)
         settings.set_org(None)
         if not telephony.status()["ready"] or telephony.provider() != "exotel":
@@ -2420,9 +2430,26 @@ async def _exotel_stt(wav: bytes, lang: str | None) -> str:
     return (await providers.sarvam_stt(wav, "speech.wav", "audio/wav", lang))["transcript"]
 
 
+_TTS_CACHE: "OrderedDict[tuple, bytes]" = OrderedDict()
+_TTS_CACHE_MAX = 300   # ~300 phone-rate lines of a few seconds: a few tens of MB at most
+
+
 async def _exotel_tts(text: str, lang: str, rate: int, pace: float) -> bytes:
+    """Sarvam's voice for a line, as PCM at the call's rate. Most of Astra's lines are fixed (greeting, notice,
+    consent, the KYC questions), so they are kept: the caller hears them at once instead of waiting a second or
+    more for the speech to be made again. Lines with a customer's details are not kept (they hold personal data)."""
+    key = (text, lang, rate, pace)
+    hit = _TTS_CACHE.get(key)
+    if hit is not None:
+        _TTS_CACHE.move_to_end(key)
+        return hit
     got = await providers.sarvam_tts(text, lang, pace, sample_rate=rate)
-    return await asyncio.to_thread(exotel_stream.from_wav, base64.b64decode(got["audio_base64"]), rate)   # CPU work: off the event loop
+    pcm = await asyncio.to_thread(exotel_stream.from_wav, base64.b64decode(got["audio_base64"]), rate)   # CPU work: off the event loop
+    if not any(ch.isdigit() for ch in text) and len(text) <= 400:   # dates, codes and addresses: never kept
+        _TTS_CACHE[key] = pcm
+        while len(_TTS_CACHE) > _TTS_CACHE_MAX:
+            _TTS_CACHE.popitem(last=False)
+    return pcm
 
 
 @app.websocket("/api/telephony/exotel/stream")
@@ -2440,6 +2467,17 @@ async def exotel_stream_ws(ws: WebSocket):
     hooks = exotel_stream.Hooks(begin=_exotel_begin, turn=_exotel_turn, end=_exotel_end,
                                 stt=_exotel_stt, tts=_exotel_tts)
     await exotel_stream.Session(ws, hooks, q).run()
+
+
+@app.websocket("/api/telephony/twilio/stream")
+async def twilio_stream_ws(ws: WebSocket):
+    """Twilio Media Streams, both ways: the same live engine as Exotel calls (exotel_stream.py). Twilio allows no
+    query string on a stream URL, so the socket is accepted and the call id and its per-call token, sent as
+    <Parameter>s, are checked on the start message (_exotel_begin); a socket that never names its call is closed."""
+    await ws.accept()
+    hooks = exotel_stream.Hooks(begin=_exotel_begin, turn=_exotel_turn, end=_exotel_end,
+                                stt=_exotel_stt, tts=_exotel_tts)
+    await exotel_stream.Session(ws, hooks, {}, dialect="twilio").run()
 
 
 def _check_webhook(kind: str, call_id: str, token: str, request: Request, form: dict, db: Session | None = None) -> None:

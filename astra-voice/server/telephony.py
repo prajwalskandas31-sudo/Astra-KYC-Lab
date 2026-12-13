@@ -257,6 +257,29 @@ def stream_url(call_id: str = "", key: str = "") -> str:
     return f"{ws}/api/telephony/exotel/stream?{urlencode(q)}"
 
 
+def twilio_live_audio() -> bool:
+    """Twilio calls stream their audio both ways to Astra (Media Streams) instead of Twilio's <Gather>/<Say> turns.
+
+    With <Gather>, the caller can only cut in when Twilio's recogniser notices speech, which on a phone line in
+    Kannada it often does not, and Indic lines are read by a stock robotic voice. Over the stream, the same engine as
+    Exotel calls runs (exotel_stream.py): Astra stops within ~0.4 s when the caller talks, and Sarvam hears and speaks
+    the Indian languages. Needs the Sarvam API key; on by default when it is set."""
+    return (provider() == "twilio" and bool(settings.get("SARVAM_API_KEY", "").strip())
+            and settings.get("TWILIO_LIVE_AUDIO", "on").strip().lower() != "off")
+
+
+def twilio_stream_twiml(call_id: str) -> str:
+    """Connect the call to Astra's audio stream. Twilio allows no query string on a stream URL, so the call and its
+    token travel as <Parameter>s and arrive in the stream's start message."""
+    base = base_url()
+    ws = "wss://" + base[len("https://"):] if base.startswith("https://") else "ws://" + base.split("://", 1)[-1]
+    return ('<?xml version="1.0" encoding="UTF-8"?><Response><Connect>'
+            f'<Stream url="{escape(ws)}/api/telephony/twilio/stream">'
+            f'<Parameter name="call_id" value="{escape(call_id)}"/>'
+            f'<Parameter name="t" value="{escape(call_token(call_id))}"/>'
+            '</Stream></Connect></Response>')
+
+
 def _exotel_error(r) -> str:
     """Exotel's own reason, so staff know what to fix (e.g. a number not whitelisted on a trial account)."""
     if r.status_code == 401:

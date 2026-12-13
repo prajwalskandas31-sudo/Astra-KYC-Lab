@@ -52,6 +52,10 @@ FIELDS: dict[str, tuple[str, str, bool, str, tuple[str, ...]]] = {
     "TWILIO_AUTH_TOKEN": ("Twilio Auth Token", "phone", True,
                           "Twilio Console home > Account Info > Auth Token (32 characters). Not an API key (SK...).", ()),
     "RECORD_CALLS": ("Record phone calls", "phone", False, "Twilio records the call audio; staff can play it on the call record.", ("on", "off")),
+    "TWILIO_LIVE_AUDIO": ("Live audio on Twilio calls", "phone", False,
+                          "on (default): Astra hears the caller live, stops as soon as they talk over her, and speaks and "
+                          "listens with Sarvam's Indian voices (needs the Sarvam API key). off: Twilio's own voice and "
+                          "turn-by-turn listening.", ("on", "off")),
     "PLIVO_AUTH_ID": ("Plivo Auth ID", "phone", False, "", ()),
     "PLIVO_AUTH_TOKEN": ("Plivo Auth Token", "phone", True, "", ()),
     "EXOTEL_SID": ("Exotel SID", "phone", False, "", ()),
